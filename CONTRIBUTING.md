@@ -5,8 +5,10 @@ Thanks for your interest in contributing.
 ## Before you start
 
 - [CONTEXT.md](CONTEXT.md): terminology, component boundaries, and invariants.
-- [AGENTS.md](AGENTS.md): engineering standards and verification discipline.
+- [AGENTS.md](AGENTS.md): engineering standards, verification discipline, and PR review workflow.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the daemon, transports, and SDK fit together.
+- [docs/adr/0001-uniform-slab-bundle-wire-v2.md](docs/adr/0001-uniform-slab-bundle-wire-v2.md), [0002-amd-safe-multi-device-selection.md](docs/adr/0002-amd-safe-multi-device-selection.md), [0003-opt-in-recipe-isolation.md](docs/adr/0003-opt-in-recipe-isolation.md): architectural decision records.
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md): community standards.
 
 ## Development setup
 

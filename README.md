@@ -149,8 +149,9 @@ Details: [docs/RECIPES.md](docs/RECIPES.md).
 | [docs/SDK.md](docs/SDK.md) | Prefix layout, `pkg-config`, CMake, HIP, Vulkan, Metal fabric |
 | [docs/HARDWARE.md](docs/HARDWARE.md) | Supported GPUs, Thunderbolt notes, `TinyGPU.app`, power and safety |
 | [docs/RECIPES.md](docs/RECIPES.md) | `llama`, `sd`, and `loom` recipe contracts |
-| [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [CHANGELOG.md](CHANGELOG.md) | Project policies and history |
+| [docs/adr/](docs/adr/) | Architectural Decision Records (Wire v2, device selection, recipe isolation) |
+| [CONTRIBUTING.md](CONTRIBUTING.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) · [SECURITY.md](SECURITY.md) · [CHANGELOG.md](CHANGELOG.md) | Project policies, governance, and history |
 
 ## License
 
-macrdna's own source is MIT-licensed ([LICENSE](LICENSE)). Prebuilt `macrdnad` binaries combine GPL-2.0-only Linux kernel code, and the SDK bundles Apache-2.0 WITH LLVM-exception, NCSA, and redistributable AMD firmware components. See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+macrdna's own source is MIT-licensed ([LICENSE](LICENSE)). Prebuilt `macrdnad` binaries combine GPL-2.0-only Linux kernel code, and the SDK bundles Apache-2.0 WITH LLVM-exception, MIT Mesa RADV, NCSA, and redistributable AMD firmware components. See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

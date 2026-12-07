@@ -23,7 +23,8 @@ macrdna is a zero-SIP userspace AMD RDNA GPU driver, multi-runtime SDK, and opt-
 | `mk/`, `Makefile` | Build, ASan suite, prefix targets |
 | `scripts/` | Upstream fetchers, runtime builders, `install-prefix.sh`, release and packaging tools |
 | `recipes/` | Opt-in `llama`, `sd`, `loom` |
-| `packaging/` | `launchd` template, Homebrew formula, CMake config template |
+| `docs/adr/` | Architectural Decision Records for Wire v2, AMD-safe device selection, and recipe isolation |
+| `packaging/` | `launchd` template, Homebrew formula template, CMake config template |
 | `tests/` | Offline unit and ASan tests, SDK consumer, installer, and recipe tests |
 
 ## Verification discipline
@@ -37,6 +38,13 @@ macrdna is a zero-SIP userspace AMD RDNA GPU driver, multi-runtime SDK, and opt-
 
 Use `macrdna gpu run --device <metal|amd|both> -- <cmd...>` (state in `~/.cache/macrdna/gpu`) to serialize live GPU tests across terminals and worktrees. Never kill unmanaged GPU processes or `macrdnad`.
 
-## Git
+## Git & PR Review Workflow
 
-Branch from `main` with typed names, use Conventional Commits, keep commits focused, and never commit build output, `third_party/`, or machine-specific files.
+- **Branching & commits:** Base branch is `main`. Never commit directly to `main`; branch with typed names (`feat/<topic>`, `fix/<topic>`, `refactor/<topic>`, `test/<topic>`, `docs/<topic>`), use Conventional Commits (`<type>(<scope>): <summary>`), keep commits focused, and never commit build output, `third_party/`, or machine-specific notes (keep local notes under `.superpowers/` excluded via `.git/info/exclude`).
+- **Feature splitting:** Split non-trivial features along contract seams into small, self-contained PRs (`~300-800 LOC`) touching disjoint files, each compiling cleanly (`-Wall -Wextra -Werror`) and passing offline tests standalone.
+- **Product-only prose:** PR descriptions, review comments, committed documentation, and commit messages describe changes and verification in product terms only (no local filesystem paths, personal hostnames, scratch links, or tooling traces).
+- **Mandatory PR review, remediation & merge gate:**
+  1. **Round 1 review (read-only):** Open the PR without merging, run a formal code and security review scoped to `git diff <base>...<head>`, and post findings on GitHub (`gh pr review <N> --comment`). If Round 1 finds **zero Critical and zero High** issues and no remediation commits are required, Round 2 may be skipped; proceed to explicit merge approval.
+  2. **Remediation & summary:** Fix all valid findings (justifying any declined suggestion with evidence), re-verify offline tests and CI, push, and post a remediation summary comment (`gh pr comment <N>`).
+  3. **Round 2 re-review & explicit merge approval:** Run a Round 2 re-review confirming clean resolution and zero regressions, and post Round 2 sign-off on GitHub (`gh pr review <N> --comment`). Loop back if unresolved issues remain.
+  4. **Never merge any PR into `main` without explicit maintainer go-ahead.** Merge bottom-up via `gh pr merge <N> --merge` (retargeting stacked child PRs via `gh api -X PATCH repos/{owner}/{repo}/pulls/<N> -f base=main` before deleting merged base branches).
