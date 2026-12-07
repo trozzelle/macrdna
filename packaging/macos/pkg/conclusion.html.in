@@ -29,8 +29,6 @@
   <pre>macrdna setup</pre>
   <p>Check live GPU telemetry anytime with <code>macrdna status</code>, or load SDK build flags with <code>eval "$(macrdna sdk env)"</code>.</p>
   <p><strong>Uninstall later:</strong></p>
-  <pre>macrdna service uninstall
-sudo rm -rf /opt/macrdna /etc/paths.d/macrdna
-sudo pkgutil --forget com.macrdna.pkg.core</pre>
+  <pre>macrdna uninstall            # add --purge to also remove config, cache, and logs</pre>
 </body>
 </html>

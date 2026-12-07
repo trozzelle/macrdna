@@ -13,6 +13,7 @@
 #include "cli/macrdna_sdk.h"
 #include "cli/macrdna_service.h"
 #include "cli/macrdna_setup.h"
+#include "cli/macrdna_uninstall.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -526,6 +527,195 @@ static void test_setup_args_and_flow()
 	std::fclose(devnull);
 }
 
+static void test_uninstall_args_and_flow()
+{
+	/* 1. Argument parsing */
+	{
+		UninstallOptions opts;
+		std::string err;
+		CHECK(parse_uninstall_args({"-y", "--purge", "--dry-run"}, opts, err) == 0,
+		      "valid uninstall args rejected: %s", err.c_str());
+		CHECK(opts.assume_yes && opts.purge && opts.dry_run && !opts.show_help,
+		      "uninstall args parsed incorrectly");
+	}
+	{
+		UninstallOptions opts;
+		std::string err;
+		CHECK(parse_uninstall_args({"--unknown"}, opts, err) != 0,
+		      "unknown uninstall option must fail");
+		CHECK(parse_uninstall_args({"--help"}, opts, err) == 0 && opts.show_help,
+		      "--help must set show_help");
+	}
+
+	/* 2. Prefix safety checks */
+	CHECK(!is_safe_uninstall_prefix("/", "/Users/example"), "/ must be rejected");
+	CHECK(!is_safe_uninstall_prefix("/opt", "/Users/example"), "/opt must be rejected");
+	CHECK(!is_safe_uninstall_prefix("/usr/local", "/Users/example"), "/usr/local must be rejected");
+	CHECK(!is_safe_uninstall_prefix("/Users/example", "/Users/example"), "$HOME must be rejected");
+	CHECK(!is_safe_uninstall_prefix("/Users/example/.local", "/Users/example"), "$HOME/.local must be rejected");
+	CHECK(!is_safe_uninstall_prefix("/opt/macrdna/../etc", "/Users/example"), "traversal must be rejected");
+	CHECK(is_safe_uninstall_prefix("/opt/macrdna", "/Users/example"), "/opt/macrdna must be allowed");
+	CHECK(is_safe_uninstall_prefix("/Users/example/.local/macrdna", "/Users/example"),
+	      "~/.local/macrdna must be allowed");
+
+	FILE *devnull = std::fopen("/dev/null", "w");
+	CHECK(devnull != nullptr, "failed to open /dev/null");
+	if (!devnull)
+		return;
+
+	/* 3. In-tree refusal */
+	{
+		InstallPaths p;
+		p.mode = LayoutMode::InTree;
+		p.root = "/tmp/macrdna-src";
+		UninstallHooks h;
+		h.out = devnull;
+		h.err = devnull;
+		h.home_dir = []() { return std::string("/Users/example"); };
+		UninstallOptions opts;
+		opts.assume_yes = true;
+		UninstallResult r = run_uninstall(p, opts, h);
+		CHECK(r.exit_code == 1 && r.origin == InstallOrigin::InTree && !r.prefix_removed,
+		      "in-tree uninstall must fail safely");
+	}
+
+	auto make_installed_paths = [](const std::string &root) {
+		InstallPaths p;
+		p.mode = LayoutMode::Installed;
+		p.root = root;
+		p.bin_dir = root + "/bin";
+		p.libexec_dir = root + "/libexec/macrdna";
+		p.lib_dir = root + "/lib";
+		p.share_dir = root + "/share/macrdna";
+		p.manifest_path = p.share_dir + "/install.json";
+		return p;
+	};
+
+	/* 4. Homebrew Cellar delegates to brew uninstall without touching Cellar */
+	{
+		InstallPaths p = make_installed_paths("/opt/homebrew/Cellar/macrdna/0.1.0/libexec");
+		UninstallHooks h;
+		h.out = devnull;
+		h.err = devnull;
+		h.home_dir = []() { return std::string("/Users/example"); };
+		int rm_calls = 0;
+		h.remove_path_tree = [&](const std::string &) {
+			++rm_calls;
+			return 0;
+		};
+		UninstallOptions opts;
+		opts.assume_yes = true;
+		UninstallResult r = run_uninstall(p, opts, h);
+		CHECK(r.exit_code == 0 && r.origin == InstallOrigin::Homebrew && rm_calls == 0,
+		      "Homebrew uninstall must not remove Cellar directly");
+	}
+
+	/* 5. macOS .pkg uninstall sequence (--yes --purge) */
+	{
+		InstallPaths p = make_installed_paths("/opt/macrdna");
+		std::vector<std::string> cmds;
+		std::vector<std::string> purged;
+		int svc_calls = 0;
+		UninstallHooks h;
+		h.out = devnull;
+		h.err = devnull;
+		h.home_dir = []() { return std::string("/Users/example"); };
+		h.pkg_receipt_exists = [](const std::string &id) { return id == "com.macrdna.pkg.core"; };
+		h.path_exists = [](const std::string &path) {
+			return path == "/opt/macrdna/libexec/macrdna/macrdnad";
+		};
+		h.uninstall_service = [&](const InstallPaths &) {
+			++svc_calls;
+			return 0;
+		};
+		h.run_cmd = [&](const std::vector<std::string> &argv) {
+			std::string joined;
+			for (size_t i = 0u; i < argv.size(); ++i) {
+				if (i > 0u) joined += ' ';
+				joined += argv[i];
+			}
+			cmds.push_back(joined);
+			return 0;
+		};
+		h.remove_path_tree = [&](const std::string &path) {
+			purged.push_back(path);
+			return 0;
+		};
+
+		UninstallOptions opts;
+		opts.assume_yes = true;
+		opts.purge = true;
+		UninstallResult r = run_uninstall(p, opts, h);
+		CHECK(r.exit_code == 0 && r.origin == InstallOrigin::MacosPkg &&
+		      r.service_removed && r.prefix_removed && r.pkg_forgotten && r.user_data_purged,
+		      "pkg uninstall flags mismatch");
+		CHECK(svc_calls == 1, "expected 1 service uninstall call");
+		CHECK(cmds.size() == 2u &&
+		      cmds[0] == "/usr/bin/sudo /bin/rm -rf -- /opt/macrdna /etc/paths.d/macrdna" &&
+		      cmds[1] == "/usr/bin/sudo /usr/sbin/pkgutil --forget com.macrdna.pkg.core",
+		      "unexpected pkg uninstall commands");
+		CHECK(purged.size() == 3u, "expected 3 purged user directories");
+	}
+
+	/* 6. Prefix install removes only symlinks pointing inside prefix + dry-run makes zero changes */
+	{
+		InstallPaths p = make_installed_paths("/Users/example/.local/macrdna");
+		std::vector<std::string> unlinked;
+		std::vector<std::string> removed;
+		UninstallHooks h;
+		h.out = devnull;
+		h.err = devnull;
+		h.home_dir = []() { return std::string("/Users/example"); };
+		h.pkg_receipt_exists = [](const std::string &) { return false; };
+		h.path_exists = [](const std::string &path) {
+			return path == "/Users/example/.local/macrdna/libexec/macrdna/macrdnad";
+		};
+		h.is_dir_writable = [](const std::string &) { return true; };
+		h.read_symlink = [](const std::string &link) -> std::string {
+			if (link == "/Users/example/.local/bin/macrdna")
+				return "/Users/example/.local/macrdna/bin/macrdna";
+			if (link == "/Users/example/.local/bin/macrdna-stat")
+				return "/other/prefix/bin/macrdna-stat"; /* must NOT be unlinked */
+			return {};
+		};
+		h.unlink_file = [&](const std::string &link) {
+			unlinked.push_back(link);
+			return 0;
+		};
+		h.remove_path_tree = [&](const std::string &path) {
+			removed.push_back(path);
+			return 0;
+		};
+		h.uninstall_service = [](const InstallPaths &) { return 0; };
+
+		/* Dry-run modifies nothing */
+		UninstallOptions dry_opts;
+		dry_opts.dry_run = true;
+		UninstallResult dr = run_uninstall(p, dry_opts, h);
+		CHECK(dr.exit_code == 0 && unlinked.empty() && removed.empty(),
+		      "--dry-run must not modify files");
+
+		/* Non-TTY without --yes refuses */
+		h.is_stdin_tty = []() { return false; };
+		UninstallOptions no_yes_opts;
+		UninstallResult nr = run_uninstall(p, no_yes_opts, h);
+		CHECK(nr.exit_code == 1 && unlinked.empty() && removed.empty(),
+		      "non-TTY without --yes must refuse");
+
+		/* --yes removes matching symlink and prefix only */
+		UninstallOptions yes_opts;
+		yes_opts.assume_yes = true;
+		UninstallResult yr = run_uninstall(p, yes_opts, h);
+		CHECK(yr.exit_code == 0 && yr.prefix_removed, "prefix uninstall failed");
+		CHECK(unlinked.size() == 1u && unlinked[0] == "/Users/example/.local/bin/macrdna",
+		      "must unlink only symlink targeting installed prefix");
+		CHECK(removed.size() == 1u && removed[0] == "/Users/example/.local/macrdna",
+		      "must remove installed prefix directory");
+	}
+
+	std::fclose(devnull);
+}
+
 int main()
 {
 	test_paths_and_sdk_env();
@@ -534,9 +724,10 @@ int main()
 	test_app_lifecycle_isolation();
 	test_service_plist_render();
 	test_setup_args_and_flow();
+	test_uninstall_args_and_flow();
 
 	if (g_failures == 0) {
-		std::printf("ALL MACRDNA CLI OFFLINE TESTS PASSED (6/6 suites)\n");
+		std::printf("ALL MACRDNA CLI OFFLINE TESTS PASSED (7/7 suites)\n");
 		return 0;
 	}
 	std::fprintf(stderr, "MACRDNA CLI TESTS FAILED (%d failures)\n", g_failures);
