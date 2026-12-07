@@ -55,7 +55,7 @@ jobs:
         run: bash tests/test_sdk_consumer.sh
 
       - name: Verify installer, packaging, and release tooling
-        run: bash tests/test_macrdna_install.sh
+        run: make test-macrdna-install
 
       - name: Verify opt-in app recipe contracts
         run: bash tests/test_recipes_offline.sh
