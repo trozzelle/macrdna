@@ -13,6 +13,10 @@ set -euo pipefail
 export PATH="$PATH:${HOMEBREW_PREFIX:+$HOMEBREW_PREFIX/bin:}/opt/homebrew/bin:/usr/local/bin"
 
 MACOS_MIN_VERSION="${MACOS_MIN_VERSION:-${MACOSX_DEPLOYMENT_TARGET:-15.0}}"
+[[ "$MACOS_MIN_VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || {
+  echo "build-radv: invalid MACOS_MIN_VERSION: $MACOS_MIN_VERSION" >&2
+  exit 2
+}
 export MACOS_MIN_VERSION
 export MACOSX_DEPLOYMENT_TARGET="$MACOS_MIN_VERSION"
 
@@ -149,11 +153,14 @@ echo "    libdrm $(pkg-config --modversion libdrm) from $(pkg-config --variable=
 
 step "Configuring Mesa RADV ($buildtype)"
 min_flag="-mmacosx-version-min=$MACOS_MIN_VERSION"
-# Link libobjc explicitly so _objc_msgSend resolves cleanly on Xcode 16.x (not dynamic_lookup).
+# Disable ObjC selector stubs and link libobjc explicitly: on Xcode 16.x ld_prime,
+# linker-synthesized _objc_msgSend$selector stubs under -undefined dynamic_lookup
+# leave _objc_msgSend marked dynamically looked up instead of bound to libobjc.
+objc_args="['$min_flag', '-fno-objc-msgsend-selector-stubs']"
 link_args="['$min_flag', '-lobjc']"
 options=(
   --buildtype="$buildtype" --prefix="$PREFIX" --libdir=lib
-  -Dc_args="$min_flag" -Dcpp_args="$min_flag" -Dobjc_args="$min_flag"
+  -Dc_args="$min_flag" -Dcpp_args="$min_flag" -Dobjc_args="$objc_args"
   -Dc_link_args="$link_args" -Dcpp_link_args="$link_args" -Dobjc_link_args="$link_args"
   -Dvulkan-drivers=amd -Dgallium-drivers= -Dplatforms=macos -Dllvm=disabled
   -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dglx=disabled -Degl=disabled
@@ -162,7 +169,8 @@ options=(
 )
 if [[ -f "$BUILD/build.ninja" ]] && (( ! reconfigure )); then
   if ! grep -qF -- "$min_flag" "$BUILD/meson-private/cmd_line.txt" 2>/dev/null || \
-     ! grep -qF -- "-lobjc" "$BUILD/meson-private/cmd_line.txt" 2>/dev/null; then
+     ! grep -qF -- "-lobjc" "$BUILD/meson-private/cmd_line.txt" 2>/dev/null || \
+     ! grep -qF -- "-fno-objc-msgsend-selector-stubs" "$BUILD/meson-private/cmd_line.txt" 2>/dev/null; then
     reconfigure=1
   fi
 fi
