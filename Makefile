@@ -615,7 +615,7 @@ ASAN_TEST_BINS := \
 test-asan: $(ASAN_TEST_BINS)
 	@for bin in $(ASAN_TEST_BINS); do \
 		echo "==> $$bin"; \
-		./$$bin; \
+		./$$bin || exit 1; \
 	done
 	@echo "==> tests/test_macrdna_hipcc.sh"
 	@bash tests/test_macrdna_hipcc.sh
