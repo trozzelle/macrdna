@@ -5,7 +5,7 @@ MACOS_MIN_FLAG := -mmacosx-version-min=$(MACOS_MIN_VERSION)
 MACOSX_DEPLOYMENT_TARGET ?= $(MACOS_MIN_VERSION)
 export MACOSX_DEPLOYMENT_TARGET
 
-MACRDNA_GIT_VERSION := $(shell git describe --tags --always 2>/dev/null | sed 's/^v//')
+MACRDNA_GIT_VERSION := $(shell git describe --tags --always 2>/dev/null | sed -E 's/^v([0-9])/\1/')
 _MACRDNA_DEFAULT_VERSION := $(if $(MACRDNA_GIT_VERSION),$(MACRDNA_GIT_VERSION),0.1.0-dev)
 _MACRDNA_DEFAULT_BUILD_ID := $(shell git describe --always --dirty 2>/dev/null || echo nogit)
 ifeq ($(origin MACRDNA_VERSION),undefined)
@@ -16,29 +16,14 @@ MACRDNA_BUILD_ID := $(_MACRDNA_DEFAULT_BUILD_ID)
 endif
 
 _MACRDNA_VER_OK_CHARS := 0 1 2 3 4 5 6 7 8 9 a b c d e f g h i j k l m n o p q r s t u v w x y z A B C D E F G H I J K L M N O P Q R S T U V W X Y Z . _ + -
-ifneq ($(findstring $$,$(value MACRDNA_VERSION)),)
-$(error Invalid MACRDNA_VERSION: allowed characters are [0-9A-Za-z._+-])
-endif
-_MACRDNA_VER_CHECK := $(MACRDNA_VERSION)
-$(foreach _c,$(_MACRDNA_VER_OK_CHARS),$(eval _MACRDNA_VER_CHECK := $(subst $(_c),,$(_MACRDNA_VER_CHECK))))
-ifneq ($(strip $(_MACRDNA_VER_CHECK)),)
-$(error Invalid MACRDNA_VERSION '$(MACRDNA_VERSION)': allowed characters are [0-9A-Za-z._+-])
-endif
-ifneq ($(words $(MACRDNA_VERSION)),1)
-$(error Invalid MACRDNA_VERSION '$(MACRDNA_VERSION)': must be a single non-empty token)
-endif
-
-ifneq ($(findstring $$,$(value MACRDNA_BUILD_ID)),)
-$(error Invalid MACRDNA_BUILD_ID: allowed characters are [0-9A-Za-z._+-])
-endif
-_MACRDNA_BUILD_CHECK := $(MACRDNA_BUILD_ID)
-$(foreach _c,$(_MACRDNA_VER_OK_CHARS),$(eval _MACRDNA_BUILD_CHECK := $(subst $(_c),,$(_MACRDNA_BUILD_CHECK))))
-ifneq ($(strip $(_MACRDNA_BUILD_CHECK)),)
-$(error Invalid MACRDNA_BUILD_ID '$(MACRDNA_BUILD_ID)': allowed characters are [0-9A-Za-z._+-])
-endif
-ifneq ($(words $(MACRDNA_BUILD_ID)),1)
-$(error Invalid MACRDNA_BUILD_ID '$(MACRDNA_BUILD_ID)': must be a single non-empty token)
-endif
+_MACRDNA_COMMA := ,
+# Pure-Make recursive allowlist stripper (no $(eval), no shell invocation).
+_macrdna_strip_ok = $(if $(2),$(call _macrdna_strip_ok,$(subst $(firstword $(2)),,$(1)),$(wordlist 2,$(words $(2)),$(2))),$(1))
+define _macrdna_validate_token
+$(if $(findstring $$,$(value $(1)))$(findstring $(_MACRDNA_COMMA),$(value $(1))),$(error Invalid $(1): allowed characters are [0-9A-Za-z._+-]))$(if $(filter 1,$(words $($(1)))),,$(error Invalid $(1): must be a single non-empty token))$(if $(subst $(strip $($(1))),,$($(1))),$(error Invalid $(1): whitespace and newlines are not allowed))$(if $(call _macrdna_strip_ok,$($(1)),$(_MACRDNA_VER_OK_CHARS)),$(error Invalid $(1) '$($(1))': allowed characters are [0-9A-Za-z._+-]))
+endef
+$(strip $(call _macrdna_validate_token,MACRDNA_VERSION))
+$(strip $(call _macrdna_validate_token,MACRDNA_BUILD_ID))
 
 BUILD_ID_FLAG := -DMACRDNA_VERSION=\"$(MACRDNA_VERSION)\" -DMACRDNA_VERSION_STRING=\"$(MACRDNA_VERSION)\" -DMACRDNA_BUILD_ID=\"$(MACRDNA_BUILD_ID)\"
 MACRDNA_VERSION_STAMP := build/version.stamp
@@ -46,7 +31,7 @@ MACRDNA_VERSION_STAMP := build/version.stamp
 MLG_DIR ?= third_party/mac_linuxgpu
 LINUX_DIR := $(MLG_DIR)/third_party/linux
 MLG_LIB := $(MLG_DIR)/build-macrdna/libmacamgdu-macrdna.a
-MLG_LINUX_READY := build/.mlg-linux-ready
+MLG_LINUX_READY := $(MLG_DIR)/build-macrdna/.mlg-linux-ready
 MLG_INC := $(MLG_DIR)/linuxu/headers
 HSA_INC := $(MLG_DIR)/hsa/third_party/hsa/include
 HSA_PUB := $(MLG_DIR)/hsa/include
@@ -175,13 +160,13 @@ $(MLG_LINUX_UAPI_SRCS): | $(MLG_LINUX_READY)
 	@test -f $@
 
 $(MLG_LIB): $(MLG_DIR)/Makefile mk/macrdna_lib.mk | $(MLG_LINUX_READY)
-	$(MAKE) -C $(MLG_DIR) -f $(abspath mk/macrdna_lib.mk) CC="$(CC)" MACOS_MIN_VERSION=$(MACOS_MIN_VERSION) -j $$(sysctl -n hw.ncpu) lib-macrdna
+	$(MAKE) -C $(MLG_DIR) -f $(abspath mk/macrdna_lib.mk) CC="$(CC)" MACOS_MIN_VERSION=$(MACOS_MIN_VERSION) $(if $(filter -j%,$(MAKEFLAGS))$(findstring --jobserver,$(MAKEFLAGS)),,-j $$(sysctl -n hw.ncpu)) lib-macrdna
 
 $(MACRDNA_VERSION_STAMP): FORCE
 	@mkdir -p $(dir $@)
 	@if ! printf '%s\n%s\n' '$(MACRDNA_VERSION)' '$(MACRDNA_BUILD_ID)' | cmp -s - $@ 2>/dev/null; then \
 		max_m=0; \
-		for f in $@ build/macrdnad.o build/macrdnad $(CLI_OBJ_DIR)/macrdna_main.o $(CLI_OBJ_DIR)/macrdna_paths.o build/macrdna $(ASAN_DIR)/cli_macrdna_paths.o $(ASAN_DIR)/test_macrdna_cli; do \
+		for f in $@ build/macrdnad.o build/macrdnad $(CLI_OBJ_DIR)/macrdna_main.o $(CLI_OBJ_DIR)/macrdna_paths.o build/macrdna $(ASAN_DIR)/cli_macrdna_paths.o $(ASAN_DIR)/test_macrdna_cli $(ASAN_DIR)/test_macrdna_gpu_cli $(ASAN_DIR)/test_macrdna_power_cli; do \
 			if [ -e "$$f" ]; then \
 				m=$$(/usr/bin/stat -f %m "$$f" 2>/dev/null || echo 0); \
 				[ "$$m" -gt "$$max_m" ] && max_m=$$m; \
@@ -456,7 +441,7 @@ build/test_macrdna_drm: src/test_macrdna_drm.c $(LIBDRM_MLG)/lib/libdrm_mlg.dyli
 		-L$(LIBDRM_MLG)/lib -ldrm_mlg -lmlg_drm \
 		-Wl,-rpath,@executable_path/libdrm-mlg/lib -lpthread -o $@
 
-build/test_macrdna_kfd_lx: src/test_macrdna_kfd_lx.c $(LIBDRM_MLG)/lib/libdrm_mlg.dylib
+build/test_macrdna_kfd_lx: src/test_macrdna_kfd_lx.c $(LIBDRM_MLG)/lib/libdrm_mlg.dylib | $(MLG_DIR)/Makefile
 	@mkdir -p build
 	$(CC) $(MACOS_MIN_FLAG) -std=gnu11 -Wall -Wextra -O2 -g \
 		-I$(LIBDRM_MLG)/include -I$(MACRDNA_UAPI_DIR) -I$(HSA_INC) \

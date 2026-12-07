@@ -41,7 +41,7 @@ Options:
   --no-deps           Do not auto-install missing Homebrew dependencies
   --stage-existing    Stage already-built artifacts from build/ without rebuilding
   --dist-dir DIR      Produce clean release archive in DIR (omits source_root)
-  --version VER       Override version string (default: git describe or 0.1.0)
+  --version VER       Override version string (default: git describe or 0.1.0-dev)
   -h, --help          Show this help
 EOF
 }
@@ -85,7 +85,7 @@ case "$BIN_DIR" in /*) ;; *) BIN_DIR="$PWD/$BIN_DIR" ;; esac
 BIN_DIR="${BIN_DIR%/}"
 
 if [[ -z "$VERSION" ]]; then
-  VERSION="$(git -C "$ROOT" describe --tags --always 2>/dev/null | sed 's/^v//' || echo "0.1.0-dev")"
+  VERSION="$(git -C "$ROOT" describe --tags --always 2>/dev/null | sed -E 's/^v([0-9])/\1/' || echo "0.1.0-dev")"
 fi
 if [[ ! "$VERSION" =~ ^[A-Za-z0-9._+-]+$ ]]; then
   die "invalid --version '$VERSION' (allowed characters: A-Za-z0-9._+-)"
@@ -157,11 +157,11 @@ if (( STAGE_EXISTING == 0 )); then
   NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 8)"
   if (( STAGE_CORE )); then
     step "Building core macrdna daemon, libraries, and CLI"
-    make -C "$ROOT" -j "$NCPU" lib-macrdna
-    make -C "$ROOT" -j "$NCPU" MACRDNA_VERSION="$VERSION" macrdnad macrdna-probe macrdna-stat libdrm-mlg metal
+    core_targets=(macrdnad macrdna-probe macrdna-stat libdrm-mlg metal)
     if [[ -f "$ROOT/src/cli/macrdna_main.cpp" ]]; then
-      make -C "$ROOT" -j "$NCPU" MACRDNA_VERSION="$VERSION" macrdna
+      core_targets+=(macrdna)
     fi
+    make -C "$ROOT" -j "$NCPU" MACRDNA_VERSION="$VERSION" "${core_targets[@]}"
     make -C "$ROOT" firmware
   fi
   if has_extra "hip"; then
