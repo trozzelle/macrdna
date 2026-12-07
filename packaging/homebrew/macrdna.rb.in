@@ -22,10 +22,8 @@ class Macrdna < Formula
 
   def caveats
     <<~EOS
-      macrdna needs the unmodified Apple-signed TinyGPU.app (SIP stays enabled):
-        macrdna runtime install tinygpu
-        macrdna doctor
-        macrdna service install
+      Run the guided setup (installs TinyGPU.app, activates DriverKit, and configures the background service):
+        macrdna setup
 
       Build against the SDK:
         eval "$(macrdna sdk env)"

@@ -285,13 +285,13 @@ std::vector<DoctorCheck> run_doctor_checks(const InstallPaths &paths,
 			std::string verify_out;
 			int verify_rc = probes.run_cmd
 						? probes.run_cmd({"/usr/bin/codesign", "--verify", "--deep", "--strict",
-								  app_dir},
+								  "--", app_dir},
 								 verify_out)
 						: -1;
 			std::string sig_out;
 			int sig_rc = probes.run_cmd
 					     ? probes.run_cmd({"/usr/bin/codesign", "-dv", "--verbose=2",
-							       app_dir},
+							       "--", app_dir},
 							      sig_out)
 					     : -1;
 			const bool team_ok =

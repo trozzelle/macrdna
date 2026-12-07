@@ -16,6 +16,7 @@
 #include "cli/macrdna_runtime.h"
 #include "cli/macrdna_sdk.h"
 #include "cli/macrdna_service.h"
+#include "cli/macrdna_setup.h"
 
 #include <cerrno>
 #include <cstddef>
@@ -44,6 +45,7 @@ void print_usage()
 		"Usage: macrdna <command> [args...]\n"
 		"\n"
 		"Daemon, Hardware & Operations:\n"
+		"  setup   [options]              Guided first-run setup (TinyGPU.app, GPU check, service)\n"
 		"  daemon  [flags...]             Run macrdnad userspace GPU daemon in foreground\n"
 		"  status  [flags...]             Show live GPU sensors, VRAM, DART & clients (alias: stat)\n"
 		"  doctor  [--json]               Verify SIP, TinyGPU.app, PCIe/TB5, firmware, macrdnad, and prefix\n"
@@ -208,6 +210,8 @@ int run_cli(int argc, char **argv)
 	}
 	if (cmd == "-V" || cmd == "--version" || cmd == "version")
 		return cmd_version(paths, args);
+	if (cmd == "setup")
+		return cmd_setup(paths, args);
 	if (cmd == "daemon")
 		return exec_binary(find_libexec_binary(paths, "macrdnad"), args);
 	if (cmd == "status" || cmd == "stat") {
