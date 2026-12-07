@@ -6,7 +6,7 @@
 # formulas for the selected runtimes, and the unmodified Apple-signed
 # TinyGPU.app), builds macrdna, and stages a relocatable SDK prefix.
 #
-# Default stack: macrdnad + Metal fabric + Mesa RADV Vulkan + native HIP 7.
+# Default stack: macrdnad + Metal fabric + Mesa RADV Vulkan + native HIP 7 + native HSA.
 
 set -euo pipefail
 
@@ -18,7 +18,7 @@ BIN_DIR="$HOME/.local/bin"
 NO_SYMLINK=0
 WITH_HIP=1
 WITH_RADV=1
-WITH_HSA=0
+WITH_HSA=1
 NO_DEPS=0
 DRY_RUN=0
 STAGE_EXISTING=0
@@ -44,7 +44,7 @@ Usage: $0 [options]
 
 Builds macrdna from source and stages a relocatable SDK prefix. The default
 install is the core daemon (macrdnad), the Metal fabric (libmacrdna_metal),
-Mesa RADV Vulkan, and native HIP 7.
+Mesa RADV Vulkan, native HIP 7, and native HSA.
 
 Options:
   --prefix PATH     Installation prefix (default: \$MACRDNA_HOME or ~/.local/macrdna)
@@ -52,9 +52,10 @@ Options:
   --no-symlink      Do not create <bin-dir>/macrdna
   --no-hip          Skip the native HIP 7 runtime and ROCm sysroot
   --no-radv         Skip the Mesa RADV Vulkan ICD
+  --no-hsa          Skip the native HSA runtime (libhsa-runtime64)
   --with-hip        Include HIP 7 (default)
   --with-radv       Include RADV Vulkan (default)
-  --with-hsa        Also build and stage the native HSA runtime (libhsa-runtime64)
+  --with-hsa        Include HSA runtime (default)
   --no-deps         Skip automatic prerequisite installation (CLT, Homebrew, TinyGPU.app)
   --stage-existing  Stage already-built artifacts from build/ without rebuilding
   --dry-run         Print planned installation actions without modifying the system
@@ -78,6 +79,7 @@ while [[ $# -gt 0 ]]; do
     --with-hip)       WITH_HIP=1; shift ;;
     --no-radv)        WITH_RADV=0; shift ;;
     --with-radv)      WITH_RADV=1; shift ;;
+    --no-hsa)         WITH_HSA=0; shift ;;
     --with-hsa)       WITH_HSA=1; shift ;;
     --no-deps)        NO_DEPS=1; shift ;;
     --stage-existing) STAGE_EXISTING=1; shift ;;
@@ -129,7 +131,7 @@ INSTALL_PREFIX_ARGS=(--prefix "$PREFIX" --bin-dir "$BIN_DIR")
 (( NO_SYMLINK ))     && INSTALL_PREFIX_ARGS+=(--no-symlink)
 (( WITH_HIP == 0 ))  && INSTALL_PREFIX_ARGS+=(--no-hip)
 (( WITH_RADV == 0 )) && INSTALL_PREFIX_ARGS+=(--no-radv)
-(( WITH_HSA ))       && INSTALL_PREFIX_ARGS+=(--extra hsa)
+(( WITH_HSA == 0 ))  && INSTALL_PREFIX_ARGS+=(--no-hsa)
 (( NO_DEPS ))        && INSTALL_PREFIX_ARGS+=(--no-deps)
 (( STAGE_EXISTING )) && INSTALL_PREFIX_ARGS+=(--stage-existing)
 

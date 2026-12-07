@@ -73,11 +73,11 @@ brew install --formula ./macrdna.rb
 **From source:**
 
 ```sh
-./install.sh            # core + Metal fabric + RADV Vulkan + HIP 7 (installs prerequisites)
+./install.sh            # core + Metal fabric + RADV Vulkan + HIP 7 + HSA (installs prerequisites)
 ./install.sh --dry-run  # preview prerequisites and steps
 ```
 
-Source install options: `--prefix <dir>`, `--no-deps`, `--no-hip`, `--no-radv`, `--with-hsa`, `--no-symlink`. The installer downloads the pinned `TinyGPU.app`, verifies its SHA-256 and Apple signature (`TeamIdentifier=9YG3G8543N`), and stages a relocatable prefix whose Mach-O load paths are checked with `otool -L`.
+Source install options: `--prefix <dir>`, `--no-deps`, `--no-hip`, `--no-radv`, `--no-hsa`, `--no-symlink`. The installer downloads the pinned `TinyGPU.app`, verifies its SHA-256 and Apple signature (`TeamIdentifier=9YG3G8543N`), and stages a relocatable prefix whose Mach-O load paths are checked with `otool -L`.
 
 ## Quick start
 

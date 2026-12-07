@@ -24,7 +24,7 @@ The macrdna SDK is the installed prefix (default `~/.local/macrdna`, override wi
     └── macrdna/                VERSION · install.json · licenses/ · firmware/amdgpu/ · rocm-sysroot/
 ```
 
-Optional runtimes are staged only when installed (`./install.sh` builds RADV and HIP by default; add `--with-hsa` for HSA). The `.pc` files for runtimes that are not installed are not generated.
+Prebuilt releases and default `./install.sh` source builds stage RADV, HIP 7, and HSA (`--no-radv`, `--no-hip`, `--no-hsa` skip individual runtimes). The `.pc` files for runtimes that are not installed are not generated.
 
 Every SDK consumer except `macrdna-stat`, `macrdna-hipcc`, and the static helpers needs a running `macrdnad`: start it with `macrdna daemon` or `macrdna service install`.
 
@@ -107,7 +107,7 @@ There is no `rocBLAS`/`hipBLAS` layer and no `ggml-hip` backend in this release.
 
 ## HSA
 
-`libhsa-runtime64.dylib` (install with `./install.sh --with-hsa` or `macrdna runtime install hsa`) implements the HSA runtime over the daemon's compute path. Link `macrdna::hsa` or `pkg-config macrdna-hsa`.
+`libhsa-runtime64.dylib` (included by default in prebuilt releases and `./install.sh`, or built on demand with `macrdna runtime install hsa`) implements the HSA runtime over the daemon's compute path. Link `macrdna::hsa` or `pkg-config macrdna-hsa`.
 
 ## Metal fabric (`macrdna-metal`)
 

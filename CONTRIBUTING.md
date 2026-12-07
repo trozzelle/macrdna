@@ -27,7 +27,7 @@ bash tests/test_recipes_offline.sh          # recipe contracts
 
 The first build fetches the pinned `third_party/mac_linuxgpu` checkout. CI runs exactly these steps on `macos-15`.
 
-`packaging/homebrew/macrdna.rb` is the checked-in initial render of `packaging/homebrew/macrdna.rb.in` with a placeholder digest; release tooling re-renders it with `scripts/render-homebrew-formula.sh`.
+`packaging/homebrew/macrdna.rb.in` is the Homebrew formula template; release tooling renders `macrdna.rb` with `scripts/render-homebrew-formula.sh`.
 
 ## Pull requests
 

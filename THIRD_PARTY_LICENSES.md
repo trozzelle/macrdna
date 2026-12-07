@@ -45,9 +45,23 @@ Prebuilt `macrdna` binary distributions (`macrdna-<version>-macos-arm64.tar.gz`)
 
 ---
 
-## 5. External & Opt-In Dependencies (Not Bundled in Core Driver Archives)
+## 5. Mesa RADV Vulkan Driver (`libvulkan_radeon.dylib`)
+
+- **Components:** `lib/libvulkan_radeon.dylib` and `share/vulkan/icd.d/radeon_icd.json` (built from Mesa 26.2.4 via `scripts/build-radv.sh`, bundled by default in prebuilt release archives).
+- **Upstream Project:** [Mesa 3D](https://mesa3d.org) (fetched at pinned tag `mesa-26.2.4` via `mac_linuxgpu`'s upstream manifest).
+- **Licenses:** Core Mesa and RADV are licensed primarily under the **MIT License** (`LICENSES/Mesa-MIT.txt`), with component license notices and Khronos conformance disclaimer documented in `LICENSES/Mesa-LICENSE.rst`.
+
+---
+
+## 6. Native HSA Runtime (`libhsa-runtime64.dylib`)
+
+- **Components:** `lib/libhsa-runtime64.0.1.0.dylib` (and `libhsa-runtime64.1.dylib` / `libhsa-runtime64.dylib` symlinks; bundled by default in prebuilt release archives).
+- **Upstream Project:** ROCR / HSA runtime sources carried by [`lemonade-sdk/mac_linuxgpu`](https://github.com/lemonade-sdk/mac_linuxgpu) (`hsa/`).
+- **License:** **University of Illinois/NCSA Open Source License** (`LICENSES/NCSA-ROCR-Runtime.txt`), Copyright (c) 2014-2024 Advanced Micro Devices, Inc.
+
+---
+
+## 7. External & Opt-In Dependencies (Not Bundled in Release Archives)
 
 - **`TinyGPU.app` (`org.tinygrad.tinygpu.driver2`):** Unmodified, Apple-signed, notarized PCIDriverKit extension by [tinygrad](https://github.com/tinygrad/tinygpu_releases) (**MIT License**). Installed separately by the user; never modified or redistributed in `macrdna` archives.
-- **Mesa RADV (`radv` runtime):** Built from Mesa 26.2.4 via `scripts/build-radv.sh` (**MIT** and component licenses in Mesa's `licenses/` directory).
-- **HSA Runtime (`hsa` optional runtime):** Built on demand from `mac_linuxgpu` HSA sources (`hsa/third_party/hsa/LICENSE.txt`, **NCSA**).
-- **Opt-In App Recipes (`recipes/`):** `llama.cpp` (**MIT License**) and `stable-diffusion.cpp` (**MIT License**), fetched and built strictly on user opt-in.
+- **Opt-In App Recipes (`recipes/`):** `llama.cpp` (**MIT License**), `stable-diffusion.cpp` (**MIT License**), and `ROCm/hrx-system` `loom-serve` (**Apache-2.0 WITH LLVM-exception**), fetched and built strictly on user opt-in.

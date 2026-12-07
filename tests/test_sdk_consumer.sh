@@ -17,7 +17,7 @@ STAGE_A="$TMP/stage-a"
 STAGE_B="$TMP/relocated-prefix"
 
 echo "==> Staging existing build artifacts into $STAGE_A"
-bash "$ROOT/scripts/install-prefix.sh" --prefix "$STAGE_A" --stage-existing --no-symlink --no-hip --no-radv
+bash "$ROOT/scripts/install-prefix.sh" --prefix "$STAGE_A" --stage-existing --no-symlink --no-hip --no-radv --no-hsa
 
 echo "==> Moving prefix $STAGE_A -> $STAGE_B (proving relocatability)"
 mv "$STAGE_A" "$STAGE_B"
