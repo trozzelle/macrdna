@@ -100,6 +100,24 @@ Source install options: `--prefix <dir>`, `--no-deps`, `--no-hip`, `--no-radv`, 
 
 > Installing via `install.sh` (`curl`) or Homebrew avoids macOS browser quarantine; if you download an ad-hoc signed release tarball through a browser, clear quarantine with `xattr -dr com.apple.quarantine ~/.local/macrdna`.
 
+### Uninstall
+
+For macOS `.pkg` and `install.sh` installs:
+
+```sh
+macrdna uninstall          # stops com.macrdna.macrdnad, removes installed prefix (and .pkg receipt / paths.d)
+macrdna uninstall --purge  # also removes ~/.config/macrdna, ~/.cache/macrdna, and ~/Library/Logs/macrdna
+```
+
+For Homebrew installs:
+
+```sh
+macrdna service uninstall
+brew uninstall macrdna
+```
+
+`TinyGPU.app` is a system DriverKit extension and is never removed automatically. To remove it as well, disable **TinyGPU** in **System Settings → General → Login Items & Extensions → Driver Extensions**, quit `TinyGPU`, and move `/Applications/TinyGPU.app` to the Trash.
+
 ## Quick start
 
 ```sh

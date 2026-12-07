@@ -18,6 +18,7 @@ Run `macrdna --help` or `macrdna <command> --help` for the full option list of y
 | Command | Summary |
 | --- | --- |
 | `setup` | Guided first-run setup: TinyGPU.app, DriverKit approval, GPU check, LaunchAgent |
+| `uninstall` | Remove macrdna cleanly (.pkg, Homebrew guidance, or prefix install) |
 | `daemon` | Run `macrdnad` in the foreground |
 | `status`, `stat` | Live GPU telemetry from `macrdnad` |
 | `doctor` | Check the host and report problems with remediation |
@@ -39,6 +40,19 @@ macrdna setup [--yes] [--no-service] [--no-wait] [--wait-secs N] [--socket PATH]
 ```
 
 `macrdna setup` verifies the Apple Silicon host and prefix, installs stock Apple-signed `TinyGPU.app` if missing, opens macOS System Settings to Driver Extensions and polls until `org.tinygrad.tinygpu.driver2` is approved, checks Thunderbolt AMD GPU visibility, and optionally installs and verifies the `com.macrdna.macrdnad` LaunchAgent. Safe to re-run at any time.
+
+### Uninstall
+
+```sh
+macrdna uninstall [--yes] [--purge] [--dry-run]
+```
+
+`macrdna uninstall` detects how `macrdna` was installed:
+- **macOS `.pkg` (`/opt/macrdna`):** stops and removes `com.macrdna.macrdnad`, removes `/opt/macrdna` and `/etc/paths.d/macrdna`, and forgets the `com.macrdna.pkg.core` receipt.
+- **Prefix install (`install.sh`):** stops and removes `com.macrdna.macrdnad`, removes `~/.local/bin` symlinks pointing into the prefix, and deletes the prefix directory.
+- **Homebrew:** prints `macrdna service uninstall` and `brew uninstall macrdna` without touching the Homebrew Cellar directly.
+
+Pass `--purge` to also delete `~/.config/macrdna`, `~/.cache/macrdna`, and `~/Library/Logs/macrdna`, or `--dry-run` to preview without modifying files. `TinyGPU.app` is never removed automatically.
 
 ### Daemon and telemetry
 

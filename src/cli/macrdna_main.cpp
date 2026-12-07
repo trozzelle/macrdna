@@ -17,6 +17,7 @@
 #include "cli/macrdna_sdk.h"
 #include "cli/macrdna_service.h"
 #include "cli/macrdna_setup.h"
+#include "cli/macrdna_uninstall.h"
 
 #include <cerrno>
 #include <cstddef>
@@ -46,6 +47,7 @@ void print_usage()
 		"\n"
 		"Daemon, Hardware & Operations:\n"
 		"  setup   [options]              Guided first-run setup (TinyGPU.app, GPU check, service)\n"
+		"  uninstall [options]            Remove macrdna cleanly (.pkg, Homebrew guidance, or prefix)\n"
 		"  daemon  [flags...]             Run macrdnad userspace GPU daemon in foreground\n"
 		"  status  [flags...]             Show live GPU sensors, VRAM, DART & clients (alias: stat)\n"
 		"  doctor  [--json]               Verify SIP, TinyGPU.app, PCIe/TB5, firmware, macrdnad, and prefix\n"
@@ -212,6 +214,8 @@ int run_cli(int argc, char **argv)
 		return cmd_version(paths, args);
 	if (cmd == "setup")
 		return cmd_setup(paths, args);
+	if (cmd == "uninstall")
+		return cmd_uninstall(paths, args);
 	if (cmd == "daemon")
 		return exec_binary(find_libexec_binary(paths, "macrdnad"), args);
 	if (cmd == "status" || cmd == "stat") {

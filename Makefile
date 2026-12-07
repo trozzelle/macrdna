@@ -533,6 +533,7 @@ CLI_LIB_SRCS := \
 	src/cli/macrdna_power.cpp \
 	src/cli/macrdna_service.cpp \
 	src/cli/macrdna_setup.cpp \
+	src/cli/macrdna_uninstall.cpp \
 	src/cli/macrdna_gpu_state.cpp \
 	src/cli/macrdna_gpu.cpp \
 	src/cli/macrdna_runtime.cpp \
