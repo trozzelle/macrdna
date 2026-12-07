@@ -402,9 +402,17 @@ hygiene_files=(
   "$ROOT/packaging/macos/com.macrdna.macrdnad.plist.in" "$ROOT/packaging/macos/entitlements.plist"
   "$ROOT/packaging/homebrew/macrdna.rb.in"
   "$ROOT/.github/workflows/ci.yml" "$ROOT/.github/workflows/release.yml"
+  "$ROOT/.github/PULL_REQUEST_TEMPLATE.md"
+  "$ROOT/.github/ISSUE_TEMPLATE/bug_report.yml"
+  "$ROOT/.github/ISSUE_TEMPLATE/feature_request.yml"
+  "$ROOT/.github/ISSUE_TEMPLATE/gpu_compatibility.yml"
+  "$ROOT/.github/ISSUE_TEMPLATE/config.yml"
 )
-for doc in README.md CONTRIBUTING.md SECURITY.md CHANGELOG.md AGENTS.md CONTEXT.md \
-           docs/ARCHITECTURE.md docs/CLI.md docs/SDK.md docs/HARDWARE.md docs/RECIPES.md; do
+for doc in README.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md CHANGELOG.md THIRD_PARTY_LICENSES.md AGENTS.md CONTEXT.md \
+           docs/ARCHITECTURE.md docs/CLI.md docs/SDK.md docs/HARDWARE.md docs/RECIPES.md \
+           docs/adr/0001-uniform-slab-bundle-wire-v2.md \
+           docs/adr/0002-amd-safe-multi-device-selection.md \
+           docs/adr/0003-opt-in-recipe-isolation.md; do
   hygiene_files+=("$ROOT/$doc")
 done
 for f in "${hygiene_files[@]}"; do
@@ -412,5 +420,11 @@ for f in "${hygiene_files[@]}"; do
   if grep -qi -e "$LEGACY" "$f"; then fail "legacy branding found in $f"; fi
   if grep -q -e "/Users/" "$f"; then fail "local user path found in $f"; fi
 done
+if command -v ruby >/dev/null 2>&1; then
+  for yml in "$ROOT/.github/workflows/"*.yml "$ROOT/.github/ISSUE_TEMPLATE/"*.yml; do
+    [[ -f "$yml" ]] || continue
+    ruby -ryaml -e 's = File.read(ARGV[0]); begin; YAML.safe_load(s, aliases: true); rescue ArgumentError; YAML.safe_load(s); end' "$yml" >/dev/null || fail "invalid YAML: $yml"
+  done
+fi
 
 echo "=== ALL test_macrdna_install.sh PASSED ==="

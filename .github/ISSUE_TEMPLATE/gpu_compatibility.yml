@@ -1,0 +1,48 @@
+name: GPU Compatibility Report
+description: Report hardware bring-up and runtime test results for an AMD RDNA 3 or RDNA 4 GPU
+labels: ["hardware-report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing macrdna on your AMD GPU! For non-R9700 RDNA 3/4 cards, install the full firmware set first (`macrdna runtime install firmware-all`) and select the card with `--device pci:1002:XXXX` if multiple GPUs are present.
+
+  - type: input
+    id: gpu_model
+    attributes:
+      label: GPU model, PCI ID, and `gfx` target
+      description: Include the exact model, PCI ID (`1002:XXXX`), and output of `macrdna-stat --gfx-target` if `macrdnad` initialized.
+      placeholder: "e.g., Radeon RX 9070 XT (1002:7550, gfx1201)"
+    validations:
+      required: true
+
+  - type: input
+    id: host
+    attributes:
+      label: Mac model, macOS version, and Thunderbolt enclosure/cable
+      placeholder: "e.g., MacBook Pro M4 Max, macOS 15.4, TB5 dock + 0.8m passive TB5 cable"
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: surfaces
+    attributes:
+      label: Verified surfaces
+      description: Check every surface you tested and confirmed working.
+      options:
+        - label: "`macrdnad` initializes GPU cleanly"
+        - label: "`macrdna status` telemetry & sensors"
+        - label: "`macrdna power` cap / fan control (or read-only fallback)"
+        - label: "Mesa RADV Vulkan (`vulkaninfo --summary` / compute)"
+        - label: "Native HIP 7 (`hrx-info` / `macrdna hipcc`)"
+        - label: "Native HSA (`libhsa-runtime64`)"
+        - label: "Zero-copy Metal <-> AMD fabric (`libmacrdna_metal`)"
+        - label: "Opt-in recipe (`llama`, `sd`, or `loom`)"
+
+  - type: textarea
+    id: output
+    attributes:
+      label: Command outputs (`macrdna doctor --json`, `macrdna status`, and errors if any)
+      description: Paste relevant outputs or daemon logs.
+    validations:
+      required: true
