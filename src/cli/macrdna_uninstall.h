@@ -44,6 +44,8 @@ struct UninstallHooks {
 	std::function<int(const std::string &link_path)> unlink_file;
 	std::function<std::string(const std::string &link_path)> read_symlink;
 	std::function<std::string()> home_dir;
+	std::function<uint32_t()> effective_uid;
+	std::function<bool()> is_under_sudo;
 	FILE *out = stdout;
 	FILE *err = stderr;
 };

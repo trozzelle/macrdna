@@ -152,6 +152,8 @@ int remove_path_tree_nofollow(const std::string &path)
 			return -errno;
 		return 0;
 	}
+	if ((st.st_mode & (S_IWUSR | S_IXUSR)) != (S_IWUSR | S_IXUSR))
+		(void)::chmod(path.c_str(), (st.st_mode & 07777u) | S_IWUSR | S_IXUSR);
 	DIR *dp = ::opendir(path.c_str());
 	if (!dp) {
 		if (errno == ENOENT)
@@ -295,28 +297,125 @@ InstallOrigin detect_install_origin(const InstallPaths &paths,
 	return InstallOrigin::Prefix;
 }
 
+std::vector<std::string> split_path_components(const std::string &path)
+{
+	std::vector<std::string> parts;
+	size_t i = 0u;
+	while (i < path.size()) {
+		while (i < path.size() && path[i] == '/')
+			++i;
+		size_t start = i;
+		while (i < path.size() && path[i] != '/')
+			++i;
+		if (i > start)
+			parts.push_back(path.substr(start, i - start));
+	}
+	return parts;
+}
+
+std::string normalize_lexical_absolute(const std::string &abs_path)
+{
+	if (abs_path.empty() || abs_path[0] != '/')
+		return {};
+	std::vector<std::string> stack;
+	for (const auto &seg : split_path_components(abs_path)) {
+		if (seg == ".")
+			continue;
+		if (seg == "..") {
+			if (!stack.empty())
+				stack.pop_back();
+			continue;
+		}
+		stack.push_back(seg);
+	}
+	if (stack.empty())
+		return "/";
+	std::string out;
+	for (const auto &seg : stack) {
+		out.push_back('/');
+		out += seg;
+	}
+	return out;
+}
+
+std::string resolve_symlink_target(const std::string &link_path, const std::string &target)
+{
+	if (target.empty())
+		return {};
+	if (target[0] == '/')
+		return normalize_lexical_absolute(target);
+	return normalize_lexical_absolute(parent_dir(link_path) + "/" + target);
+}
+
 bool is_safe_uninstall_prefix(const std::string &prefix, const std::string &home)
 {
-	const std::string p = strip_trailing_slashes(prefix);
-	if (p.empty() || p[0] != '/' || p == "/")
+	if (prefix.empty() || prefix[0] != '/')
 		return false;
-	if (p.find("/../") != std::string::npos ||
-	    (p.size() >= 3u && p.compare(p.size() - 3u, 3u, "/..") == 0)) {
+
+	/* Reject any literal '.' or '..' traversal segment before normalization. */
+	const std::vector<std::string> parts = split_path_components(prefix);
+	if (parts.empty())
 		return false;
+	for (const auto &seg : parts) {
+		if (seg == "." || seg == "..")
+			return false;
 	}
-	static const char *const kProtected[] = {
-		"/", "/opt", "/usr", "/usr/local", "/usr/local/bin", "/opt/homebrew",
-		"/Applications", "/System", "/Library", "/Users", "/private", "/tmp", "/var",
-		"/etc", "/bin", "/sbin",
+
+	std::string p;
+	for (const auto &seg : parts) {
+		p.push_back('/');
+		p += seg;
+	}
+
+	/* Reject protected system subtrees (exact or any descendant). */
+	static const char *const kProtectedSubtrees[] = {
+		"/System", "/Library", "/Applications", "/bin", "/sbin",
+		"/usr/bin", "/usr/sbin", "/usr/lib", "/etc", "/private/etc",
+		"/dev", "/Volumes",
 	};
-	for (const char *prot : kProtected) {
+	for (const char *sub : kProtectedSubtrees) {
+		if (path_starts_with_prefix(p, sub))
+			return false;
+	}
+
+	/* Reject protected exact top-level roots. */
+	static const char *const kProtectedExact[] = {
+		"/", "/opt", "/usr", "/usr/local", "/opt/homebrew",
+		"/Users", "/private", "/tmp", "/var",
+	};
+	for (const char *prot : kProtectedExact) {
 		if (p == prot)
 			return false;
 	}
-	const std::string norm_home = strip_trailing_slashes(home);
-	if (!norm_home.empty()) {
+
+	static const char *const kProtectedUserDirs[] = {
+		"Desktop", "Documents", "Downloads", "Library", "Applications",
+		"Movies", "Music", "Pictures", "Public", ".local",
+	};
+
+	/* Reject /Users/<user> and standard macOS user folders under any /Users/<user>. */
+	if (parts[0] == "Users") {
+		if (parts.size() <= 2u)
+			return false;
+		if (parts.size() == 3u) {
+			for (const char *ud : kProtectedUserDirs) {
+				if (parts[2] == ud)
+					return false;
+			}
+		}
+		if (parts.size() == 4u && parts[2] == ".local" && parts[3] == "bin")
+			return false;
+	}
+
+	/* Also protect standard folders relative to custom $HOME outside /Users. */
+	const std::string norm_home = normalize_lexical_absolute(home);
+	if (!norm_home.empty() && norm_home != "/") {
 		if (p == norm_home || p == norm_home + "/.local" || p == norm_home + "/.local/bin")
 			return false;
+		for (const char *ud : kProtectedUserDirs) {
+			if (p == norm_home + "/" + ud)
+				return false;
+		}
 	}
 	return true;
 }
@@ -337,6 +436,11 @@ UninstallHooks make_default_uninstall_hooks()
 	h.unlink_file        = default_unlink_file;
 	h.read_symlink       = default_read_symlink;
 	h.home_dir           = default_home_dir;
+	h.effective_uid      = []() { return static_cast<uint32_t>(::geteuid()); };
+	h.is_under_sudo      = []() {
+		const char *suid = std::getenv("SUDO_UID");
+		return suid != nullptr && suid[0] != '\0';
+	};
 	h.out                = stdout;
 	h.err                = stderr;
 	return h;
@@ -352,6 +456,17 @@ UninstallResult run_uninstall(const InstallPaths &paths,
 	const std::string root = strip_trailing_slashes(paths.root);
 	const std::string home = hooks.home_dir ? hooks.home_dir() : std::string{};
 	res.origin = detect_install_origin(paths, hooks);
+	const uint32_t euid = hooks.effective_uid ? hooks.effective_uid() : 501u;
+	const bool under_sudo = hooks.is_under_sudo ? hooks.is_under_sudo() : false;
+	if (euid == 0u && under_sudo) {
+		std::fprintf(
+			err,
+			"macrdna uninstall: do not run with sudo.\n"
+			"  Run 'macrdna uninstall' as your normal user so your LaunchAgent and user directories\n"
+			"  are cleaned up properly (macrdna will prompt for sudo only when system removal needs it).\n");
+		res.exit_code = 1;
+		return res;
+	}
 
 	if (res.origin == InstallOrigin::InTree) {
 		std::fprintf(
@@ -408,8 +523,9 @@ UninstallResult run_uninstall(const InstallPaths &paths,
 	if (res.origin == InstallOrigin::Prefix && !home.empty() && hooks.read_symlink) {
 		for (const char *name : {"macrdna", "macrdna-stat", "macrdna-hipcc"}) {
 			const std::string link = home + "/.local/bin/" + name;
-			const std::string target = hooks.read_symlink(link);
-			if (!target.empty() && path_starts_with_prefix(target, root))
+			const std::string raw_target = hooks.read_symlink(link);
+			const std::string resolved = resolve_symlink_target(link, raw_target);
+			if (!resolved.empty() && path_starts_with_prefix(resolved, root))
 				symlinks_to_remove.push_back(link);
 		}
 	}
@@ -417,14 +533,16 @@ UninstallResult run_uninstall(const InstallPaths &paths,
 	const std::vector<std::string> purge_dirs = opts.purge ? user_purge_dirs(home) : std::vector<std::string>{};
 
 	const bool needs_sudo =
-		(res.origin == InstallOrigin::MacosPkg) ||
-		!(hooks.is_dir_writable && hooks.is_dir_writable(parent_dir(root)));
+		(euid != 0u) &&
+		((res.origin == InstallOrigin::MacosPkg) ||
+		 !(hooks.is_dir_writable && hooks.is_dir_writable(parent_dir(root))));
 
 	std::fprintf(out, "macrdna uninstall (%s):\n",
 		     res.origin == InstallOrigin::MacosPkg ? "macOS .pkg" : "prefix install");
 	std::fprintf(out, "  1. Stop and remove com.macrdna.macrdnad LaunchAgent (if installed)\n");
 	if (res.origin == InstallOrigin::MacosPkg) {
-		std::fprintf(out, "  2. Remove %s and %s (sudo required)\n", kMacosPkgPrefix, kMacosPathsFile);
+		std::fprintf(out, "  2. Remove %s and %s%s\n", kMacosPkgPrefix, kMacosPathsFile,
+			     needs_sudo ? " (sudo required)" : "");
 		std::fprintf(out, "  3. Forget macOS installer receipt (%s)\n", kMacosPkgId);
 	} else {
 		for (const auto &link : symlinks_to_remove)
@@ -480,7 +598,11 @@ UninstallResult run_uninstall(const InstallPaths &paths,
 			res.exit_code = 1;
 			return res;
 		}
-		int rm_rc = hooks.run_cmd({"/usr/bin/sudo", "/bin/rm", "-rf", "--", kMacosPkgPrefix, kMacosPathsFile});
+		std::vector<std::string> rm_argv;
+		if (needs_sudo)
+			rm_argv.push_back("/usr/bin/sudo");
+		rm_argv.insert(rm_argv.end(), {"/bin/rm", "-rf", "--", kMacosPkgPrefix, kMacosPathsFile});
+		int rm_rc = hooks.run_cmd(rm_argv);
 		if (rm_rc != 0) {
 			std::fprintf(err, "macrdna uninstall: failed to remove %s / %s (exit %d).\n",
 				     kMacosPkgPrefix, kMacosPathsFile, rm_rc);
@@ -489,7 +611,11 @@ UninstallResult run_uninstall(const InstallPaths &paths,
 		}
 		res.prefix_removed = true;
 
-		int fg_rc = hooks.run_cmd({"/usr/bin/sudo", "/usr/sbin/pkgutil", "--forget", kMacosPkgId});
+		std::vector<std::string> fg_argv;
+		if (needs_sudo)
+			fg_argv.push_back("/usr/bin/sudo");
+		fg_argv.insert(fg_argv.end(), {"/usr/sbin/pkgutil", "--forget", kMacosPkgId});
+		int fg_rc = hooks.run_cmd(fg_argv);
 		if (fg_rc != 0) {
 			std::fprintf(err,
 				     "macrdna uninstall: warning: pkgutil --forget %s returned %d.\n",

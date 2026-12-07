@@ -553,6 +553,11 @@ static void test_uninstall_args_and_flow()
 	CHECK(!is_safe_uninstall_prefix("/usr/local", "/Users/example"), "/usr/local must be rejected");
 	CHECK(!is_safe_uninstall_prefix("/Users/example", "/Users/example"), "$HOME must be rejected");
 	CHECK(!is_safe_uninstall_prefix("/Users/example/.local", "/Users/example"), "$HOME/.local must be rejected");
+	CHECK(!is_safe_uninstall_prefix("/Users/example/Desktop", "/Users/example"), "$HOME/Desktop must be rejected");
+	CHECK(!is_safe_uninstall_prefix("/Users/otheruser", ""), "/Users/<user> must be rejected even with empty home");
+	CHECK(!is_safe_uninstall_prefix("/System/Library/macrdna", "/Users/example"), "/System subtree must be rejected");
+	CHECK(!is_safe_uninstall_prefix("/opt//", "/Users/example"), "unnormalized /opt// must be rejected");
+	CHECK(!is_safe_uninstall_prefix("/Users/example/.", "/Users/example"), "dot segment must be rejected");
 	CHECK(!is_safe_uninstall_prefix("/opt/macrdna/../etc", "/Users/example"), "traversal must be rejected");
 	CHECK(is_safe_uninstall_prefix("/opt/macrdna", "/Users/example"), "/opt/macrdna must be allowed");
 	CHECK(is_safe_uninstall_prefix("/Users/example/.local/macrdna", "/Users/example"),
@@ -673,7 +678,7 @@ static void test_uninstall_args_and_flow()
 		h.is_dir_writable = [](const std::string &) { return true; };
 		h.read_symlink = [](const std::string &link) -> std::string {
 			if (link == "/Users/example/.local/bin/macrdna")
-				return "/Users/example/.local/macrdna/bin/macrdna";
+				return "../macrdna/bin/macrdna"; /* relative symlink into prefix */
 			if (link == "/Users/example/.local/bin/macrdna-stat")
 				return "/other/prefix/bin/macrdna-stat"; /* must NOT be unlinked */
 			return {};
@@ -711,6 +716,52 @@ static void test_uninstall_args_and_flow()
 		      "must unlink only symlink targeting installed prefix");
 		CHECK(removed.size() == 1u && removed[0] == "/Users/example/.local/macrdna",
 		      "must remove installed prefix directory");
+	}
+
+	/* 7. Refuses running under sudo (euid 0 + SUDO_UID); skips sudo wrapper when root without SUDO_UID */
+	{
+		InstallPaths p = make_installed_paths("/opt/macrdna");
+		UninstallHooks h;
+		h.out = devnull;
+		h.err = devnull;
+		h.home_dir = []() { return std::string("/var/root"); };
+		h.effective_uid = []() { return 0u; };
+		h.is_under_sudo = []() { return true; };
+		UninstallOptions opts;
+		opts.assume_yes = true;
+		UninstallResult r = run_uninstall(p, opts, h);
+		CHECK(r.exit_code == 1 && !r.prefix_removed, "sudo macrdna uninstall must fail safely");
+	}
+	{
+		InstallPaths p = make_installed_paths("/opt/macrdna");
+		std::vector<std::string> cmds;
+		UninstallHooks h;
+		h.out = devnull;
+		h.err = devnull;
+		h.home_dir = []() { return std::string("/var/root"); };
+		h.effective_uid = []() { return 0u; };
+		h.is_under_sudo = []() { return false; };
+		h.pkg_receipt_exists = [](const std::string &id) { return id == "com.macrdna.pkg.core"; };
+		h.path_exists = [](const std::string &path) {
+			return path == "/opt/macrdna/libexec/macrdna/macrdnad";
+		};
+		h.uninstall_service = [](const InstallPaths &) { return 0; };
+		h.run_cmd = [&](const std::vector<std::string> &argv) {
+			std::string joined;
+			for (size_t i = 0u; i < argv.size(); ++i) {
+				if (i > 0u) joined += ' ';
+				joined += argv[i];
+			}
+			cmds.push_back(joined);
+			return 0;
+		};
+		UninstallOptions opts;
+		opts.assume_yes = true;
+		UninstallResult r = run_uninstall(p, opts, h);
+		CHECK(r.exit_code == 0 && cmds.size() == 2u &&
+		      cmds[0] == "/bin/rm -rf -- /opt/macrdna /etc/paths.d/macrdna" &&
+		      cmds[1] == "/usr/sbin/pkgutil --forget com.macrdna.pkg.core",
+		      "direct root run must omit /usr/bin/sudo wrapper");
 	}
 
 	std::fclose(devnull);
