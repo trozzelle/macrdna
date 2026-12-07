@@ -5,8 +5,9 @@ class Macrdna < Formula
   sha256 "@MACOS_ARM64_SHA256@"
   version "@VERSION@"
   # Original macrdna source is MIT; the prebuilt archive bundles GPL-2.0-only macrdnad,
-  # Apache-2.0 WITH LLVM-exception libamdhip64, NCSA ROCm device libs, and
-  # redistributable AMD microcode firmware (LICENSE.amdgpu). See share/macrdna/licenses/.
+  # Apache-2.0 WITH LLVM-exception libamdhip64, MIT Mesa RADV (libvulkan_radeon),
+  # NCSA ROCm device libs and HSA runtime (libhsa-runtime64), and redistributable
+  # AMD microcode firmware (LICENSE.amdgpu). See share/macrdna/licenses/.
   license :cannot_represent
 
   depends_on macos: :sequoia

@@ -42,13 +42,13 @@ plutil -lint "$ROOT/packaging/macos/entitlements.plist" >/dev/null ||
   fail "packaging/macos/entitlements.plist failed plutil -lint"
 
 # 2. ./install.sh --dry-run (default stack)
-echo "  [2/10] testing ./install.sh --dry-run (default: core + Metal + RADV + HIP 7)"
+echo "  [2/10] testing ./install.sh --dry-run (default: core + Metal + RADV + HIP 7 + HSA)"
 dry_default="$(bash "$ROOT/install.sh" --dry-run)"
 grep -q "TinyGPU.app" <<<"$dry_default" || fail "default dry-run missing TinyGPU.app"
 grep -q "TeamIdentifier=9YG3G8543N" <<<"$dry_default" || fail "default dry-run missing TeamIdentifier"
 grep -q "Pinned SHA-256: 0c47285e2232643210555cf30ce08289b9e55da261c300e0c82e8448a359a21f" <<<"$dry_default" ||
   fail "default dry-run missing pinned TinyGPU.zip SHA-256"
-grep -q "Runtimes:   radv hip" <<<"$dry_default" || fail "default dry-run should select radv and hip"
+grep -q "Runtimes:   radv hip hsa" <<<"$dry_default" || fail "default dry-run should select radv, hip, and hsa"
 grep -q "llvm@22" <<<"$dry_default" || fail "default dry-run missing llvm@22"
 grep -q "meson" <<<"$dry_default" || fail "default dry-run missing meson"
 grep -q "install-prefix.sh" <<<"$dry_default" || fail "default dry-run missing install-prefix.sh"
@@ -56,17 +56,19 @@ grep -q "libmacrdna_metal" <<<"$dry_default" || fail "default dry-run missing Me
 grep -q -- "macrdna -> .*/bin/macrdna" <<<"$dry_default" || fail "default dry-run missing macrdna symlink plan"
 
 # 3. Flag handling
-echo "  [3/10] testing install.sh flags (--prefix, --no-hip, --no-radv, --with-hsa, --no-deps)"
-dry_min="$(bash "$ROOT/install.sh" --dry-run --no-hip --no-radv --prefix "$TMP_ROOT/pfx" --no-symlink)"
-grep -q "Runtimes:   none" <<<"$dry_min" || fail "--no-hip --no-radv should select no runtimes"
+echo "  [3/10] testing install.sh flags (--prefix, --no-hip, --no-radv, --no-hsa, --with-hsa, --no-deps)"
+dry_min="$(bash "$ROOT/install.sh" --dry-run --no-hip --no-radv --no-hsa --prefix "$TMP_ROOT/pfx" --no-symlink)"
+grep -q "Runtimes:   none" <<<"$dry_min" || fail "--no-hip --no-radv --no-hsa should select no runtimes"
+grep -q -- "--no-hsa" <<<"$dry_min" || fail "--no-hsa not forwarded to install-prefix.sh"
 grep -q "Prefix:     $TMP_ROOT/pfx" <<<"$dry_min" || fail "--prefix not honored"
 grep -q "disabled (--no-symlink)" <<<"$dry_min" || fail "--no-symlink not honored"
-if grep -q "llvm@22\|meson" <<<"$dry_min"; then fail "--no-hip --no-radv must not require llvm@22 or meson"; fi
+if grep -q "llvm@22\|meson" <<<"$dry_min"; then fail "--no-hip --no-radv --no-hsa must not require llvm@22 or meson"; fi
 dry_hsa="$(bash "$ROOT/install.sh" --dry-run --no-hip --no-radv --with-hsa)"
 grep -q "Runtimes:   hsa" <<<"$dry_hsa" || fail "--with-hsa should select hsa"
-grep -q -- "--extra hsa" <<<"$dry_hsa" || fail "--with-hsa not forwarded to install-prefix.sh as --extra hsa"
+if grep -q -- "--no-hsa" <<<"$dry_hsa"; then fail "--with-hsa should not forward --no-hsa"; fi
 dry_nodeps="$(bash "$ROOT/install.sh" --dry-run --no-deps)"
 grep -q "skipped (--no-deps)" <<<"$dry_nodeps" || fail "--no-deps not honored"
+bash "$ROOT/install.sh" --help | grep -q -- "--no-hsa" || fail "install.sh --help missing --no-hsa"
 bash "$ROOT/install.sh" --help | grep -q -- "--with-hsa" || fail "install.sh --help missing --with-hsa"
 if bash "$ROOT/install.sh" --bogus >/dev/null 2>&1; then fail "install.sh should reject unknown options"; fi
 if bash "$ROOT/install.sh" --prefix >/dev/null 2>&1; then fail "install.sh should reject --prefix without a value"; fi
@@ -106,8 +108,8 @@ grep -q 'license :cannot_represent' "$RENDERED" || fail "rendered formula missin
 grep -q 'class Macrdna < Formula' "$RENDERED" || fail "rendered formula missing class Macrdna"
 if command -v ruby >/dev/null 2>&1; then
   ruby -c "$RENDERED" >/dev/null || fail "rendered formula failed ruby -c"
-  ruby -c "$ROOT/packaging/homebrew/macrdna.rb" >/dev/null || fail "packaging/homebrew/macrdna.rb failed ruby -c"
 fi
+[[ ! -e "$ROOT/packaging/homebrew/macrdna.rb" ]] || fail "placeholder packaging/homebrew/macrdna.rb must not be checked in"
 RENDERED_STDOUT="$TMP_ROOT/macrdna_stdout.rb"
 bash "$ROOT/scripts/render-homebrew-formula.sh" --version "0.1.0-test" --sha256 "$SHA" > "$RENDERED_STDOUT"
 cmp -s "$RENDERED" "$RENDERED_STDOUT" || fail "stdout render differs from --output file"
@@ -327,7 +329,7 @@ else
   grep -q -- "--stage-existing" <<<"$PFX_HELP" || fail "install-prefix.sh does not support --stage-existing"
   STAGE_PREFIX="$TMP_ROOT/stage_prefix"
   stage_args=(--prefix "$STAGE_PREFIX" --stage-existing)
-  for flag in --no-symlink --no-hip --no-radv --no-deps; do
+  for flag in --no-symlink --no-hip --no-radv --no-hsa --no-deps; do
     if grep -q -- "$flag" <<<"$PFX_HELP"; then stage_args+=("$flag"); fi
   done
   if grep -q -- "--bin-dir" <<<"$PFX_HELP"; then stage_args+=(--bin-dir "$TMP_ROOT/stage_bin"); fi
@@ -338,6 +340,12 @@ else
   [[ -x "$STAGE_PREFIX/libexec/macrdna/macrdnad" ]] || fail "missing staged libexec/macrdna/macrdnad"
   [[ -f "$STAGE_PREFIX/share/macrdna/VERSION" ]] || fail "missing staged share/macrdna/VERSION"
   [[ -f "$STAGE_PREFIX/share/macrdna/install.json" ]] || fail "missing staged share/macrdna/install.json"
+  [[ ! -e "$STAGE_PREFIX/lib/libamdhip64.dylib" ]] || fail "--no-hip --stage-existing must not stage HIP"
+  [[ ! -e "$STAGE_PREFIX/lib/libvulkan_radeon.dylib" ]] || fail "--no-radv --stage-existing must not stage RADV"
+  [[ ! -e "$STAGE_PREFIX/lib/libhsa-runtime64.dylib" ]] || fail "--no-hsa --stage-existing must not stage HSA"
+  for lic in LICENSE THIRD_PARTY_LICENSES.md GPL-2.0-only.txt Apache-2.0-WITH-LLVM-exception.txt Mesa-MIT.txt Mesa-LICENSE.rst NCSA-ROCm-Device-Libs.txt NCSA-ROCR-Runtime.txt mac_linuxgpu-LICENSE.txt LICENSE.amdgpu.txt; do
+    [[ -s "$STAGE_PREFIX/share/macrdna/licenses/$lic" ]] || fail "missing staged license: $lic"
+  done
   for hdr in wire.h metal.h metal_ring.h metal_hip.h metal_hsa.h mlg_ext.h; do
     [[ -s "$STAGE_PREFIX/include/macrdna/$hdr" ]] || fail "missing staged include/macrdna/$hdr"
   done
@@ -345,6 +353,16 @@ else
     [[ -s "$STAGE_PREFIX/lib/pkgconfig/$pc" ]] || fail "missing staged lib/pkgconfig/$pc"
   done
   [[ -s "$STAGE_PREFIX/lib/cmake/macrdna/macrdnaConfig.cmake" ]] || fail "missing staged macrdnaConfig.cmake"
+
+  # Verify release archive generation (--dist-dir) produces both .sha256 and SHA256SUMS.
+  DIST_OUT="$TMP_ROOT/dist_out"
+  bash "$ROOT/scripts/install-prefix.sh" --dist-dir "$DIST_OUT" --version "0.1.0-test" --stage-existing --no-hip --no-radv --no-hsa --no-deps >/dev/null ||
+    fail "install-prefix.sh --dist-dir failed"
+  [[ -s "$DIST_OUT/macrdna-0.1.0-test-macos-arm64.tar.gz" ]] || fail "missing dist tarball"
+  [[ -s "$DIST_OUT/macrdna-0.1.0-test-macos-arm64.tar.gz.sha256" ]] || fail "missing dist .sha256"
+  [[ -s "$DIST_OUT/SHA256SUMS" ]] || fail "missing dist SHA256SUMS"
+  (cd "$DIST_OUT" && shasum -a 256 -c SHA256SUMS >/dev/null && shasum -a 256 -c macrdna-0.1.0-test-macos-arm64.tar.gz.sha256 >/dev/null) ||
+    fail "dist checksum verification failed"
 
   # Product-only hygiene: no foreign branding or build-tree paths in public SDK metadata.
   LEGACY="cin""der"
@@ -382,8 +400,8 @@ hygiene_files=(
   "$ROOT/scripts/install-release.sh" "$ROOT/scripts/sign-release.sh"
   "$ROOT/scripts/render-homebrew-formula.sh" "$ROOT/scripts/macrdna-service.sh"
   "$ROOT/packaging/macos/com.macrdna.macrdnad.plist.in" "$ROOT/packaging/macos/entitlements.plist"
-  "$ROOT/packaging/homebrew/macrdna.rb" "$ROOT/packaging/homebrew/macrdna.rb.in"
-  "$ROOT/.github/workflows/ci.yml"
+  "$ROOT/packaging/homebrew/macrdna.rb.in"
+  "$ROOT/.github/workflows/ci.yml" "$ROOT/.github/workflows/release.yml"
 )
 for doc in README.md CONTRIBUTING.md SECURITY.md CHANGELOG.md AGENTS.md CONTEXT.md \
            docs/ARCHITECTURE.md docs/CLI.md docs/SDK.md docs/HARDWARE.md docs/RECIPES.md; do

@@ -21,6 +21,7 @@ EXTRA_CSV=""
 ONLY_EXTRA_CSV=""
 WITH_HIP=1
 WITH_RADV=1
+WITH_HSA=1
 NO_DEPS=0
 STAGE_EXISTING=0
 DIST_DIR=""
@@ -38,6 +39,7 @@ Options:
   --only-extra CSV    Build & stage only the specified optional runtimes into prefix
   --no-hip            Skip building/staging the native HIP 7 runtime
   --no-radv           Skip building/staging the Mesa RADV Vulkan ICD
+  --no-hsa            Skip building/staging the native HSA runtime
   --no-deps           Do not auto-install missing Homebrew dependencies
   --stage-existing    Stage already-built artifacts from build/ without rebuilding
   --dist-dir DIR      Produce clean release archive in DIR (omits source_root)
@@ -66,6 +68,7 @@ while [[ $# -gt 0 ]]; do
     --only-extra)     require_arg "$1" $#; ONLY_EXTRA_CSV="$2"; shift 2 ;;
     --no-hip)         WITH_HIP=0; shift ;;
     --no-radv)        WITH_RADV=0; shift ;;
+    --no-hsa)         WITH_HSA=0; shift ;;
     --no-deps)        NO_DEPS=1; shift ;;
     --stage-existing) STAGE_EXISTING=1; shift ;;
     --dist-dir)       require_arg "$1" $#; DIST_DIR="$2"; shift 2 ;;
@@ -118,12 +121,14 @@ if [[ -n "$ONLY_EXTRA_CSV" ]]; then
   STAGE_CORE=0
   WITH_HIP=0
   WITH_RADV=0
+  WITH_HSA=0
   CREATE_SYMLINK=0
   parse_csv_extras "$ONLY_EXTRA_CSV"
   [[ ${#SELECTED_EXTRAS[@]} -gt 0 ]] || die "--only-extra requires at least one runtime name"
 else
-  (( WITH_HIP )) && add_extra_unique "hip"
+  (( WITH_HIP ))  && add_extra_unique "hip"
   (( WITH_RADV )) && add_extra_unique "radv"
+  (( WITH_HSA ))  && add_extra_unique "hsa"
   [[ -n "$EXTRA_CSV" ]] && parse_csv_extras "$EXTRA_CSV"
 fi
 
@@ -358,7 +363,7 @@ if (( STAGE_CORE )); then
 fi
 
 # Optional runtime staging
-if has_extra "hip" || [[ -e "$ROOT/build/hip/libamdhip64.dylib" && $STAGE_CORE -eq 1 && $STAGE_EXISTING -eq 1 ]]; then
+if has_extra "hip"; then
   if [[ -e "$ROOT/build/hip/libamdhip64.dylib" ]]; then
     step "Staging native HIP 7 runtime"
     stage_exec hip "$ROOT/build/hip/libamdhip64.dylib" "lib/libamdhip64.dylib"
@@ -375,7 +380,7 @@ if has_extra "hip" || [[ -e "$ROOT/build/hip/libamdhip64.dylib" && $STAGE_CORE -
   fi
 fi
 
-if has_extra "radv" || [[ -e "$ROOT/build/radv/install/lib/libvulkan_radeon.dylib" && $STAGE_CORE -eq 1 && $STAGE_EXISTING -eq 1 ]]; then
+if has_extra "radv"; then
   if [[ -e "$ROOT/build/radv/install/lib/libvulkan_radeon.dylib" ]]; then
     step "Staging Mesa RADV Vulkan ICD"
     stage_exec radv "$ROOT/build/radv/install/lib/libvulkan_radeon.dylib" "lib/libvulkan_radeon.dylib"
@@ -397,7 +402,7 @@ JSON
   fi
 fi
 
-if has_extra "hsa" || [[ -e "$ROOT/build/hsa/libhsa-runtime64.0.1.0.dylib" && $STAGE_CORE -eq 1 && $STAGE_EXISTING -eq 1 ]]; then
+if has_extra "hsa"; then
   if [[ -e "$ROOT/build/hsa/libhsa-runtime64.0.1.0.dylib" ]]; then
     step "Staging native HSA runtime"
     stage_exec hsa "$ROOT/build/hsa/libhsa-runtime64.0.1.0.dylib" "lib/libhsa-runtime64.0.1.0.dylib"
@@ -550,8 +555,12 @@ fi
 if (( IS_DIST )); then
   mkdir -p "$DIST_DIR"
   ARCHIVE="$DIST_DIR/macrdna-${VERSION}-macos-arm64.tar.gz"
-  tar -czf "$ARCHIVE" -C "$DIST_TMP" "macrdna-${VERSION}-macos-arm64"
-  (cd "$DIST_DIR" && shasum -a 256 "$(basename "$ARCHIVE")" > SHA256SUMS)
+  COPYFILE_DISABLE=1 tar -czf "$ARCHIVE" -C "$DIST_TMP" "macrdna-${VERSION}-macos-arm64"
+  (
+    cd "$DIST_DIR"
+    shasum -a 256 "$(basename "$ARCHIVE")" > "$(basename "$ARCHIVE").sha256"
+    cp "$(basename "$ARCHIVE").sha256" SHA256SUMS
+  )
   step "Release archive ready: $ARCHIVE"
 else
   step "Relocatable macrdna SDK prefix ready: $PREFIX"
