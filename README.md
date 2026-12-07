@@ -55,19 +55,23 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the daemon, wire protocol, 
 
 Requires an Apple Silicon Mac on **macOS 15.0 or newer** with **SIP enabled**.
 
-**Prebuilt release** (macOS `arm64`):
+**macOS Installer (`.pkg`)** *(Apple Silicon, macOS 15.0+)*:
 
-```sh
-curl -fsSL https://github.com/trozzelle/macrdna/releases/latest/download/install.sh | sh
-```
-
-This downloads the release archive, verifies it against `SHA256SUMS`, installs into `~/.local/macrdna`, and links `~/.local/bin/macrdna`. Pass `sh -s -- --prefix /path --version 0.1.0` to customize or `sh -s -- --dry-run` to preview.
+Download `macrdna-<version>-macos-arm64.pkg` from the [latest GitHub Release](https://github.com/trozzelle/macrdna/releases/latest) and double-click it. It installs into `/opt/macrdna` and adds `/etc/paths.d/macrdna` so `macrdna`, `macrdna-stat`, and `macrdna-hipcc` are on `PATH` in new terminals.
 
 **Homebrew:**
 
 ```sh
 brew install trozzelle/tap/macrdna
 ```
+
+**Prebuilt release script** (no admin password, installs into `~/.local/macrdna`):
+
+```sh
+curl -fsSL https://github.com/trozzelle/macrdna/releases/latest/download/install.sh | sh
+```
+
+This downloads the release archive, verifies it against `SHA256SUMS`, installs into `~/.local/macrdna`, and links `~/.local/bin/macrdna`. Pass `sh -s -- --prefix /path --version 0.1.0` to customize or `sh -s -- --dry-run` to preview.
 
 <details>
 <summary>Manual tarball install &amp; checksum verification</summary>

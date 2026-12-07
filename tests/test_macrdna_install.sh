@@ -26,10 +26,11 @@ fail() {
 echo "=== test_macrdna_install.sh ==="
 
 # 1. Script syntax and executability
-echo "  [1/11] checking script syntax and permissions"
+echo "  [1/12] checking script syntax and permissions"
 for script in \
   "$ROOT/install.sh" \
   "$ROOT/scripts/sign-release.sh" \
+  "$ROOT/scripts/build-pkg.sh" \
   "$ROOT/scripts/render-homebrew-formula.sh" \
   "$ROOT/scripts/macrdna-service.sh" \
   "$ROOT/tests/test_macrdna_install.sh"; do
@@ -42,7 +43,7 @@ plutil -lint "$ROOT/packaging/macos/entitlements.plist" >/dev/null ||
   fail "packaging/macos/entitlements.plist failed plutil -lint"
 
 # 2. ./install.sh --dry-run (default stack)
-echo "  [2/11] testing ./install.sh --dry-run (default: core + Metal + RADV + HIP 7 + HSA)"
+echo "  [2/12] testing ./install.sh --dry-run (default: core + Metal + RADV + HIP 7 + HSA)"
 dry_default="$(bash "$ROOT/install.sh" --dry-run)"
 grep -q "TinyGPU.app" <<<"$dry_default" || fail "default dry-run missing TinyGPU.app"
 grep -q "TeamIdentifier=9YG3G8543N" <<<"$dry_default" || fail "default dry-run missing TeamIdentifier"
@@ -56,7 +57,7 @@ grep -q "libmacrdna_metal" <<<"$dry_default" || fail "default dry-run missing Me
 grep -q -- "macrdna -> .*/bin/macrdna" <<<"$dry_default" || fail "default dry-run missing macrdna symlink plan"
 
 # 3. Flag handling
-echo "  [3/11] testing install.sh flags (--prefix, --no-hip, --no-radv, --no-hsa, --with-hsa, --no-deps)"
+echo "  [3/12] testing install.sh flags (--prefix, --no-hip, --no-radv, --no-hsa, --with-hsa, --no-deps)"
 dry_min="$(bash "$ROOT/install.sh" --dry-run --no-hip --no-radv --no-hsa --prefix "$TMP_ROOT/pfx" --no-symlink)"
 grep -q "Runtimes:   none" <<<"$dry_min" || fail "--no-hip --no-radv --no-hsa should select no runtimes"
 grep -q -- "--no-hsa" <<<"$dry_min" || fail "--no-hsa not forwarded to install-prefix.sh"
@@ -91,7 +92,7 @@ grep -q "TinyGPU.zip SHA-256 mismatch" <<<"$tiny_out" || fail "expected TinyGPU.
 [[ ! -e "$TMP_ROOT/tiny-prefix" ]] || fail "install.sh must not stage a prefix after a failed TinyGPU.zip check"
 
 # 4. Homebrew formula rendering
-echo "  [4/11] testing scripts/render-homebrew-formula.sh"
+echo "  [4/12] testing scripts/render-homebrew-formula.sh"
 SHA="$(printf 'macrdna' | shasum -a 256 | awk '{print $1}')"
 SHA_UPPER="$(printf '%s' "$SHA" | tr '[:lower:]' '[:upper:]')"
 RENDERED="$TMP_ROOT/Formula/macrdna.rb"
@@ -139,7 +140,7 @@ if bash "$ROOT/scripts/render-homebrew-formula.sh" --version "0.1.0" --sha256 "$
 fi
 
 # 5. launchd service helper
-echo "  [5/11] testing scripts/macrdna-service.sh (--help, render)"
+echo "  [5/12] testing scripts/macrdna-service.sh (--help, render)"
 svc_help="$(bash "$ROOT/scripts/macrdna-service.sh" --help)"
 grep -q "com.macrdna.macrdnad\|macrdnad" <<<"$svc_help" || fail "macrdna-service.sh --help missing macrdnad"
 for sub in install uninstall start stop restart status logs render; do
@@ -161,7 +162,7 @@ grep -q '<string>pci:1002:7551</string>' "$PLIST_OUT" || fail "rendered plist mi
 grep -q '<string>--no-overdrive</string>' "$PLIST_OUT" || fail "rendered plist missing --no-overdrive"
 
 # 6. Binary release installer against a local fake release
-echo "  [6/11] testing scripts/install-release.sh (rendered, relative prefix, upgrade, dangling symlink, tamper)"
+echo "  [6/12] testing scripts/install-release.sh (rendered, relative prefix, upgrade, dangling symlink, tamper)"
 REL_VER="0.1.0-test"
 REL_NAME="macrdna-${REL_VER}-macos-arm64"
 REL_DIST="$TMP_ROOT/dist"
@@ -222,7 +223,7 @@ if MACRDNA_REPO="../evil" sh "$ROOT/scripts/install-release.sh" --version "0.1.0
 fi
 
 # 7. Release signing helper (stubbed codesign/xcrun)
-echo "  [7/11] testing scripts/sign-release.sh (dylib-first order, entitlements, notarytool handling)"
+echo "  [7/12] testing scripts/sign-release.sh (dylib-first order, entitlements, notarytool handling)"
 bash "$ROOT/scripts/sign-release.sh" --help >/dev/null || fail "sign-release.sh --help failed"
 SIGN_SRC="$TMP_ROOT/sign_src"
 SIGN_TOP="$SIGN_SRC/macrdna-0.1.0-test-macos-arm64"
@@ -356,7 +357,7 @@ grep -q -- "--keychain-profile macrdna-notary --keychain $FAKE_KEYCHAIN" "$XCRUN
 [[ -z "$(ls -A "$SIGN_TMP_SANDBOX")" ]] || fail "sign-release.sh leaked temp dir after non-JSON notarization failure"
 
 # 8. install-prefix.sh --stage-existing output hygiene
-echo "  [8/11] verifying scripts/install-prefix.sh --stage-existing stages clean public SDK files"
+echo "  [8/12] verifying scripts/install-prefix.sh --stage-existing stages clean public SDK files"
 if [[ ! -f "$ROOT/scripts/install-prefix.sh" ]]; then
   echo "    SKIP: scripts/install-prefix.sh not present"
 elif [[ ! -x "$ROOT/build/macrdnad" ]]; then
@@ -420,7 +421,7 @@ else
 fi
 
 # 9. Verify scripts/fetch-mac-linuxgpu.sh against a temporary local git repo
-echo "  [9/11] testing scripts/fetch-mac-linuxgpu.sh (fresh clone, idempotent re-run, pin mismatch)"
+echo "  [9/12] testing scripts/fetch-mac-linuxgpu.sh (fresh clone, idempotent re-run, pin mismatch)"
 MOCK_UPSTREAM="$TMP_ROOT/mock_mlg_upstream"
 MOCK_MLG_DEST="$TMP_ROOT/mock_mlg_dest"
 mkdir -p "$MOCK_UPSTREAM"
@@ -447,7 +448,7 @@ if MLG_URL="file://$MOCK_UPSTREAM" MLG_COMMIT="$OTHER_SHA" MLG_DIR="$MOCK_MLG_DE
 fi
 
 # 10. Makefile version validation and cold-checkout dependency graph checks
-echo "  [10/11] checking Makefile version validation and cold-checkout graph"
+echo "  [10/12] checking Makefile version validation and cold-checkout graph"
 for bad_tok in "" "1.0 2.0" " 1.0" "1.0 " $'\t1.0' $'1.0\t' '1.0"bad' "1.0;evil" "1.0,2" "../bad" "1.0#';id;'" $'\nSHELL=/tmp/evil' $'\n1.0' $'1.0\n' $'1.0\n2.0' '1.0$(id)' '1.0$(shell echo pwned)'; do
   if MACRDNA_VERSION="$bad_tok" make -C "$ROOT" -n macrdna >/dev/null 2>&1; then
     fail "Makefile accepted invalid env MACRDNA_VERSION='$bad_tok'"
@@ -466,14 +467,128 @@ COLD_PLAN="$(make -C "$ROOT" MLG_DIR="$TMP_ROOT/nonexistent-mlg" -n libdrm-mlg h
 grep -q 'fetch-mac-linuxgpu.sh' <<<"$COLD_PLAN" || fail "cold-checkout plan missing fetch-mac-linuxgpu.sh"
 grep -q 'amdgpu.c' <<<"$COLD_PLAN" || fail "cold-checkout plan missing explicit libdrm_mlg sources"
 
-# 11. Repository hygiene for the installer, packaging, and documentation files
-echo "  [11/11] checking installer, packaging, and docs for stray branding or local paths"
+# 11. scripts/build-pkg.sh (real unsigned .pkg payload + mocked signing/notarization/stapling)
+echo "  [11/12] testing scripts/build-pkg.sh (payload layout, arm64/15.0 distribution, signing & stapling)"
+PKG_STUB_DIR="$TMP_ROOT/pkg_stubs"
+PKG_SANDBOX="$TMP_ROOT/pkg_tmp_sandbox"
+PKG_SRC="$TMP_ROOT/pkg_src/macrdna-0.1.0-macos-arm64"
+PKG_ARCHIVE="$TMP_ROOT/pkg_src/macrdna-0.1.0-macos-arm64.tar.gz"
+mkdir -p "$PKG_STUB_DIR" "$PKG_SANDBOX" "$PKG_SRC/bin" "$PKG_SRC/libexec/macrdna" "$PKG_SRC/lib/pkgconfig"
+printf '#!/bin/sh\necho "macrdna 0.1.0"\n' > "$PKG_SRC/bin/macrdna"
+printf '#!/bin/sh\nexit 0\n' > "$PKG_SRC/bin/macrdna-stat"
+printf '#!/bin/sh\nexit 0\n' > "$PKG_SRC/bin/macrdna-hipcc"
+printf '#!/bin/sh\nexit 0\n' > "$PKG_SRC/libexec/macrdna/macrdnad"
+chmod 0755 "$PKG_SRC/bin/macrdna" "$PKG_SRC/bin/macrdna-stat" "$PKG_SRC/bin/macrdna-hipcc" "$PKG_SRC/libexec/macrdna/macrdnad"
+tar -czf "$PKG_ARCHIVE" -C "$TMP_ROOT/pkg_src" "macrdna-0.1.0-macos-arm64"
+
+# 11a. Real unsigned .pkg build + pkgutil --expand-full verification on macOS
+UNSIGNED_PKG="$TMP_ROOT/macrdna-0.1.0-macos-arm64.pkg"
+TMPDIR="$PKG_SANDBOX" bash "$ROOT/scripts/build-pkg.sh" \
+  --archive "$PKG_ARCHIVE" \
+  --version "0.1.0" \
+  --output "$UNSIGNED_PKG" >/dev/null
+(cd "$TMP_ROOT" && shasum -a 256 -c "$(basename "${UNSIGNED_PKG}.sha256")" >/dev/null) ||
+  fail "build-pkg.sh .sha256 did not validate"
+[[ -z "$(ls -A "$PKG_SANDBOX")" ]] || fail "build-pkg.sh leaked temp dir after unsigned build"
+
+PKG_EXPAND="$TMP_ROOT/pkg_expanded"
+/usr/sbin/pkgutil --expand-full "$UNSIGNED_PKG" "$PKG_EXPAND"
+grep -q 'hostArchitectures="arm64"' "$PKG_EXPAND/Distribution" || fail "Distribution missing arm64 constraint"
+grep -q 'min="15.0"' "$PKG_EXPAND/Distribution" || fail "Distribution missing macOS 15.0 constraint"
+grep -q 'com.macrdna.pkg.core' "$PKG_EXPAND/Distribution" || fail "Distribution missing package id"
+[[ -x "$PKG_EXPAND/macrdna-core-0.1.0.pkg/Payload/opt/macrdna/bin/macrdna" ]] ||
+  fail "expanded .pkg missing /opt/macrdna/bin/macrdna"
+[[ "$(cat "$PKG_EXPAND/macrdna-core-0.1.0.pkg/Payload/etc/paths.d/macrdna")" == "/opt/macrdna/bin" ]] ||
+  fail "expanded .pkg /etc/paths.d/macrdna content mismatch"
+grep -q 'macrdna setup' "$PKG_EXPAND/Resources/conclusion.html" ||
+  fail "conclusion.html missing macrdna setup guidance"
+
+# 11b. Mocked signed + notarized + stapled ordering check
+PKG_LOG="$TMP_ROOT/pkg_calls.log"
+: > "$PKG_LOG"
+cat > "$PKG_STUB_DIR/fake-pkgbuild" <<'STUBEOF'
+#!/usr/bin/env bash
+printf 'pkgbuild %s\n' "$*" >> "$FAKE_PKG_LOG"
+out="${@: -1}"
+printf 'fake-component-pkg\n' > "$out"
+STUBEOF
+cat > "$PKG_STUB_DIR/fake-productbuild" <<'STUBEOF'
+#!/usr/bin/env bash
+printf 'productbuild %s\n' "$*" >> "$FAKE_PKG_LOG"
+out="${@: -1}"
+printf 'fake-product-pkg\n' > "$out"
+STUBEOF
+cat > "$PKG_STUB_DIR/fake-pkgutil" <<'STUBEOF'
+#!/usr/bin/env bash
+printf 'pkgutil %s\n' "$*" >> "$FAKE_PKG_LOG"
+STUBEOF
+cat > "$PKG_STUB_DIR/fake-xcrun" <<'STUBEOF'
+#!/usr/bin/env bash
+printf 'xcrun %s\n' "$*" >> "$FAKE_PKG_LOG"
+if [[ "$1" == "notarytool" && "$2" == "submit" ]]; then
+  printf '{"id":"pkg-sub-456","status":"Accepted","message":"mock ok"}\n'
+  exit 0
+fi
+if [[ "$1" == "stapler" && ( "$2" == "staple" || "$2" == "validate" ) ]]; then
+  exit 0
+fi
+exit 1
+STUBEOF
+chmod +x "$PKG_STUB_DIR/fake-pkgbuild" "$PKG_STUB_DIR/fake-productbuild" \
+         "$PKG_STUB_DIR/fake-pkgutil" "$PKG_STUB_DIR/fake-xcrun"
+
+SIGNED_PKG="$TMP_ROOT/macrdna-0.1.0-signed.pkg"
+TMPDIR="$PKG_SANDBOX" \
+  MACRDNA_PKGBUILD_BIN="$PKG_STUB_DIR/fake-pkgbuild" \
+  MACRDNA_PRODUCTBUILD_BIN="$PKG_STUB_DIR/fake-productbuild" \
+  MACRDNA_PKGUTIL_BIN="$PKG_STUB_DIR/fake-pkgutil" \
+  MACRDNA_XCRUN_BIN="$PKG_STUB_DIR/fake-xcrun" \
+  FAKE_PKG_LOG="$PKG_LOG" \
+  bash "$ROOT/scripts/build-pkg.sh" \
+    --archive "$PKG_ARCHIVE" \
+    --version "0.1.0" \
+    --output "$SIGNED_PKG" \
+    --sign-identity "Developer ID Installer: Test Signer (TEAM123456)" \
+    --keychain "$FAKE_KEYCHAIN" \
+    --notarize --notary-key "$FAKE_KEY" --notary-key-id "TESTKEY123" \
+    --notary-issuer "00000000-0000-0000-0000-000000000000" >/dev/null
+[[ -z "$(ls -A "$PKG_SANDBOX")" ]] || fail "build-pkg.sh leaked temp dir after signed build"
+
+python3 - "$PKG_LOG" <<'PYEOF'
+import sys
+lines = [l.strip() for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+assert len(lines) == 6, f"expected 6 calls, got {len(lines)}: {lines}"
+assert lines[0].startswith("pkgbuild ") and "--identifier com.macrdna.pkg.core" in lines[0], lines[0]
+assert lines[1].startswith("productbuild ") and "--sign Developer ID Installer:" in lines[1] and "--timestamp" in lines[1] and "--keychain " in lines[1], lines[1]
+assert lines[2].startswith("pkgutil --check-signature "), lines[2]
+assert lines[3].startswith("xcrun notarytool submit ") and "--issuer 00000000-0000-0000-0000-000000000000" in lines[3], lines[3]
+assert lines[4].startswith("xcrun stapler staple "), lines[4]
+assert lines[5].startswith("xcrun stapler validate "), lines[5]
+PYEOF
+
+# 11c. Reject --notarize without --sign-identity and invalid version
+if bash "$ROOT/scripts/build-pkg.sh" --archive "$PKG_ARCHIVE" --version "0.1.0" --output "$TMP_ROOT/bad.pkg" --notarize --notary-profile p >/dev/null 2>&1; then
+  fail "build-pkg.sh must reject --notarize without --sign-identity"
+fi
+if bash "$ROOT/scripts/build-pkg.sh" --archive "$PKG_ARCHIVE" --version "../evil" --output "$TMP_ROOT/bad.pkg" >/dev/null 2>&1; then
+  fail "build-pkg.sh must reject invalid version"
+fi
+if bash "$ROOT/scripts/build-pkg.sh" --archive "$PKG_ARCHIVE" --version "0.1.0" --output "$TMP_ROOT/bad.pkg" --sign-identity "-" >/dev/null 2>&1; then
+  fail "build-pkg.sh must reject ad-hoc --sign-identity '-'"
+fi
+if bash "$ROOT/scripts/build-pkg.sh" --archive "$PKG_ARCHIVE" --version "0.1.0" --output "$TMP_ROOT/bad.pkg" --sign-identity "Developer ID Installer: Test" --keychain "$TMP_ROOT/nonexistent.keychain-db" >/dev/null 2>&1; then
+  fail "build-pkg.sh must reject nonexistent --keychain"
+fi
+
+# 12. Repository hygiene for the installer, packaging, and documentation files
+echo "  [12/12] checking installer, packaging, and docs for stray branding or local paths"
 LEGACY="cin""der"
 hygiene_files=(
   "$ROOT/install.sh"
-  "$ROOT/scripts/install-release.sh" "$ROOT/scripts/sign-release.sh"
+  "$ROOT/scripts/install-release.sh" "$ROOT/scripts/sign-release.sh" "$ROOT/scripts/build-pkg.sh"
   "$ROOT/scripts/render-homebrew-formula.sh" "$ROOT/scripts/macrdna-service.sh"
   "$ROOT/packaging/macos/com.macrdna.macrdnad.plist.in" "$ROOT/packaging/macos/entitlements.plist"
+  "$ROOT/packaging/macos/pkg/distribution.xml.in" "$ROOT/packaging/macos/pkg/welcome.html.in" "$ROOT/packaging/macos/pkg/conclusion.html.in"
   "$ROOT/packaging/homebrew/macrdna.rb.in"
   "$ROOT/.github/workflows/ci.yml" "$ROOT/.github/workflows/release.yml"
   "$ROOT/.github/PULL_REQUEST_TEMPLATE.md"

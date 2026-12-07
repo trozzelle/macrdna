@@ -57,6 +57,8 @@ jobs:
       include_hsa: ${{ steps.meta.outputs.include_hsa }}
       signed: ${{ steps.sign.outputs.signed }}
       notarized: ${{ steps.sign.outputs.notarized }}
+      pkg_signed: ${{ steps.pkg.outputs.pkg_signed }}
+      pkg_notarized: ${{ steps.pkg.outputs.pkg_notarized }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -296,13 +298,14 @@ jobs:
           CERT_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_CERT_P12_BASE64 }}
           CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERT_PASSWORD }}
           SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          INSTALLER_IDENTITY: ${{ secrets.APPLE_INSTALLER_IDENTITY }}
           NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
           NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
         run: |
           set -euo pipefail
           if [[ -z "$CERT_P12_BASE64" ]]; then
-            if [[ -n "$CERT_PASSWORD" || -n "$SIGNING_IDENTITY" || -n "$NOTARY_KEY_BASE64" || -n "$NOTARY_KEY_ID" || -n "$NOTARY_ISSUER_ID" ]]; then
+            if [[ -n "$CERT_PASSWORD" || -n "$SIGNING_IDENTITY" || -n "$INSTALLER_IDENTITY" || -n "$NOTARY_KEY_BASE64" || -n "$NOTARY_KEY_ID" || -n "$NOTARY_ISSUER_ID" ]]; then
               echo "error: partial Apple signing/notarization secrets configured without APPLE_DEVELOPER_ID_CERT_P12_BASE64" >&2
               exit 1
             fi
@@ -357,8 +360,8 @@ jobs:
           fi
 
           security import "$P12_PATH" -k "$KC_PATH" -P "$CERT_PASSWORD" \
-            -T /usr/bin/codesign -T /usr/bin/security
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KC_PATH"
+            -T /usr/bin/codesign -T /usr/bin/security -T /usr/bin/productbuild -T /usr/bin/productsign
+          security set-key-partition-list -S apple-tool:,apple:,codesign:,productsign: -s -k "$KC_PASS" "$KC_PATH"
           rm -f "$P12_PATH"
 
           RESOLVED_IDENTITY="$SIGNING_IDENTITY"
@@ -396,7 +399,9 @@ jobs:
           fi
 
           bash scripts/sign-release.sh "${SIGN_ARGS[@]}"
-          rm -f "${NOTARY_KEY_PATH:-}"
+          if [[ -n "$NOTARY_KEY_PATH" ]]; then
+            echo "MACRDNA_NOTARY_KEY_PATH=$NOTARY_KEY_PATH" >> "$GITHUB_ENV"
+          fi
           echo "signed=true" >> "$GITHUB_OUTPUT"
           if (( DO_NOTARIZE )); then
             echo "notarized=true" >> "$GITHUB_OUTPUT"
@@ -404,6 +409,70 @@ jobs:
             echo "notarized=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Build, sign, and notarize macOS .pkg installer
+        id: pkg
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          INSTALLER_IDENTITY: ${{ secrets.APPLE_INSTALLER_IDENTITY }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          PKG_PATH="dist/macrdna-${VERSION}-macos-arm64.pkg"
+          PKG_ARGS=(
+            --archive "dist/macrdna-${VERSION}-macos-arm64.tar.gz"
+            --version "$VERSION"
+            --output "$PKG_PATH"
+          )
+          RESOLVED_INSTALLER_ID="$INSTALLER_IDENTITY"
+          if [[ -n "$RESOLVED_INSTALLER_ID" ]]; then
+            if [[ -z "${MACRDNA_SIGN_KEYCHAIN:-}" || ! -f "$MACRDNA_SIGN_KEYCHAIN" ]]; then
+              echo "error: APPLE_INSTALLER_IDENTITY is set but signing keychain is unavailable (configure APPLE_DEVELOPER_ID_CERT_P12_BASE64)" >&2
+              exit 1
+            fi
+            if ! security find-identity -v "$MACRDNA_SIGN_KEYCHAIN" | grep -Fq "\"${RESOLVED_INSTALLER_ID}\""; then
+              echo "error: APPLE_INSTALLER_IDENTITY '${RESOLVED_INSTALLER_ID}' not found in signing keychain (check APPLE_DEVELOPER_ID_CERT_P12_BASE64)" >&2
+              exit 1
+            fi
+          elif [[ -n "${MACRDNA_SIGN_KEYCHAIN:-}" && -f "$MACRDNA_SIGN_KEYCHAIN" ]]; then
+            INSTALLER_IDS=()
+            while IFS= read -r line; do
+              [[ -n "$line" ]] && INSTALLER_IDS+=("$line")
+            done < <(security find-identity -v "$MACRDNA_SIGN_KEYCHAIN" | sed -n 's/.*"\(Developer ID Installer:[^"]*\)".*/\1/p')
+            if (( ${#INSTALLER_IDS[@]} == 1 )); then
+              RESOLVED_INSTALLER_ID="${INSTALLER_IDS[0]}"
+            elif (( ${#INSTALLER_IDS[@]} > 1 )); then
+              echo "error: expected 1 Developer ID Installer identity in keychain, found ${#INSTALLER_IDS[@]} (set APPLE_INSTALLER_IDENTITY explicitly)" >&2
+              exit 1
+            else
+              echo "No Developer ID Installer identity found in signing keychain; building unsigned .pkg."
+            fi
+          fi
+
+          PKG_SIGNED="false"
+          PKG_NOTARIZED="false"
+          if [[ -n "$RESOLVED_INSTALLER_ID" ]]; then
+            PKG_ARGS+=(--sign-identity "$RESOLVED_INSTALLER_ID")
+            if [[ -n "${MACRDNA_SIGN_KEYCHAIN:-}" && -f "$MACRDNA_SIGN_KEYCHAIN" ]]; then
+              PKG_ARGS+=(--keychain "$MACRDNA_SIGN_KEYCHAIN")
+            fi
+            PKG_SIGNED="true"
+            if [[ -n "${MACRDNA_NOTARY_KEY_PATH:-}" && -f "$MACRDNA_NOTARY_KEY_PATH" && -n "$NOTARY_KEY_ID" ]]; then
+              PKG_ARGS+=(
+                --notarize
+                --notary-key "$MACRDNA_NOTARY_KEY_PATH"
+                --notary-key-id "$NOTARY_KEY_ID"
+              )
+              if [[ -n "$NOTARY_ISSUER_ID" ]]; then
+                PKG_ARGS+=(--notary-issuer "$NOTARY_ISSUER_ID")
+              fi
+              PKG_NOTARIZED="true"
+            fi
+          fi
+
+          bash scripts/build-pkg.sh "${PKG_ARGS[@]}"
+          echo "pkg_signed=${PKG_SIGNED}" >> "$GITHUB_OUTPUT"
+          echo "pkg_notarized=${PKG_NOTARIZED}" >> "$GITHUB_OUTPUT"
       - name: Clean up ephemeral signing keychain
         if: always() && env.MACRDNA_SIGN_TMP_DIR != ''
         run: |
@@ -437,7 +506,7 @@ jobs:
             echo "error: unreplaced placeholder in dist/install.sh" >&2
             exit 1
           fi
-          (cd dist && shasum -a 256 install.sh >> SHA256SUMS && shasum -a 256 -c SHA256SUMS)
+          (cd dist && shasum -a 256 "macrdna-${VERSION}-macos-arm64.tar.gz" "macrdna-${VERSION}-macos-arm64.pkg" install.sh > SHA256SUMS && shasum -a 256 -c SHA256SUMS)
           echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
 
       - name: Upload release artifacts
@@ -447,6 +516,8 @@ jobs:
           path: |
             dist/macrdna-${{ steps.meta.outputs.version }}-macos-arm64.tar.gz
             dist/macrdna-${{ steps.meta.outputs.version }}-macos-arm64.tar.gz.sha256
+            dist/macrdna-${{ steps.meta.outputs.version }}-macos-arm64.pkg
+            dist/macrdna-${{ steps.meta.outputs.version }}-macos-arm64.pkg.sha256
             dist/SHA256SUMS
             dist/macrdna.rb
             dist/install.sh
@@ -464,6 +535,8 @@ jobs:
       INCLUDE_HSA: ${{ needs.build.outputs.include_hsa }}
       MACOS_MIN_VERSION: "15.0"
       SIGNED: ${{ needs.build.outputs.signed }}
+      PKG_SIGNED: ${{ needs.build.outputs.pkg_signed }}
+      PKG_NOTARIZED: ${{ needs.build.outputs.pkg_notarized }}
     steps:
       - name: Download release artifacts
         uses: actions/download-artifact@v4
@@ -575,6 +648,34 @@ jobs:
             python3 -c 'import ctypes, sys; ctypes.CDLL(sys.argv[1], mode=ctypes.RTLD_GLOBAL)' "$lib"
           done
 
+      - name: Verify macOS .pkg installer payload and signature on macOS 15
+        run: |
+          set -euo pipefail
+          PKG="dist/macrdna-${VERSION}-macos-arm64.pkg"
+          test -f "$PKG"
+          (cd dist && shasum -a 256 -c "$(basename "${PKG}.sha256")")
+          if [[ "${PKG_SIGNED:-false}" == "true" ]]; then
+            pkgutil --check-signature "$PKG"
+          fi
+          if [[ "${PKG_NOTARIZED:-false}" == "true" ]]; then
+            xcrun stapler validate -v "$PKG"
+          fi
+          EXPAND_DIR="$PWD/verify-pkg"
+          rm -rf "$EXPAND_DIR"
+          pkgutil --expand-full "$PKG" "$EXPAND_DIR"
+          grep -q 'hostArchitectures="arm64"' "$EXPAND_DIR/Distribution"
+          grep -q 'min="15.0"' "$EXPAND_DIR/Distribution"
+          PAYLOAD="$EXPAND_DIR/macrdna-core-${VERSION}.pkg/Payload"
+          test -x "$PAYLOAD/opt/macrdna/bin/macrdna"
+          test -x "$PAYLOAD/opt/macrdna/bin/macrdna-stat"
+          test -x "$PAYLOAD/opt/macrdna/bin/macrdna-hipcc"
+          test -x "$PAYLOAD/opt/macrdna/libexec/macrdna/macrdnad"
+          test "$(cat "$PAYLOAD/etc/paths.d/macrdna")" = "/opt/macrdna/bin"
+          codesign --verify --strict "$PAYLOAD/opt/macrdna/bin/macrdna"
+          if [[ "${SIGNED:-false}" == "true" ]]; then
+            codesign -dvv "$PAYLOAD/opt/macrdna/bin/macrdna" 2>&1 | grep -q '^Authority=Developer ID Application:'
+          fi
+
   publish-release:
     name: Publish GitHub Release
     needs: [build, verify-macos-15]
@@ -603,6 +704,8 @@ jobs:
           ASSETS=(
             "dist/macrdna-${VERSION}-macos-arm64.tar.gz"
             "dist/macrdna-${VERSION}-macos-arm64.tar.gz.sha256"
+            "dist/macrdna-${VERSION}-macos-arm64.pkg"
+            "dist/macrdna-${VERSION}-macos-arm64.pkg.sha256"
             "dist/SHA256SUMS"
             "dist/install.sh"
           )

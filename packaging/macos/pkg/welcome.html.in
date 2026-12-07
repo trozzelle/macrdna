@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    margin: 12px 16px;
+  }
+  h1 { font-size: 17px; margin: 0 0 10px 0; }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+  }
+  ul { padding-left: 20px; }
+</style>
+</head>
+<body>
+  <h1>macrdna @VERSION@</h1>
+  <p>This installer installs <strong>macrdna</strong>, a zero-SIP userspace AMD RDNA GPU driver, CLI, and multi-runtime SDK for Apple Silicon Macs over Thunderbolt.</p>
+  <p><strong>What will be installed:</strong></p>
+  <ul>
+    <li><code>/opt/macrdna</code> &mdash; <code>macrdna</code> CLI, <code>macrdnad</code> daemon, Metal fabric, DRM/KFD transport, HIP 7, HSA, Mesa RADV Vulkan ICD, firmware, and SDK headers/pkg-config/CMake files.</li>
+    <li><code>/etc/paths.d/macrdna</code> &mdash; adds <code>/opt/macrdna/bin</code> to <code>PATH</code> in new terminal windows.</li>
+  </ul>
+  <p><strong>Requirements:</strong> Apple Silicon Mac (<code>arm64</code>), macOS 15.0 or newer, with System Integrity Protection (SIP) enabled.</p>
+</body>
+</html>
