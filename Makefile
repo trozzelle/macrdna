@@ -63,6 +63,14 @@ build/macrdna_wire.o: src/macrdna_wire.c src/macrdna_wire.h
 	@mkdir -p build
 	$(CC) $(MOD_CFLAGS) -c src/macrdna_wire.c -o $@
 
+build/tinygpu_select.o: src/tinygpu_select.c src/tinygpu_select.h
+	@mkdir -p build
+	$(CC) $(MOD_CFLAGS) -c src/tinygpu_select.c -o $@
+
+build/tinygpu_bridge.o: src/tinygpu_bridge.c src/tinygpu_bridge.h src/tinygpu_select.h src/macrdna_slab_pool.h src/macrdna_bar_trap.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -c src/tinygpu_bridge.c -o $@
+
 $(ASAN_DIR)/test_macrdna_slab_pool: tests/test_macrdna_slab_pool.c src/macrdna_slab_pool.c src/macrdna_slab_pool.h
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_slab_pool.c src/macrdna_slab_pool.c -lpthread -o $@
@@ -83,12 +91,17 @@ $(ASAN_DIR)/test_macrdna_wire: tests/test_macrdna_wire.c src/macrdna_wire.c src/
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_wire.c src/macrdna_wire.c -lpthread -o $@
 
+$(ASAN_DIR)/test_tinygpu_bridge_select: tests/test_tinygpu_bridge_select.c src/tinygpu_select.c src/tinygpu_select.h
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(ASAN_CFLAGS) tests/test_tinygpu_bridge_select.c src/tinygpu_select.c -lpthread -o $@
+
 ASAN_TEST_BINS := \
 	$(ASAN_DIR)/test_macrdna_slab_pool \
 	$(ASAN_DIR)/test_macrdna_bar_trap \
 	$(ASAN_DIR)/test_macrdna_firmware \
 	$(ASAN_DIR)/test_macrdna_kfd_sysfs \
-	$(ASAN_DIR)/test_macrdna_wire
+	$(ASAN_DIR)/test_macrdna_wire \
+	$(ASAN_DIR)/test_tinygpu_bridge_select
 
 test-asan: $(ASAN_TEST_BINS)
 	@for bin in $(ASAN_TEST_BINS); do \
