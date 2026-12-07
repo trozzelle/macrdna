@@ -275,8 +275,10 @@ struct mock_server_ctx {
 	uint64_t               bar_val;
 	pthread_t              slow_thread;
 	bool                   slow_started;
-	bool                   delayed_released;
-	bool                   delayed_sent;
+	uint32_t               delayed_next_seq;
+	uint32_t               delayed_release_seq;
+	uint32_t               delayed_sent_seq;
+	bool                   delayed_closed;
 };
 
 static void mock_server_init(struct mock_server_ctx *s, int fd, struct fake_slab_pool *pool)
@@ -320,9 +322,9 @@ static void mock_server_wait_stalls(struct mock_server_ctx *s, unsigned int coun
 static void mock_server_release_delayed(struct mock_server_ctx *s)
 {
 	pthread_mutex_lock(&s->async_lock);
-	s->delayed_released = true;
+	uint32_t target = ++s->delayed_release_seq;
 	pthread_cond_broadcast(&s->state_cv);
-	while (!s->delayed_sent)
+	while (!s->delayed_closed && s->delayed_sent_seq < target)
 		pthread_cond_wait(&s->state_cv, &s->async_lock);
 	pthread_mutex_unlock(&s->async_lock);
 }
@@ -335,6 +337,7 @@ struct slow_reply_arg {
 	uint32_t                val;
 	uint32_t                slab_mask;
 	useconds_t              delay_us;
+	uint32_t                seq;
 	bool                    gated;
 };
 
@@ -343,7 +346,7 @@ static void *slow_reply_worker(void *varg)
 	struct slow_reply_arg *a = (struct slow_reply_arg *)varg;
 	if (a->gated) {
 		pthread_mutex_lock(&a->srv->async_lock);
-		while (!a->srv->delayed_released)
+		while (!a->srv->delayed_closed && a->srv->delayed_release_seq < a->seq)
 			pthread_cond_wait(&a->srv->state_cv, &a->srv->async_lock);
 		pthread_mutex_unlock(&a->srv->async_lock);
 	} else {
@@ -360,7 +363,8 @@ static void *slow_reply_worker(void *varg)
 	(void)macrdna_peer_reply(a->peer, &rs);
 	if (a->gated) {
 		pthread_mutex_lock(&a->srv->async_lock);
-		a->srv->delayed_sent = true;
+		if (a->srv->delayed_sent_seq < a->seq)
+			a->srv->delayed_sent_seq = a->seq;
 		pthread_cond_broadcast(&a->srv->state_cv);
 		pthread_mutex_unlock(&a->srv->async_lock);
 	}
@@ -383,8 +387,7 @@ static void mock_on_disconnect(struct macrdna_peer *peer, int32_t reason, void *
 	(void)reason;
 	struct mock_server_ctx *s = (struct mock_server_ctx *)vctx;
 	pthread_mutex_lock(&s->async_lock);
-	s->delayed_released = true;
-	s->delayed_sent     = true;
+	s->delayed_closed = true;
 	pthread_cond_broadcast(&s->state_cv);
 	bool join = s->slow_started;
 	s->slow_started = false;
@@ -425,7 +428,17 @@ static void mock_on_request(struct macrdna_peer *peer,
 		uint32_t val = 0;
 		if (hdr->payload_len >= sizeof(val))
 			memcpy(&val, payload, sizeof(val));
+		bool is_gated = (hdr->op == TEST_OP_DELAYED_ECHO || hdr->op == TEST_OP_DELAYED_SLAB);
 		struct slow_reply_arg *a = (struct slow_reply_arg *)calloc(1, sizeof(*a));
+		if (!a) {
+			if (is_gated) {
+				pthread_mutex_lock(&s->async_lock);
+				s->delayed_sent_seq = ++s->delayed_next_seq;
+				pthread_cond_broadcast(&s->state_cv);
+				pthread_mutex_unlock(&s->async_lock);
+			}
+			return;
+		}
 		a->srv       = s;
 		a->peer      = peer;
 		a->op        = hdr->op;
@@ -433,11 +446,12 @@ static void mock_on_request(struct macrdna_peer *peer,
 		a->val       = val;
 		a->slab_mask = (hdr->op == TEST_OP_DELAYED_SLAB && val < FAKE_SLAB_COUNT)
 			       ? (1u << val) : 0u;
-		a->gated     = (hdr->op == TEST_OP_DELAYED_ECHO || hdr->op == TEST_OP_DELAYED_SLAB);
+		a->gated     = is_gated;
 		a->delay_us  = (hdr->op == TEST_OP_SLOW_ECHO) ? 25000u : 0u;
 		pthread_mutex_lock(&s->async_lock);
 		if (s->slow_started) {
-			s->delayed_released = true;
+			if (s->delayed_release_seq < s->delayed_next_seq)
+				s->delayed_release_seq = s->delayed_next_seq;
 			pthread_cond_broadcast(&s->state_cv);
 			pthread_t prev = s->slow_thread;
 			s->slow_started = false;
@@ -445,11 +459,17 @@ static void mock_on_request(struct macrdna_peer *peer,
 			pthread_join(prev, NULL);
 			pthread_mutex_lock(&s->async_lock);
 		}
-		/* Preserve delayed_released if client timed out before request dispatch. */
-		if (pthread_create(&s->slow_thread, NULL, slow_reply_worker, a) == 0)
+		if (a->gated)
+			a->seq = ++s->delayed_next_seq;
+		if (pthread_create(&s->slow_thread, NULL, slow_reply_worker, a) == 0) {
 			s->slow_started = true;
-		else
+		} else {
+			if (a->gated && s->delayed_sent_seq < a->seq) {
+				s->delayed_sent_seq = a->seq;
+				pthread_cond_broadcast(&s->state_cv);
+			}
 			free(a);
+		}
 		pthread_mutex_unlock(&s->async_lock);
 		return;
 	}
