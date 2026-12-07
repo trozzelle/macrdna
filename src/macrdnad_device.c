@@ -10,6 +10,7 @@
 #include "macrdna_wire.h"
 #include "tinygpu_bridge.h"
 
+#include <pthread.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
@@ -25,6 +26,7 @@ static struct rt_kfd_queue_limits g_kfd_qlim;
 static struct rt_kfd_hdp_flush  g_kfd_hdp;
 static bool                     g_kfd_facts_valid = false;
 static bool                     g_kfd_hdp_valid = false;
+static pthread_mutex_t          g_snapshot_lock = PTHREAD_MUTEX_INITIALIZER;
 
 int macrdnad_device_init(struct pci_dev *pdev)
 {
@@ -123,8 +125,11 @@ int macrdnad_device_snapshot_facts(struct macrdna_kfd_device_facts *out)
 {
 	if (!out)
 		return -MACRDNA_LX_EINVAL;
-	if (!g_compute_ctx || !g_adev || !g_kfd_facts_valid)
+	pthread_mutex_lock(&g_snapshot_lock);
+	if (!g_compute_ctx || !g_adev || !g_kfd_facts_valid) {
+		pthread_mutex_unlock(&g_snapshot_lock);
 		return -MACRDNA_LX_ENODEV;
+	}
 
 	struct rt_compute_properties props;
 	struct rt_compute_topology topo;
@@ -140,8 +145,10 @@ int macrdnad_device_snapshot_facts(struct macrdna_kfd_device_facts *out)
 	if (rt_compute_properties(g_compute_ctx, &props) != 0 ||
 	    rt_device_topology(g_adev, &topo) != 0 ||
 	    rt_compute_memory_usage(g_compute_ctx, &mem) != 0 ||
-	    rt_queue_device_geometry(g_adev, &geom) != 0)
+	    rt_queue_device_geometry(g_adev, &geom) != 0) {
+		pthread_mutex_unlock(&g_snapshot_lock);
 		return -MACRDNA_LX_ENODEV;
+	}
 
 	memset(out, 0, sizeof(*out));
 	out->domain                = id.domain;
@@ -190,5 +197,6 @@ int macrdnad_device_snapshot_facts(struct macrdna_kfd_device_facts *out)
 		snprintf(out->product_name, sizeof(out->product_name), "%s", topo.product_name);
 
 	macrdna_kfd_facts_normalize(out);
+	pthread_mutex_unlock(&g_snapshot_lock);
 	return 0;
 }

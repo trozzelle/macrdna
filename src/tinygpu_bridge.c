@@ -175,37 +175,50 @@ static int recv_response_fd(int fd, tgpu_resp_t *resp, int *out_fd)
 		*out_fd = -1;
 	uint8_t *dst = (uint8_t *)resp;
 	size_t got = 0;
+	int received_fd = -1;
 	while (got < sizeof(*resp)) {
 		struct iovec iov = { dst + got, sizeof(*resp) - got };
 		union {
 			struct cmsghdr align;
-			uint8_t buf[CMSG_SPACE(sizeof(int))];
+			uint8_t buf[CMSG_SPACE(sizeof(int) * 4)];
 		} cmsgbuf;
 		struct msghdr msg = {0};
 		msg.msg_iov = &iov;
 		msg.msg_iovlen = 1;
-		if (got == 0 && out_fd) {
-			msg.msg_control = cmsgbuf.buf;
-			msg.msg_controllen = sizeof(cmsgbuf.buf);
-		}
+		msg.msg_control = cmsgbuf.buf;
+		msg.msg_controllen = sizeof(cmsgbuf.buf);
 		ssize_t n = recvmsg(fd, &msg, 0);
 		if (n <= 0) {
 			if (n < 0 && errno == EINTR)
 				continue;
+			if (received_fd >= 0)
+				close(received_fd);
 			return -1;
 		}
-		if (got == 0 && out_fd) {
-			for (struct cmsghdr *cm = CMSG_FIRSTHDR(&msg); cm; cm = CMSG_NXTHDR(&msg, cm)) {
-				if (cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS &&
-				    cm->cmsg_len >= CMSG_LEN(sizeof(int))) {
-					int rfd = -1;
-					memcpy(&rfd, CMSG_DATA(cm), sizeof(rfd));
-					*out_fd = rfd;
+		for (struct cmsghdr *cm = CMSG_FIRSTHDR(&msg); cm; cm = CMSG_NXTHDR(&msg, cm)) {
+			if (cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS &&
+			    cm->cmsg_len >= CMSG_LEN(sizeof(int))) {
+				size_t nfds = (cm->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+				const int *fds = (const int *)CMSG_DATA(cm);
+				for (size_t i = 0; i < nfds; i++) {
+					int rfd = fds[i];
+					if (rfd < 0)
+						continue;
+					if (out_fd && received_fd < 0) {
+						(void)fcntl(rfd, F_SETFD, FD_CLOEXEC);
+						received_fd = rfd;
+					} else {
+						close(rfd);
+					}
 				}
 			}
 		}
 		got += (size_t)n;
 	}
+	if (out_fd)
+		*out_fd = received_fd;
+	else if (received_fd >= 0)
+		close(received_fd);
 	return 0;
 }
 

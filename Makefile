@@ -98,7 +98,7 @@ ASAN_CFLAGS := $(MACOS_MIN_FLAG) -std=gnu11 -Wall -Wextra -Werror -O1 -g -fsanit
 ASAN_CXXFLAGS := $(MACOS_MIN_FLAG) -std=c++20 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer $(BUILD_ID_FLAG) -Isrc
 ASAN_METAL_DYLIB := $(ASAN_DIR)/libmacrdna_metal.dylib
 
-.PHONY: all lib-macrdna macrdnad macrdna-probe macrdna-stat libmlg-drm libdrm-mlg hsa metal \
+.PHONY: all lib-macrdna macrdnad macrdna-probe macrdna-stat libmlg-drm libdrm-mlg hsa metal hip rocm-sysroot radv firmware \
 	test-drm test-kfd-lx test-hsa test-hip test-metal-dual test test-asan clean
 
 all: macrdnad macrdna-probe macrdna-stat libdrm-mlg metal
@@ -116,6 +116,18 @@ lib-macrdna: $(MLG_LIB)
 macrdnad: build/macrdnad
 macrdna-probe: build/macrdna-probe
 macrdna-stat: build/macrdna-stat
+
+rocm-sysroot:
+	@bash scripts/fetch-rocm-sysroot.sh
+
+hip: libdrm-mlg
+	@bash scripts/build-hip.sh
+
+radv: libdrm-mlg
+	@bash scripts/build-radv.sh
+
+firmware:
+	@bash scripts/fetch-firmware.sh --locked
 libmlg-drm: $(MLG_DRM_OBJ_DIR)/libmlg_drm.dylib
 libdrm-mlg: $(LIBDRM_MLG)/lib/libdrm_mlg.dylib
 hsa: $(HSA_DYLIB)
@@ -393,7 +405,6 @@ $(ASAN_DIR)/test_macrdna_firmware: tests/test_macrdna_firmware.c src/macrdna_fir
 $(ASAN_DIR)/test_macrdna_kfd_sysfs: tests/test_macrdna_kfd_sysfs.c src/macrdna_kfd_sysfs.c src/macrdna_kfd_sysfs.h src/macrdna_wire.h
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_kfd_sysfs.c src/macrdna_kfd_sysfs.c -o $@
-
 $(ASAN_DIR)/test_macrdna_wire: tests/test_macrdna_wire.c src/macrdna_wire.c src/macrdna_wire.h
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_wire.c src/macrdna_wire.c -lpthread -o $@
@@ -451,6 +462,8 @@ test-asan: $(ASAN_TEST_BINS)
 		echo "==> $$bin"; \
 		./$$bin; \
 	done
+	@echo "==> tests/test_macrdna_hipcc.sh"
+	@bash tests/test_macrdna_hipcc.sh
 
 test: test-asan
 

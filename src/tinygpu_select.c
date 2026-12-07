@@ -172,12 +172,26 @@ int macrdna_tinygpu_select_amd(int sock_fd,
 		multi_dev = true;
 	} else if (probe_resp.resp0 > 0) {
 		/* Stock server.c sends an error message string when open_tinygpu() failed. */
-		size_t msg_len = (probe_resp.resp0 > 512u) ? 512u : (size_t)probe_resp.resp0;
-		char msg[513];
-		if (recv_all_fd(sock_fd, msg, msg_len) == 0) {
-			msg[msg_len] = '\0';
-			fprintf(stderr, "[macrdna] TinyGPU server error: %s\n", msg);
+		if (probe_resp.resp0 > 4096u) {
+			fprintf(stderr, "[macrdna] TinyGPU server sent oversized error length (%llu)\n",
+				(unsigned long long)probe_resp.resp0);
+			return -EIO;
 		}
+		size_t total_len = (size_t)probe_resp.resp0;
+		size_t msg_len = (total_len > 512u) ? 512u : total_len;
+		char msg[513];
+		if (recv_all_fd(sock_fd, msg, msg_len) != 0)
+			return -EIO;
+		msg[msg_len] = '\0';
+		size_t rem = total_len - msg_len;
+		char drain[256];
+		while (rem > 0) {
+			size_t chunk = (rem > sizeof(drain)) ? sizeof(drain) : rem;
+			if (recv_all_fd(sock_fd, drain, chunk) != 0)
+				return -EIO;
+			rem -= chunk;
+		}
+		fprintf(stderr, "[macrdna] TinyGPU server error: %s\n", msg);
 		return -ENODEV;
 	}
 
