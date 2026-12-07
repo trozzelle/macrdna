@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  macos-arm64:
+    name: macOS arm64 offline CI
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Print host and toolchain versions
+        run: |
+          uname -a
+          sw_vers
+          clang --version
+          python3 --version
+          ruby --version
+          echo "hw.ncpu=$(sysctl -n hw.ncpu)"
+
+      - name: Install build tools
+        run: brew install cmake pkg-config
+
+      - name: Cache pinned mac_linuxgpu checkout
+        uses: actions/cache@v4
+        with:
+          path: third_party/mac_linuxgpu
+          key: mac-linuxgpu-${{ runner.os }}-${{ hashFiles('scripts/fetch-mac-linuxgpu.sh', 'mk/macrdna_lib.mk') }}
+
+      - name: Build daemon, probe, stat, DRM transports, Metal fabric, and CLI
+        run: make -j"$(sysctl -n hw.ncpu)" all macrdna
+
+      - name: Run ASan/UBSan offline test suite
+        run: make test-asan
+
+      - name: Verify relocatable SDK prefix, pkg-config, and CMake consumers
+        run: bash tests/test_sdk_consumer.sh
+
+      - name: Verify installer, packaging, and release tooling
+        run: bash tests/test_macrdna_install.sh
+
+      - name: Verify opt-in app recipe contracts
+        run: bash tests/test_recipes_offline.sh

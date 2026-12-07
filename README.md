@@ -1,0 +1,156 @@
+# macrdna
+
+[![CI](https://github.com/trozzelle/macrdna/actions/workflows/ci.yml/badge.svg)](https://github.com/trozzelle/macrdna/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Platform: macOS 15+ Apple Silicon](https://img.shields.io/badge/platform-macOS%2015%2B%20%7C%20Apple%20Silicon-black.svg)
+![SIP: Enabled](https://img.shields.io/badge/SIP-enabled-brightgreen.svg)
+
+**A userspace AMD RDNA GPU driver and SDK for Apple Silicon Macs over Thunderbolt, with System Integrity Protection enabled.**
+
+macrdna runs the upstream Linux `amdgpu` and `amdkfd` drivers in a macOS userspace daemon (`macrdnad`) on top of the stock, Apple-signed `TinyGPU.app` DriverKit extension. No kernel extension, no patched DriverKit extension, and no SIP changes. On top of the daemon it ships a relocatable SDK: Mesa RADV Vulkan, native HIP 7 with a local `hipcc`, HSA, a Linux DRM/KFD client transport, and a zero-copy Metal ↔ AMD memory fabric.
+
+[Hardware support](#hardware-support) · [Install](#install) · [Quick start](#quick-start) · [SDK](#sdk-quickstart) · [Opt-in apps](#opt-in-app-recipes) · [Documentation](#documentation)
+
+---
+
+## Hardware support
+
+| GPU | PCI ID / target | Status |
+| --- | --- | --- |
+| AMD Radeon AI PRO R9700 (Navi 48) over Thunderbolt 5 | `1002:7551` / `gfx1201` | **Hardware-verified** |
+| Other RDNA 4 boards (`gfx1200`, other `gfx1201` boards) | `1002:XXXX` | Experimental / community-tested |
+| RDNA 3 boards (`gfx1100`, `gfx1101`, `gfx1102`) | `1002:XXXX` | Experimental / community-tested |
+
+The R9700 is the only GPU the maintainers have verified end to end. Other RDNA 3 and RDNA 4 GPUs that upstream Linux `amdgpu` supports are expected to initialize, but they are untested here: run `macrdna runtime install firmware-all` to fetch the full firmware set, select the card with `--device pci:1002:XXXX`, and report what you see. `macrdnad` reads the live PCI ID, `gfx` target, memory sizes, and power limits from the driver instead of assuming R9700 constants, and it degrades to read-only sensors when a VBIOS does not expose OverDrive controls.
+
+macrdna only ever opens AMD (`0x1002`) devices. If other PCI GPUs are attached through `TinyGPU.app` (for example an NVIDIA card), `macrdna doctor` lists them and `macrdnad` never resets or maps them. See [docs/HARDWARE.md](docs/HARDWARE.md).
+
+## Architecture
+
+```text
+  llama.cpp / stable-diffusion.cpp      HIP 7 apps / downstream SDK users       HSA / loom-serve
+        │ Vulkan ICD                          │ libamdhip64 · libmacrdna_metal         │ libhsa-runtime64
+        ▼                                     ▼                                        ▼
+  ┌────────────────────────────────────────────────────────────────────────────────────────┐
+  │ SDK prefix (~/.local/macrdna): libvulkan_radeon · libamdhip64 · libhsa-runtime64 ·      │
+  │ libmlg_drm / libdrm_mlg · libmacrdna_metal · pkg-config · macrdnaConfig.cmake           │
+  └──────────────────────────────────────────┬─────────────────────────────────────────────┘
+                                             │ Unix socket (/tmp/macrdnad.sock, 0600) · Wire v2
+                                             ▼
+  ┌────────────────────────────────────────────────────────────────────────────────────────┐
+  │ macrdnad — userspace amdgpu + amdkfd (unmodified mac_linuxgpu), DART slab pool,         │
+  │ IH-ring poller, BAR fault trap, power/OverDrive control                                 │
+  └──────────────────────────────────────────┬─────────────────────────────────────────────┘
+                                             │ private Unix socket
+                                             ▼
+                      TinyGPU.app (stock Apple-signed .dext, SIP enabled)
+                                             │ PCIe over Thunderbolt
+                                             ▼
+                                        AMD RDNA GPU
+```
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the daemon, wire protocol, and memory model.
+
+## Install
+
+Requires an Apple Silicon Mac on **macOS 15.0 or newer** with **SIP enabled**.
+
+**Prebuilt release** (macOS `arm64`):
+
+```sh
+curl -fsSL https://github.com/trozzelle/macrdna/releases/latest/download/install.sh | sh
+```
+
+This downloads the release archive, verifies it against `SHA256SUMS`, installs into `~/.local/macrdna`, and links `~/.local/bin/macrdna`. Pass `sh -s -- --prefix /path --version 0.1.0` to customize or `sh -s -- --dry-run` to preview.
+
+**Homebrew:**
+
+```sh
+curl -fSLO "https://github.com/trozzelle/macrdna/releases/latest/download/macrdna.rb"
+brew install --formula ./macrdna.rb
+```
+
+**From source:**
+
+```sh
+./install.sh            # core + Metal fabric + RADV Vulkan + HIP 7 (installs prerequisites)
+./install.sh --dry-run  # preview prerequisites and steps
+```
+
+Source install options: `--prefix <dir>`, `--no-deps`, `--no-hip`, `--no-radv`, `--with-hsa`, `--no-symlink`. The installer downloads the pinned `TinyGPU.app`, verifies its SHA-256 and Apple signature (`TeamIdentifier=9YG3G8543N`), and stages a relocatable prefix whose Mach-O load paths are checked with `otool -L`.
+
+## Quick start
+
+```sh
+macrdna runtime install tinygpu   # pinned, verified, Apple-signed TinyGPU.app (approve the DriverKit extension if prompted)
+macrdna doctor                    # SIP, TinyGPU.app, GPU on the bus, firmware, macrdnad health
+macrdna daemon                    # run macrdnad in the foreground (or: macrdna service install)
+macrdna status                    # temperatures, power, fan, clocks, VRAM/GTT, clients
+```
+
+Smoke test the Vulkan and HIP stacks:
+
+```sh
+macrdna exec vulkan -- vulkaninfo --summary
+macrdna exec hip -- "$(macrdna sdk prefix)/libexec/macrdna/hrx-info"
+```
+
+Never kill the `TinyGPU.app` DriverKit process directly. Restarting `macrdnad` is always safe. Raising the power cap or lowering fan curves (`macrdna power`) increases heat and PSU load: check your enclosure first.
+
+## SDK quickstart
+
+The SDK prefix is relocatable and consumed through `pkg-config`, CMake, or plain flags.
+
+```sh
+eval "$(macrdna sdk env)"      # MACRDNA_HOME, PKG_CONFIG_PATH, CMAKE_PREFIX_PATH, VK_ICD_FILENAMES, ROCM_PATH, MACRDNA_SOCKET
+cc demo.c $(pkg-config --cflags --libs macrdna-metal macrdna-drm) -o demo
+```
+
+```cmake
+find_package(macrdna REQUIRED)
+target_link_libraries(demo PRIVATE macrdna::metal macrdna::drm)   # also macrdna::hip, macrdna::hsa when installed
+```
+
+Compile a HIP kernel for the GPU on the bus without Docker or Linux:
+
+```sh
+macrdna hipcc --genco -o kernel.hsaco kernel.hip   # target ISA resolved from $MACRDNA_OFFLOAD_ARCH or the live macrdnad
+macrdna exec hip -- ./your-hip-app
+```
+
+Details: [docs/SDK.md](docs/SDK.md).
+
+## Opt-in app recipes
+
+Recipes build third-party applications against the installed SDK only. They are never built by `make` or `./install.sh`, keep their source checkouts under `~/.cache/macrdna/src/<app>`, and install into `<prefix>/apps/<app>/`, so removing one leaves the SDK untouched.
+
+| Recipe | Upstream | Runs on |
+| --- | --- | --- |
+| `llama` | `llama.cpp` (pinned) with the staged-inputs patch | Vulkan on the AMD GPU (`-dev Vulkan0`) or Apple + AMD layer split in one process (`-dev Vulkan0,MTL0`) |
+| `sd` | `stable-diffusion.cpp` (pinned) | Vulkan on the AMD GPU |
+| `loom` | `ROCm/hrx-system` `loom-serve` + `amdf-info` (pinned) | `libamdf` over `libmlg_drm` (DRM/KFD transport) |
+
+```sh
+macrdna app install llama
+macrdna app bench llama --model model.gguf
+macrdna app serve llama --model model.gguf
+macrdna app list
+macrdna app remove llama
+```
+
+Details: [docs/RECIPES.md](docs/RECIPES.md).
+
+## Documentation
+
+| Document | Contents |
+| --- | --- |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Daemon, transports, wire protocol, memory and interrupt model |
+| [docs/CLI.md](docs/CLI.md) | `macrdna`, `macrdnad`, `macrdna-stat`, `macrdna-hipcc` reference |
+| [docs/SDK.md](docs/SDK.md) | Prefix layout, `pkg-config`, CMake, HIP, Vulkan, Metal fabric |
+| [docs/HARDWARE.md](docs/HARDWARE.md) | Supported GPUs, Thunderbolt notes, `TinyGPU.app`, power and safety |
+| [docs/RECIPES.md](docs/RECIPES.md) | `llama`, `sd`, and `loom` recipe contracts |
+| [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [CHANGELOG.md](CHANGELOG.md) | Project policies and history |
+
+## License
+
+macrdna's own source is MIT-licensed ([LICENSE](LICENSE)). Prebuilt `macrdnad` binaries combine GPL-2.0-only Linux kernel code, and the SDK bundles Apache-2.0 WITH LLVM-exception, NCSA, and redistributable AMD firmware components. See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

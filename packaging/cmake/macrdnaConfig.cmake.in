@@ -1,0 +1,74 @@
+# macrdnaConfig.cmake — relocatable CMake package configuration for macrdna SDK.
+#
+# Provides imported targets:
+#   macrdna::metal    — zero-copy Metal <-> AMD DART slab fabric (libmacrdna_metal)
+#   macrdna::drm      — Path 1 Linux DRM/KFD client transport (libdrm_mlg + libmlg_drm)
+#   macrdna::hip      — native macOS HIP 7 runtime (when libamdhip64 is installed)
+#   macrdna::hsa      — Path 2 native HSA runtime (when libhsa-runtime64 is installed)
+#
+# Provides variables:
+#   MACRDNA_PREFIX
+#   MACRDNA_VERSION
+#   MACRDNA_INCLUDE_DIR
+#   MACRDNA_LIB_DIR
+#   MACRDNA_VK_ICD_FILENAME
+#   MACRDNA_ROCM_PATH
+
+get_filename_component(_macrdna_cmake_dir "${CMAKE_CURRENT_LIST_FILE}" PATH)
+get_filename_component(MACRDNA_PREFIX "${_macrdna_cmake_dir}/../../.." ABSOLUTE)
+unset(_macrdna_cmake_dir)
+
+set(MACRDNA_VERSION "@MACRDNA_VERSION@")
+set(MACRDNA_INCLUDE_DIR "${MACRDNA_PREFIX}/include")
+set(MACRDNA_LIB_DIR "${MACRDNA_PREFIX}/lib")
+
+if(EXISTS "${MACRDNA_PREFIX}/share/vulkan/icd.d/radeon_icd.json")
+  set(MACRDNA_VK_ICD_FILENAME "${MACRDNA_PREFIX}/share/vulkan/icd.d/radeon_icd.json")
+endif()
+
+if(EXISTS "${MACRDNA_PREFIX}/share/macrdna/rocm-sysroot/opt/rocm-7.0.0")
+  set(MACRDNA_ROCM_PATH "${MACRDNA_PREFIX}/share/macrdna/rocm-sysroot/opt/rocm-7.0.0")
+endif()
+
+if(NOT TARGET macrdna::metal AND EXISTS "${MACRDNA_LIB_DIR}/libmacrdna_metal.dylib")
+  add_library(macrdna::metal SHARED IMPORTED)
+  set_target_properties(macrdna::metal PROPERTIES
+    IMPORTED_LOCATION "${MACRDNA_LIB_DIR}/libmacrdna_metal.dylib"
+    INTERFACE_INCLUDE_DIRECTORIES "${MACRDNA_INCLUDE_DIR}"
+    INTERFACE_LINK_OPTIONS "-Wl,-rpath,${MACRDNA_LIB_DIR}"
+  )
+endif()
+
+if(NOT TARGET macrdna::drm AND EXISTS "${MACRDNA_LIB_DIR}/libdrm_mlg.dylib")
+  add_library(macrdna::drm SHARED IMPORTED)
+  set_target_properties(macrdna::drm PROPERTIES
+    IMPORTED_LOCATION "${MACRDNA_LIB_DIR}/libdrm_mlg.dylib"
+    INTERFACE_INCLUDE_DIRECTORIES "${MACRDNA_INCLUDE_DIR};${MACRDNA_INCLUDE_DIR}/libdrm"
+    INTERFACE_LINK_OPTIONS "-Wl,-rpath,${MACRDNA_LIB_DIR}"
+  )
+endif()
+
+if(NOT TARGET macrdna::hip AND EXISTS "${MACRDNA_LIB_DIR}/libamdhip64.dylib")
+  add_library(macrdna::hip SHARED IMPORTED)
+  set(_macrdna_hip_inc "${MACRDNA_INCLUDE_DIR}")
+  if(DEFINED MACRDNA_ROCM_PATH AND EXISTS "${MACRDNA_ROCM_PATH}/include")
+    list(APPEND _macrdna_hip_inc "${MACRDNA_ROCM_PATH}/include")
+  endif()
+  set_target_properties(macrdna::hip PROPERTIES
+    IMPORTED_LOCATION "${MACRDNA_LIB_DIR}/libamdhip64.dylib"
+    INTERFACE_INCLUDE_DIRECTORIES "${_macrdna_hip_inc}"
+    INTERFACE_LINK_OPTIONS "-Wl,-rpath,${MACRDNA_LIB_DIR}"
+  )
+  unset(_macrdna_hip_inc)
+endif()
+
+if(NOT TARGET macrdna::hsa AND EXISTS "${MACRDNA_LIB_DIR}/libhsa-runtime64.dylib")
+  add_library(macrdna::hsa SHARED IMPORTED)
+  set_target_properties(macrdna::hsa PROPERTIES
+    IMPORTED_LOCATION "${MACRDNA_LIB_DIR}/libhsa-runtime64.dylib"
+    INTERFACE_INCLUDE_DIRECTORIES "${MACRDNA_INCLUDE_DIR}"
+    INTERFACE_LINK_OPTIONS "-Wl,-rpath,${MACRDNA_LIB_DIR}"
+  )
+endif()
+
+set(macrdna_FOUND TRUE)

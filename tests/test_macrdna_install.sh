@@ -1,0 +1,378 @@
+#!/usr/bin/env bash
+#
+# tests/test_macrdna_install.sh — offline verification of the installer and
+# packaging tooling:
+#   - ./install.sh --dry-run planning, flag handling, and TinyGPU.zip tamper rejection
+#   - scripts/render-homebrew-formula.sh (ruby -c, placeholder and input checks)
+#   - scripts/macrdna-service.sh --help and plist rendering
+#   - scripts/install-release.sh against a local fake release archive
+#   - scripts/sign-release.sh ordering and notarization handling (stubbed codesign/xcrun)
+#   - scripts/install-prefix.sh --stage-existing output hygiene (when build/macrdnad exists)
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/macrdna_install_test.XXXXXX")"
+cleanup() { rm -rf "$TMP_ROOT"; }
+trap cleanup EXIT
+
+fail() {
+  printf 'FAIL: %s\n' "$*" >&2
+  exit 1
+}
+
+echo "=== test_macrdna_install.sh ==="
+
+# 1. Script syntax and executability
+echo "  [1/9] checking script syntax and permissions"
+for script in \
+  "$ROOT/install.sh" \
+  "$ROOT/scripts/sign-release.sh" \
+  "$ROOT/scripts/render-homebrew-formula.sh" \
+  "$ROOT/scripts/macrdna-service.sh" \
+  "$ROOT/tests/test_macrdna_install.sh"; do
+  bash -n "$script" || fail "bash syntax error in $script"
+  [[ -x "$script" ]] || fail "$script is not executable"
+done
+sh -n "$ROOT/scripts/install-release.sh" || fail "POSIX sh syntax error in scripts/install-release.sh"
+[[ -x "$ROOT/scripts/install-release.sh" ]] || fail "scripts/install-release.sh is not executable"
+plutil -lint "$ROOT/packaging/macos/entitlements.plist" >/dev/null ||
+  fail "packaging/macos/entitlements.plist failed plutil -lint"
+
+# 2. ./install.sh --dry-run (default stack)
+echo "  [2/9] testing ./install.sh --dry-run (default: core + Metal + RADV + HIP 7)"
+dry_default="$(bash "$ROOT/install.sh" --dry-run)"
+grep -q "TinyGPU.app" <<<"$dry_default" || fail "default dry-run missing TinyGPU.app"
+grep -q "TeamIdentifier=9YG3G8543N" <<<"$dry_default" || fail "default dry-run missing TeamIdentifier"
+grep -q "Pinned SHA-256: 0c47285e2232643210555cf30ce08289b9e55da261c300e0c82e8448a359a21f" <<<"$dry_default" ||
+  fail "default dry-run missing pinned TinyGPU.zip SHA-256"
+grep -q "Runtimes:   radv hip" <<<"$dry_default" || fail "default dry-run should select radv and hip"
+grep -q "llvm@22" <<<"$dry_default" || fail "default dry-run missing llvm@22"
+grep -q "meson" <<<"$dry_default" || fail "default dry-run missing meson"
+grep -q "install-prefix.sh" <<<"$dry_default" || fail "default dry-run missing install-prefix.sh"
+grep -q "libmacrdna_metal" <<<"$dry_default" || fail "default dry-run missing Metal fabric"
+grep -q -- "macrdna -> .*/bin/macrdna" <<<"$dry_default" || fail "default dry-run missing macrdna symlink plan"
+
+# 3. Flag handling
+echo "  [3/9] testing install.sh flags (--prefix, --no-hip, --no-radv, --with-hsa, --no-deps)"
+dry_min="$(bash "$ROOT/install.sh" --dry-run --no-hip --no-radv --prefix "$TMP_ROOT/pfx" --no-symlink)"
+grep -q "Runtimes:   none" <<<"$dry_min" || fail "--no-hip --no-radv should select no runtimes"
+grep -q "Prefix:     $TMP_ROOT/pfx" <<<"$dry_min" || fail "--prefix not honored"
+grep -q "disabled (--no-symlink)" <<<"$dry_min" || fail "--no-symlink not honored"
+if grep -q "llvm@22\|meson" <<<"$dry_min"; then fail "--no-hip --no-radv must not require llvm@22 or meson"; fi
+dry_hsa="$(bash "$ROOT/install.sh" --dry-run --no-hip --no-radv --with-hsa)"
+grep -q "Runtimes:   hsa" <<<"$dry_hsa" || fail "--with-hsa should select hsa"
+grep -q -- "--extra hsa" <<<"$dry_hsa" || fail "--with-hsa not forwarded to install-prefix.sh as --extra hsa"
+dry_nodeps="$(bash "$ROOT/install.sh" --dry-run --no-deps)"
+grep -q "skipped (--no-deps)" <<<"$dry_nodeps" || fail "--no-deps not honored"
+bash "$ROOT/install.sh" --help | grep -q -- "--with-hsa" || fail "install.sh --help missing --with-hsa"
+if bash "$ROOT/install.sh" --bogus >/dev/null 2>&1; then fail "install.sh should reject unknown options"; fi
+if bash "$ROOT/install.sh" --prefix >/dev/null 2>&1; then fail "install.sh should reject --prefix without a value"; fi
+
+# Tampered TinyGPU.zip must be rejected before extraction and leak no temp dirs.
+FAKE_TINYGPU_ZIP="$TMP_ROOT/fake-TinyGPU.zip"
+printf 'tampered TinyGPU.zip payload\n' > "$FAKE_TINYGPU_ZIP"
+TINYGPU_TMP_SANDBOX="$TMP_ROOT/tinygpu-tmp"
+mkdir -p "$TINYGPU_TMP_SANDBOX"
+TAMPER_TINYGPU_APP="$TMP_ROOT/TamperTinyGPU.app"
+if tiny_out="$(TMPDIR="$TINYGPU_TMP_SANDBOX" \
+    MACRDNA_TINYGPU_APP="$TAMPER_TINYGPU_APP" \
+    MACRDNA_TINYGPU_ZIP_URL="file://$FAKE_TINYGPU_ZIP" \
+    bash "$ROOT/install.sh" --no-hip --no-radv --no-symlink --prefix "$TMP_ROOT/tiny-prefix" 2>&1)"; then
+  fail "install.sh should reject tampered TinyGPU.zip payload"
+fi
+grep -q "TinyGPU.zip SHA-256 mismatch" <<<"$tiny_out" || fail "expected TinyGPU.zip SHA-256 mismatch, got: $tiny_out"
+[[ ! -e "$TAMPER_TINYGPU_APP" ]] || fail "install.sh must not install TinyGPU.app on SHA-256 mismatch"
+[[ -z "$(ls -A "$TINYGPU_TMP_SANDBOX")" ]] || fail "install.sh leaked temp dir on TinyGPU.zip SHA-256 mismatch"
+[[ ! -e "$TMP_ROOT/tiny-prefix" ]] || fail "install.sh must not stage a prefix after a failed TinyGPU.zip check"
+
+# 4. Homebrew formula rendering
+echo "  [4/9] testing scripts/render-homebrew-formula.sh"
+SHA="$(printf 'macrdna' | shasum -a 256 | awk '{print $1}')"
+SHA_UPPER="$(printf '%s' "$SHA" | tr '[:lower:]' '[:upper:]')"
+RENDERED="$TMP_ROOT/Formula/macrdna.rb"
+bash "$ROOT/scripts/render-homebrew-formula.sh" \
+  --version "0.1.0-test" --sha256 "$SHA_UPPER" --output "$RENDERED"
+[[ -f "$RENDERED" ]] || fail "rendered Homebrew formula missing"
+if grep -qE '@[A-Z0-9_]+@' "$RENDERED"; then fail "rendered formula still contains @...@ placeholders"; fi
+grep -q 'version "0.1.0-test"' "$RENDERED" || fail "rendered formula missing version"
+grep -q 'releases/download/v0.1.0-test/macrdna-0.1.0-test-macos-arm64.tar.gz' "$RENDERED" ||
+  fail "rendered formula missing expected release url"
+grep -q "sha256 \"${SHA}\"" "$RENDERED" || fail "rendered formula missing lowercase sha256"
+grep -q 'depends_on macos: :sequoia' "$RENDERED" || fail "rendered formula missing depends_on macos: :sequoia"
+grep -q 'license :cannot_represent' "$RENDERED" || fail "rendered formula missing license :cannot_represent"
+grep -q 'class Macrdna < Formula' "$RENDERED" || fail "rendered formula missing class Macrdna"
+if command -v ruby >/dev/null 2>&1; then
+  ruby -c "$RENDERED" >/dev/null || fail "rendered formula failed ruby -c"
+  ruby -c "$ROOT/packaging/homebrew/macrdna.rb" >/dev/null || fail "packaging/homebrew/macrdna.rb failed ruby -c"
+fi
+RENDERED_STDOUT="$TMP_ROOT/macrdna_stdout.rb"
+bash "$ROOT/scripts/render-homebrew-formula.sh" --version "0.1.0-test" --sha256 "$SHA" > "$RENDERED_STDOUT"
+cmp -s "$RENDERED" "$RENDERED_STDOUT" || fail "stdout render differs from --output file"
+REPO_FORMULA="$TMP_ROOT/macrdna_repo.rb"
+bash "$ROOT/scripts/render-homebrew-formula.sh" \
+  --version "0.1.0-test" --sha256 "$SHA" --repo "example-org/macrdna" > "$REPO_FORMULA"
+grep -q 'homepage "https://github.com/example-org/macrdna"' "$REPO_FORMULA" || fail "--repo missing from homepage"
+for bad_repo in "macrdna" "a/b/c" "../foo" "owner/.." "/macrdna" "owner/" 'owner/ma|crdna' 'own"er/macrdna' ""; do
+  if bash "$ROOT/scripts/render-homebrew-formula.sh" --version "0.1.0" --sha256 "$SHA" --repo "$bad_repo" >/dev/null 2>&1; then
+    fail "render-homebrew-formula should reject invalid repo '$bad_repo'"
+  fi
+done
+for bad_ver in "v0.1.0" "0.1" "not-a-version" "1.2.3+build" "1.2.3-" ""; do
+  if bash "$ROOT/scripts/render-homebrew-formula.sh" --version "$bad_ver" --sha256 "$SHA" >/dev/null 2>&1; then
+    fail "render-homebrew-formula should reject invalid version '$bad_ver'"
+  fi
+done
+for bad_sha in "deadbeef" "$(printf 'z%.0s' {1..64})" "${SHA}0" ""; do
+  if bash "$ROOT/scripts/render-homebrew-formula.sh" --version "0.1.0" --sha256 "$bad_sha" >/dev/null 2>&1; then
+    fail "render-homebrew-formula should reject invalid sha256 '$bad_sha'"
+  fi
+done
+BAD_TEMPLATE="$TMP_ROOT/bad.rb.in"
+printf 'class Bad < Formula\n  url "@UNREPLACED_TOKEN@"\nend\n' > "$BAD_TEMPLATE"
+if bash "$ROOT/scripts/render-homebrew-formula.sh" --version "0.1.0" --sha256 "$SHA" --template "$BAD_TEMPLATE" >/dev/null 2>&1; then
+  fail "render-homebrew-formula should reject template with unreplaced placeholders"
+fi
+
+# 5. launchd service helper
+echo "  [5/9] testing scripts/macrdna-service.sh (--help, render)"
+svc_help="$(bash "$ROOT/scripts/macrdna-service.sh" --help)"
+grep -q "com.macrdna.macrdnad\|macrdnad" <<<"$svc_help" || fail "macrdna-service.sh --help missing macrdnad"
+for sub in install uninstall start stop restart status logs render; do
+  grep -qE "^  $sub " <<<"$svc_help" || fail "macrdna-service.sh --help missing '$sub'"
+done
+if bash "$ROOT/scripts/macrdna-service.sh" bogus >/dev/null 2>&1; then fail "macrdna-service.sh should reject unknown commands"; fi
+FAKE_DAEMON="$TMP_ROOT/fake-macrdnad"
+printf '#!/bin/sh\nexit 0\n' > "$FAKE_DAEMON"
+chmod +x "$FAKE_DAEMON"
+PLIST_OUT="$TMP_ROOT/rendered.plist"
+bash "$ROOT/scripts/macrdna-service.sh" render --macrdnad "$FAKE_DAEMON" --socket "/tmp/a&b.sock" \
+  --device "pci:1002:7551" --power-limit 250 --no-overdrive > "$PLIST_OUT"
+plutil -lint "$PLIST_OUT" >/dev/null || fail "rendered plist failed plutil -lint"
+if grep -qE '@[A-Z_]+@' "$PLIST_OUT"; then fail "rendered plist still contains placeholders"; fi
+grep -q '<string>com.macrdna.macrdnad</string>' "$PLIST_OUT" || fail "rendered plist missing label"
+grep -q "<string>$FAKE_DAEMON</string>" "$PLIST_OUT" || fail "rendered plist missing macrdnad path"
+grep -q '/tmp/a&amp;b.sock' "$PLIST_OUT" || fail "rendered plist did not XML-escape the socket path"
+grep -q '<string>pci:1002:7551</string>' "$PLIST_OUT" || fail "rendered plist missing --device"
+grep -q '<string>--no-overdrive</string>' "$PLIST_OUT" || fail "rendered plist missing --no-overdrive"
+
+# 6. Binary release installer against a local fake release
+echo "  [6/9] testing scripts/install-release.sh (rendered, relative prefix, upgrade, tamper)"
+REL_VER="0.1.0-test"
+REL_NAME="macrdna-${REL_VER}-macos-arm64"
+REL_DIST="$TMP_ROOT/dist"
+mkdir -p "$REL_DIST" "$TMP_ROOT/archive_src/$REL_NAME/bin"
+printf '#!/bin/sh\necho "macrdna %s"\n' "$REL_VER" > "$TMP_ROOT/archive_src/$REL_NAME/bin/macrdna"
+chmod +x "$TMP_ROOT/archive_src/$REL_NAME/bin/macrdna"
+COPYFILE_DISABLE=1 tar -czf "$REL_DIST/$REL_NAME.tar.gz" -C "$TMP_ROOT/archive_src" "$REL_NAME"
+(cd "$REL_DIST" && shasum -a 256 "$REL_NAME.tar.gz" > SHA256SUMS)
+
+RENDERED_INSTALL="$TMP_ROOT/release-install.sh"
+sed -e "s|@VERSION@|$REL_VER|g" -e 's|@GITHUB_REPO@|example-org/macrdna|g' \
+  "$ROOT/scripts/install-release.sh" > "$RENDERED_INSTALL"
+sh -n "$RENDERED_INSTALL" || fail "rendered install-release.sh failed sh -n"
+if grep -qE '@[A-Z0-9_]+@' "$RENDERED_INSTALL"; then fail "rendered install-release.sh still has placeholders"; fi
+rel_dry="$(sh "$RENDERED_INSTALL" --dry-run)"
+grep -q "$REL_NAME.tar.gz" <<<"$rel_dry" || fail "release dry-run missing archive name"
+
+REL_BIN="$TMP_ROOT/rel_bin"
+mkdir -p "$TMP_ROOT/rel_cwd" "$REL_BIN" "$TMP_ROOT/dummy_dir"
+ln -s "$TMP_ROOT/dummy_dir" "$REL_BIN/macrdna"
+(cd "$TMP_ROOT/rel_cwd" && \
+  MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
+  sh "$RENDERED_INSTALL" --prefix "./rel_prefix" --bin-dir "$REL_BIN" >/dev/null)
+REL_PREFIX="$TMP_ROOT/rel_cwd/rel_prefix"
+[[ -L "$REL_BIN/macrdna" ]] || fail "install-release.sh did not create symlink"
+[[ "$(readlink "$REL_BIN/macrdna")" == /* ]] || fail "relative --prefix produced non-absolute symlink target"
+[[ ! -e "$TMP_ROOT/dummy_dir/macrdna" ]] || fail "ln -sfn followed existing directory symlink"
+grep -q "$REL_VER" <<<"$("$REL_BIN/macrdna")" || fail "installed release binary output mismatch"
+MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
+  sh "$RENDERED_INSTALL" --prefix "$REL_PREFIX" --bin-dir "$REL_BIN" >/dev/null
+[[ -x "$REL_PREFIX/bin/macrdna" ]] || fail "in-place upgrade lost bin/macrdna"
+
+TAMPER_DIST="$TMP_ROOT/tamper_dist"
+mkdir -p "$TAMPER_DIST"
+cp "$REL_DIST/SHA256SUMS" "$TAMPER_DIST/SHA256SUMS"
+printf 'tampered release archive\n' > "$TAMPER_DIST/$REL_NAME.tar.gz"
+REL_TMP_SANDBOX="$TMP_ROOT/rel_tmp_sandbox"
+mkdir -p "$REL_TMP_SANDBOX"
+if rel_bad_out="$(TMPDIR="$REL_TMP_SANDBOX" MACRDNA_RELEASE_BASE_URL="file://$TAMPER_DIST" \
+    sh "$RENDERED_INSTALL" --prefix "$TMP_ROOT/tamper_prefix" --no-symlink 2>&1)"; then
+  fail "install-release.sh should reject a tampered archive"
+fi
+grep -q "SHA-256 mismatch" <<<"$rel_bad_out" || fail "expected SHA-256 mismatch, got: $rel_bad_out"
+[[ ! -e "$TMP_ROOT/tamper_prefix" ]] || fail "install-release.sh must not create the prefix on SHA-256 mismatch"
+[[ -z "$(ls -A "$REL_TMP_SANDBOX")" ]] || fail "install-release.sh leaked temp dir on SHA-256 mismatch"
+if sh "$ROOT/scripts/install-release.sh" --version "../bad" --dry-run >/dev/null 2>&1; then
+  fail "install-release.sh should reject an invalid version"
+fi
+if MACRDNA_REPO="../evil" sh "$ROOT/scripts/install-release.sh" --version "0.1.0" --dry-run >/dev/null 2>&1; then
+  fail "install-release.sh should reject an invalid MACRDNA_REPO"
+fi
+
+# 7. Release signing helper (stubbed codesign/xcrun)
+echo "  [7/9] testing scripts/sign-release.sh (dylib-first order, entitlements, notarytool handling)"
+bash "$ROOT/scripts/sign-release.sh" --help >/dev/null || fail "sign-release.sh --help failed"
+SIGN_SRC="$TMP_ROOT/sign_src"
+SIGN_TOP="$SIGN_SRC/macrdna-0.1.0-test-macos-arm64"
+mkdir -p "$SIGN_TOP/bin" "$SIGN_TOP/lib" "$SIGN_TOP/share"
+cp /bin/echo "$SIGN_TOP/bin/macrdna-fake"
+printf 'int macrdna_fake(void){return 0;}\n' > "$SIGN_SRC/fake.c"
+clang -dynamiclib -o "$SIGN_TOP/lib/libfake.dylib" "$SIGN_SRC/fake.c"
+: > "$SIGN_TOP/share/kernel.metallib"
+SIGN_DIST="$TMP_ROOT/sign_dist"
+mkdir -p "$SIGN_DIST"
+SIGN_ARCHIVE="$SIGN_DIST/macrdna-0.1.0-test-macos-arm64.tar.gz"
+COPYFILE_DISABLE=1 tar -czf "$SIGN_ARCHIVE" -C "$SIGN_SRC" "macrdna-0.1.0-test-macos-arm64"
+if bash "$ROOT/scripts/sign-release.sh" --dir "$SIGN_TOP" --identity "-" >/dev/null 2>&1; then
+  fail "sign-release.sh must reject ad-hoc '-' signing identity"
+fi
+
+SIGN_STUB_DIR="$TMP_ROOT/sign_stubs"
+mkdir -p "$SIGN_STUB_DIR"
+CODESIGN_LOG="$SIGN_STUB_DIR/codesign.log"
+XCRUN_LOG="$SIGN_STUB_DIR/xcrun.log"
+cat > "$SIGN_STUB_DIR/fake-codesign" <<'STUBEOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "$FAKE_CODESIGN_LOG"
+for a in "$@"; do
+  if [[ "$a" == "-dvv" ]]; then
+    cat >&2 <<'DVEOF'
+Executable=/tmp/fake
+CodeDirectory v=20500 size=100 flags=0x10000(runtime) hashes=1+2 location=embedded
+Authority=Developer ID Application: Test Signer (TEAM123456)
+Timestamp=Dec 6, 2026 at 12:00:00 PM
+DVEOF
+    exit 0
+  fi
+done
+exit 0
+STUBEOF
+cat > "$SIGN_STUB_DIR/fake-xcrun" <<'STUBEOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "$FAKE_XCRUN_LOG"
+if [[ "$1" == "notarytool" && "$2" == "submit" ]]; then
+  status="${FAKE_NOTARY_STATUS:-Accepted}"
+  printf '{"id":"sub-test-123","status":"%s","message":"mock result"}\n' "$status"
+  [[ "$status" == "Accepted" ]] && exit 0
+  exit 1
+fi
+if [[ "$1" == "notarytool" && "$2" == "log" ]]; then
+  printf '{"issues":[]}\n'
+  exit 0
+fi
+exit 1
+STUBEOF
+chmod +x "$SIGN_STUB_DIR/fake-codesign" "$SIGN_STUB_DIR/fake-xcrun"
+FAKE_KEY="$SIGN_STUB_DIR/AuthKey.p8"
+printf 'fake-key\n' > "$FAKE_KEY"
+SIGN_TMP_SANDBOX="$TMP_ROOT/sign_tmp_sandbox"
+mkdir -p "$SIGN_TMP_SANDBOX"
+
+TMPDIR="$SIGN_TMP_SANDBOX" \
+  MACRDNA_CODESIGN_BIN="$SIGN_STUB_DIR/fake-codesign" \
+  MACRDNA_XCRUN_BIN="$SIGN_STUB_DIR/fake-xcrun" \
+  FAKE_CODESIGN_LOG="$CODESIGN_LOG" FAKE_XCRUN_LOG="$XCRUN_LOG" \
+  bash "$ROOT/scripts/sign-release.sh" \
+    --archive "$SIGN_ARCHIVE" \
+    --identity "Developer ID Application: Test Signer (TEAM123456)" \
+    --notarize --notary-key "$FAKE_KEY" --notary-key-id "TESTKEY123" >/dev/null
+[[ -z "$(ls -A "$SIGN_TMP_SANDBOX")" ]] || fail "sign-release.sh leaked temp dir after success"
+(cd "$SIGN_DIST" && shasum -a 256 -c SHA256SUMS >/dev/null) || fail "sign-release.sh did not refresh SHA256SUMS"
+
+python3 - "$CODESIGN_LOG" "$XCRUN_LOG" <<'PYEOF'
+import sys
+cs = [l.strip() for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+sign = [l for l in cs if "--force --options runtime --timestamp --sign" in l]
+dylibs = [i for i, l in enumerate(sign) if ".dylib" in l]
+execs = [i for i, l in enumerate(sign) if ".dylib" not in l]
+assert dylibs and execs, f"expected dylib and executable sign calls: {sign}"
+assert max(dylibs) < min(execs), f"dylibs must be signed before executables: {sign}"
+for i in dylibs:
+    assert "--entitlements" not in sign[i], f"dylib must not get entitlements: {sign[i]}"
+for i in execs:
+    assert "--entitlements" in sign[i], f"executable missing entitlements: {sign[i]}"
+for l in sign:
+    assert ".metallib" not in l, f"metallib must not be signed: {l}"
+xc = [l.strip() for l in open(sys.argv[2], encoding="utf-8") if l.strip()]
+assert len(xc) == 1 and "notarytool submit" in xc[0], f"unexpected xcrun calls: {xc}"
+PYEOF
+
+: > "$XCRUN_LOG"
+if TMPDIR="$SIGN_TMP_SANDBOX" \
+    MACRDNA_CODESIGN_BIN="$SIGN_STUB_DIR/fake-codesign" \
+    MACRDNA_XCRUN_BIN="$SIGN_STUB_DIR/fake-xcrun" \
+    FAKE_CODESIGN_LOG="$CODESIGN_LOG" FAKE_XCRUN_LOG="$XCRUN_LOG" FAKE_NOTARY_STATUS="Invalid" \
+    bash "$ROOT/scripts/sign-release.sh" \
+      --archive "$SIGN_ARCHIVE" \
+      --identity "Developer ID Application: Test Signer (TEAM123456)" \
+      --notarize --notary-key "$FAKE_KEY" --notary-key-id "TESTKEY123" >/dev/null 2>&1; then
+  fail "sign-release.sh must fail when notarytool reports status=Invalid"
+fi
+grep -q "notarytool log sub-test-123" "$XCRUN_LOG" || fail "sign-release.sh did not fetch the notarytool log on failure"
+[[ -z "$(ls -A "$SIGN_TMP_SANDBOX")" ]] || fail "sign-release.sh leaked temp dir after failed notarization"
+
+# 8. install-prefix.sh --stage-existing output hygiene
+echo "  [8/9] verifying scripts/install-prefix.sh --stage-existing stages clean public SDK files"
+if [[ ! -f "$ROOT/scripts/install-prefix.sh" ]]; then
+  echo "    SKIP: scripts/install-prefix.sh not present"
+elif [[ ! -x "$ROOT/build/macrdnad" ]]; then
+  echo "    SKIP: build/macrdnad not built (run: make macrdnad)"
+else
+  PFX_HELP="$(bash "$ROOT/scripts/install-prefix.sh" --help 2>&1 || true)"
+  grep -q -- "--stage-existing" <<<"$PFX_HELP" || fail "install-prefix.sh does not support --stage-existing"
+  STAGE_PREFIX="$TMP_ROOT/stage_prefix"
+  stage_args=(--prefix "$STAGE_PREFIX" --stage-existing)
+  for flag in --no-symlink --no-hip --no-radv --no-deps; do
+    if grep -q -- "$flag" <<<"$PFX_HELP"; then stage_args+=("$flag"); fi
+  done
+  if grep -q -- "--bin-dir" <<<"$PFX_HELP"; then stage_args+=(--bin-dir "$TMP_ROOT/stage_bin"); fi
+  if grep -q -- "--version" <<<"$PFX_HELP"; then stage_args+=(--version "0.1.0-test"); fi
+  bash "$ROOT/scripts/install-prefix.sh" "${stage_args[@]}" >/dev/null ||
+    fail "install-prefix.sh --stage-existing failed"
+
+  [[ -x "$STAGE_PREFIX/libexec/macrdna/macrdnad" ]] || fail "missing staged libexec/macrdna/macrdnad"
+  [[ -f "$STAGE_PREFIX/share/macrdna/VERSION" ]] || fail "missing staged share/macrdna/VERSION"
+  [[ -f "$STAGE_PREFIX/share/macrdna/install.json" ]] || fail "missing staged share/macrdna/install.json"
+  for hdr in wire.h metal.h metal_ring.h metal_hip.h metal_hsa.h mlg_ext.h; do
+    [[ -s "$STAGE_PREFIX/include/macrdna/$hdr" ]] || fail "missing staged include/macrdna/$hdr"
+  done
+  for pc in macrdna-metal.pc macrdna-drm.pc; do
+    [[ -s "$STAGE_PREFIX/lib/pkgconfig/$pc" ]] || fail "missing staged lib/pkgconfig/$pc"
+  done
+  [[ -s "$STAGE_PREFIX/lib/cmake/macrdna/macrdnaConfig.cmake" ]] || fail "missing staged macrdnaConfig.cmake"
+
+  # Product-only hygiene: no foreign branding or build-tree paths in public SDK metadata.
+  LEGACY="cin""der"
+  leaks="$(grep -rIil -e "$LEGACY" "$STAGE_PREFIX/include" "$STAGE_PREFIX/lib/pkgconfig" "$STAGE_PREFIX/lib/cmake" || true)"
+  [[ -z "$leaks" ]] || fail "legacy branding in staged public files: $leaks"
+  path_leaks="$(grep -rIl -e "$ROOT" "$STAGE_PREFIX/include" "$STAGE_PREFIX/lib/pkgconfig" "$STAGE_PREFIX/lib/cmake" || true)"
+  [[ -z "$path_leaks" ]] || fail "source-tree paths in staged public files: $path_leaks"
+fi
+
+# 9. Repository hygiene for the installer, packaging, and documentation files
+echo "  [9/9] checking installer, packaging, and docs for stray branding or local paths"
+LEGACY="cin""der"
+hygiene_files=(
+  "$ROOT/install.sh"
+  "$ROOT/scripts/install-release.sh" "$ROOT/scripts/sign-release.sh"
+  "$ROOT/scripts/render-homebrew-formula.sh" "$ROOT/scripts/macrdna-service.sh"
+  "$ROOT/packaging/macos/com.macrdna.macrdnad.plist.in" "$ROOT/packaging/macos/entitlements.plist"
+  "$ROOT/packaging/homebrew/macrdna.rb" "$ROOT/packaging/homebrew/macrdna.rb.in"
+  "$ROOT/.github/workflows/ci.yml"
+)
+for doc in README.md CONTRIBUTING.md SECURITY.md CHANGELOG.md AGENTS.md CONTEXT.md \
+           docs/ARCHITECTURE.md docs/CLI.md docs/SDK.md docs/HARDWARE.md docs/RECIPES.md; do
+  hygiene_files+=("$ROOT/$doc")
+done
+for f in "${hygiene_files[@]}"; do
+  [[ -f "$f" ]] || fail "missing expected file: $f"
+  if grep -qi -e "$LEGACY" "$f"; then fail "legacy branding found in $f"; fi
+  if grep -q -e "/Users/" "$f"; then fail "local user path found in $f"; fi
+done
+
+echo "=== ALL test_macrdna_install.sh PASSED ==="
