@@ -607,7 +607,7 @@ std::string format_runtime_list_json(const InstallPaths &paths, const InstallMan
 		obj["optional"]    = false;
 		obj["version"]     = core->version;
 		obj["file_count"]  = static_cast<int64_t>(core->files.size());
-		obj["description"] = "Core macrdna daemon, Metal 4 / dual-GPU inference engine, and CLI";
+		obj["description"] = "Core macrdna daemon, DRM/KFD transport, Metal fabric, and CLI";
 		obj["brew_deps"]   = "";
 		arr.push_back(std::move(obj));
 	}
@@ -659,7 +659,7 @@ std::string format_runtime_list_text(const InstallPaths &paths, const InstallMan
 	};
 
 	if (const RuntimeRecord *core = find_manifest_runtime(manifest, "core"))
-		append_row("core", true, core->version, "Core macrdna daemon, inference engine, and CLI");
+		append_row("core", true, core->version, "Core macrdna daemon, DRM/KFD transport, Metal fabric, and CLI");
 	for (const auto &entry : known_optional_runtimes()) {
 		const RuntimeRecord *rec = find_manifest_runtime(manifest, entry.name);
 		append_row(entry.name, runtime_installed(entry.name, rec), rec ? rec->version : std::string{},
