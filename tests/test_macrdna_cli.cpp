@@ -38,19 +38,29 @@ static int g_failures = 0;
 
 static void test_paths_and_sdk_env()
 {
-	InstallPaths p = resolve_install_paths_from_exe("/opt/test-prefix/bin/macrdna");
+	char tmpl[] = "/tmp/macrdna_sdk_test.XXXXXX";
+	char *dir = ::mkdtemp(tmpl);
+	CHECK(dir != nullptr, "mkdtemp failed");
+	if (!dir)
+		return;
+	fs::path root(dir);
+	fs::create_directories(root / "bin");
+	fs::create_directories(root / "libexec/macrdna");
+
+	InstallPaths p = resolve_install_paths_from_exe((root / "bin/macrdna").string());
 	CHECK(p.mode == LayoutMode::Installed, "bin/macrdna should resolve Installed layout");
-	CHECK(p.root == "/opt/test-prefix", "prefix root mismatch: %s", p.root.c_str());
+	CHECK(p.root == root.string(), "prefix root mismatch: %s", p.root.c_str());
 
 	std::string env = format_sdk_env_sh(p);
-	CHECK(env.find("export MACRDNA_HOME='/opt/test-prefix'") != std::string::npos,
+	CHECK(env.find("export MACRDNA_HOME='" + root.string() + "'") != std::string::npos,
 	      "sdk env missing MACRDNA_HOME");
-	CHECK(env.find("export PKG_CONFIG_PATH='/opt/test-prefix/lib/pkgconfig'") != std::string::npos,
+	CHECK(env.find("export PKG_CONFIG_PATH='" + root.string() + "/lib/pkgconfig'") != std::string::npos,
 	      "sdk env missing PKG_CONFIG_PATH");
-	CHECK(env.find("export CMAKE_PREFIX_PATH='/opt/test-prefix'") != std::string::npos,
+	CHECK(env.find("export CMAKE_PREFIX_PATH='" + root.string() + "'") != std::string::npos,
 	      "sdk env missing CMAKE_PREFIX_PATH");
 	CHECK(env.find("export MACRDNA_SOCKET=") != std::string::npos,
 	      "sdk env missing MACRDNA_SOCKET");
+	fs::remove_all(root);
 }
 
 static void test_runtime_catalog()

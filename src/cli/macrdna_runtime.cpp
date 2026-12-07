@@ -361,7 +361,32 @@ int install_tinygpu_runtime(std::string *err)
 		return fail(std::string("MACRDNA_TINYGPU_APP=") + (env ? env : "") + " does not name a TinyGPU.app");
 	}
 	if (tinygpu_binary_present(app)) {
-		std::printf("TinyGPU.app already present at %s\n", app.c_str());
+		std::string cs_out;
+		if (run_subprocess_capture({"/usr/bin/codesign", "--verify", "--deep", "--strict", "--", app},
+					   &cs_out) != 0) {
+			return fail("existing TinyGPU.app at " + app + " failed codesign --verify --deep --strict" +
+				    (cs_out.empty() ? std::string{} : ": " + cs_out));
+		}
+		std::string dv_out;
+		bool team_ok = false;
+		if (run_subprocess_capture({"/usr/bin/codesign", "-dv", "--verbose=2", "--", app}, &dv_out) == 0) {
+			std::istringstream iss(dv_out);
+			std::string line;
+			const std::string want = std::string("TeamIdentifier=") + kTinyGpuTeamId;
+			while (std::getline(iss, line)) {
+				if (!line.empty() && line.back() == '\r')
+					line.pop_back();
+				if (line == want) {
+					team_ok = true;
+					break;
+				}
+			}
+		}
+		if (!team_ok) {
+			return fail("existing TinyGPU.app at " + app + " does not match Apple TeamIdentifier=" +
+				    kTinyGpuTeamId + "; remove it and re-run 'macrdna runtime install tinygpu'");
+		}
+		std::printf("TinyGPU.app verified at %s (TeamIdentifier=%s)\n", app.c_str(), kTinyGpuTeamId);
 		return 0;
 	}
 	struct stat app_st{};

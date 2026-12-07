@@ -404,35 +404,54 @@ std::vector<DoctorCheck> run_doctor_checks(const InstallPaths &paths,
 		checks.push_back(std::move(c));
 	}
 
-	/* 5. Prefix & core binary/asset integrity */
+	/* 5. Prefix, SDK libraries, firmware & installed runtimes */
 	{
 		DoctorCheck c;
 		c.name = "prefix";
 		std::vector<std::string> missing;
-		for (const char *bin : {"macrdnad", "macrdna-stat", "macrdna-infer", "macrdna-serve"}) {
-			const std::string p = find_libexec_binary(paths, bin);
-			if (!probes.file_exists || !probes.file_exists(p))
-				missing.push_back(bin);
-		}
+		const std::string daemon_bin = find_libexec_binary(paths, "macrdnad");
+		if (!probes.file_exists || !probes.file_exists(daemon_bin))
+			missing.push_back("macrdnad");
+		const std::string stat_bin = (paths.mode == LayoutMode::Installed)
+						     ? (paths.bin_dir + "/macrdna-stat")
+						     : find_libexec_binary(paths, "macrdna-stat");
+		if (!probes.file_exists || !probes.file_exists(stat_bin))
+			missing.push_back("macrdna-stat");
 		const std::string metal_lib = (paths.mode == LayoutMode::Installed)
 						      ? (paths.lib_dir + "/libmacrdna_metal.dylib")
 						      : (paths.bin_dir + "/metal/libmacrdna_metal.dylib");
 		if (!probes.file_exists || !probes.file_exists(metal_lib))
 			missing.push_back("libmacrdna_metal.dylib");
+		const std::string drm_lib = (paths.mode == LayoutMode::Installed)
+						    ? (paths.lib_dir + "/libdrm_mlg.dylib")
+						    : (paths.bin_dir + "/libdrm-mlg/lib/libdrm_mlg.dylib");
+		if (!probes.file_exists || !probes.file_exists(drm_lib))
+			missing.push_back("libdrm_mlg.dylib");
 
-		/* MACRDNA_HIP_LIB / MACRDNA_HSACO overrides win; otherwise the layout default is probed. */
 		std::string hip_lib = find_hip_library(paths);
 		if (hip_lib.empty())
 			hip_lib = (paths.mode == LayoutMode::Installed)
 					  ? (paths.lib_dir + "/libamdhip64.dylib")
 					  : (paths.bin_dir + "/hip/libamdhip64.dylib");
-		std::string hsaco = find_hsaco_file(paths);
-		if (hsaco.empty())
-			hsaco = (paths.mode == LayoutMode::Installed)
-					? (paths.share_dir + "/r9700_ops.hsaco")
-					: (paths.bin_dir + "/engine/r9700_ops.hsaco");
-		const bool has_hip   = probes.file_exists && probes.file_exists(hip_lib);
-		const bool has_hsaco = probes.file_exists && probes.file_exists(hsaco);
+		std::string vk_icd = find_vulkan_icd(paths);
+		std::string hsa_lib = find_hsa_library(paths);
+		const bool has_hip  = probes.file_exists && !hip_lib.empty() && probes.file_exists(hip_lib);
+		const bool has_radv = probes.file_exists && !vk_icd.empty() && probes.file_exists(vk_icd);
+		const bool has_hsa  = probes.file_exists && !hsa_lib.empty() && probes.file_exists(hsa_lib);
+
+		/* Firmware check */
+		bool has_fw = false;
+		if (probes.file_exists) {
+			const char *fw_env = std::getenv("MACRDNA_FW_DIR");
+			if (fw_env && fw_env[0] != '\0' && probes.file_exists(fw_env))
+				has_fw = true;
+			else if (probes.file_exists(paths.share_dir + "/firmware/amdgpu"))
+				has_fw = true;
+			else if (probes.file_exists(paths.root + "/build/firmware/amdgpu"))
+				has_fw = true;
+			else if (probes.file_exists(paths.root + "/third_party/mac_linuxgpu/build/firmware/amdgpu"))
+				has_fw = true;
+		}
 
 		if (!missing.empty()) {
 			c.status = CheckStatus::Fail;
@@ -444,27 +463,21 @@ std::vector<DoctorCheck> run_doctor_checks(const InstallPaths &paths,
 			}
 			c.detail = oss.str();
 			c.fix    = (paths.mode == LayoutMode::Installed)
-					   ? "Reinstall macrdna (reinstall the package or re-extract the release archive)"
+					   ? "Reinstall macrdna (reinstall the package or re-run ./install.sh)"
 					   : "Run ./install.sh (or 'make all' in a source checkout)";
-		} else if (!has_hip || !has_hsaco) {
+		} else if (!has_fw) {
 			c.status = CheckStatus::Warn;
-			c.detail = "Core Metal/CPU binaries ready under " + paths.root +
-				   " (R9700 HIP runtime/HSACO not installed)";
-			if (paths.mode == LayoutMode::Installed) {
-				InstallManifest manifest;
-				const bool has_source = (load_install_manifest(paths.manifest_path, manifest) == 0 &&
-							 !manifest.source_root.empty());
-				c.fix = has_source
-						? "Run 'macrdna runtime install hip' to enable R9700 HIP acceleration"
-						: "Install a HIP-enabled macrdna release, or run 'macrdna runtime install hip "
-						  "--source /path/to/macrdna' from a macrdna source checkout";
-			} else {
-				c.fix = "Run 'macrdna runtime install hip' (or 'make hip engine-hsaco') to enable R9700 HIP acceleration";
-			}
+			c.detail = "Core SDK ready under " + paths.root + " (amdgpu firmware directory not found)";
+			c.fix    = "Run 'make firmware' (or 'macrdna runtime install firmware-all') or set MACRDNA_FW_DIR";
 		} else {
 			c.status = CheckStatus::Pass;
-			c.detail = std::string(paths.mode == LayoutMode::Installed ? "Installed prefix " : "In-tree build ") +
-				   paths.root + " complete (Core + HIP 7 + gfx1201 HSACO)";
+			std::ostringstream oss;
+			oss << (paths.mode == LayoutMode::Installed ? "Installed prefix " : "In-tree build ")
+			    << paths.root << " ready (Core + Metal + DRM + firmware"
+			    << (has_hip ? " + HIP 7" : "")
+			    << (has_radv ? " + RADV" : "")
+			    << (has_hsa ? " + HSA" : "") << ")";
+			c.detail = oss.str();
 		}
 		checks.push_back(std::move(c));
 	}

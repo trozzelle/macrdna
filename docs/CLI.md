@@ -126,6 +126,7 @@ macrdna hipcc --genco --offload-arch=gfx1201 -o kernel.hsaco kernel.hip
 macrdna exec vulkan -- vulkaninfo --summary
 macrdna exec hip -- ./your-hip-app
 macrdna exec hsa -- ./your-hsa-app
+macrdna exec drm -- ./your-drm-app
 ```
 
 `macrdna hipcc` resolves the target ISA in this order: an explicit `--offload-arch`, then `$MACRDNA_OFFLOAD_ARCH`, then the live `macrdnad` (`macrdna-stat --gfx-target`). It needs an AMDGPU-capable LLVM and LLD (Homebrew `llvm@22` and `lld@22`, or `llvm` and `lld`; override with `MACRDNA_CLANG` and `MACRDNA_LLD_BIN`) and the ROCm 7.0 header and bitcode sysroot (`MACRDNA_ROCM_PATH`, `MACRDNA_DEVICE_LIB`).

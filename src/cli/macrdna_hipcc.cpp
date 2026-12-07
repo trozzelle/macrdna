@@ -254,8 +254,26 @@ int build_hipcc_plan(const InstallPaths &paths,
 int cmd_hipcc(const InstallPaths &paths, const std::vector<std::string> &args)
 {
 	if (args.empty() || args[0] == "-h" || args[0] == "--help") {
-		std::printf("Usage: macrdna hipcc --genco --offload-arch=gfx1201 [clang++ args...] -o out.hsaco in.hip\n");
+		std::printf("Usage: macrdna hipcc --genco [--offload-arch=<gfx...>] [clang++ args...] -o out.hsaco in.hip\n");
 		return 0;
+	}
+
+	std::string driver = (paths.mode == LayoutMode::Installed)
+				     ? (paths.bin_dir + "/macrdna-hipcc")
+				     : (paths.root + "/scripts/macrdna-hipcc.sh");
+	if (::access(driver.c_str(), X_OK) == 0) {
+		if (!paths.rocm_sysroot.empty() && !std::getenv("MACRDNA_ROCM_PATH"))
+			::setenv("MACRDNA_ROCM_PATH", paths.rocm_sysroot.c_str(), 0);
+		std::vector<char *> cargv;
+		cargv.reserve(args.size() + 2u);
+		cargv.push_back(const_cast<char *>(driver.c_str()));
+		for (const auto &s : args)
+			cargv.push_back(const_cast<char *>(s.c_str()));
+		cargv.push_back(nullptr);
+		::execv(driver.c_str(), cargv.data());
+		std::fprintf(stderr, "macrdna hipcc: execv(%s) failed: %s\n",
+			     driver.c_str(), std::strerror(errno));
+		return 127;
 	}
 
 	HipccPlan plan;

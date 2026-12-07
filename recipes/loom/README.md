@@ -44,7 +44,7 @@ libraries the binaries need from the build tree are copied next to them in
 
 ## Run
 
-`run.sh` starts the tools through `<prefix>/bin/macrdna exec hip`, which exports
+`run.sh` starts the tools through `<prefix>/bin/macrdna exec drm`, which exports
 the daemon socket and library paths.
 
 ```sh

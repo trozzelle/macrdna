@@ -79,10 +79,17 @@ if [[ -n "$EXTRA_CSV" && -n "$ONLY_EXTRA_CSV" ]]; then
   die "--extra and --only-extra cannot be combined"
 fi
 
+case "$PREFIX" in /*) ;; *) PREFIX="$PWD/$PREFIX" ;; esac
+PREFIX="${PREFIX%/}"
+case "$BIN_DIR" in /*) ;; *) BIN_DIR="$PWD/$BIN_DIR" ;; esac
+BIN_DIR="${BIN_DIR%/}"
+
 if [[ -z "$VERSION" ]]; then
   VERSION="$(git -C "$ROOT" describe --tags --always 2>/dev/null || echo "0.1.0")"
 fi
-
+if [[ ! "$VERSION" =~ ^[A-Za-z0-9._+-]+$ ]]; then
+  die "invalid --version '$VERSION' (allowed characters: A-Za-z0-9._+-)"
+fi
 SELECTED_EXTRAS=()
 add_extra_unique() {
   local item="$1"
@@ -328,7 +335,7 @@ if (( STAGE_CORE )); then
     done
   fi
   if [[ -f "$ROOT/patches/hrx-system/macrdna-macos-arm64.patch" ]]; then
-    stage_file core "$ROOT/patches/hrx-system/macrdna-macos-arm64.patch" "share/macrdna/patches/macrdna-macos-arm64.patch"
+    stage_file core "$ROOT/patches/hrx-system/macrdna-macos-arm64.patch" "share/macrdna/patches/hrx-system/macrdna-macos-arm64.patch"
   fi
 
   # Firmware (prefer build/firmware/amdgpu, fallback to third_party/mac_linuxgpu/build/firmware/amdgpu)
@@ -356,6 +363,7 @@ if has_extra "hip" || [[ -e "$ROOT/build/hip/libamdhip64.dylib" && $STAGE_CORE -
     step "Staging native HIP 7 runtime"
     stage_exec hip "$ROOT/build/hip/libamdhip64.dylib" "lib/libamdhip64.dylib"
     ln -sf "libamdhip64.dylib" "$PREFIX/lib/libamdhip64.7.dylib"
+    record_file hip "lib/libamdhip64.7.dylib"
     [[ -x "$ROOT/build/hip/hrx-info" ]] && stage_exec hip "$ROOT/build/hip/hrx-info" "libexec/macrdna/hrx-info"
   fi
   if [[ -d "$ROOT/build/rocm-sysroot/opt/rocm-7.0.0" ]]; then
@@ -363,6 +371,7 @@ if has_extra "hip" || [[ -e "$ROOT/build/hip/libamdhip64.dylib" && $STAGE_CORE -
     mkdir -p "$PREFIX/share/macrdna/rocm-sysroot/opt"
     cp -R "$ROOT/build/rocm-sysroot/opt/rocm-7.0.0" "$PREFIX/share/macrdna/rocm-sysroot/opt/"
     ln -sf "../../../../../bin/macrdna-hipcc" "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/bin/hipcc"
+    record_file hip "share/macrdna/rocm-sysroot"
   fi
 fi
 
@@ -394,6 +403,8 @@ if has_extra "hsa" || [[ -e "$ROOT/build/hsa/libhsa-runtime64.0.1.0.dylib" && $S
     stage_exec hsa "$ROOT/build/hsa/libhsa-runtime64.0.1.0.dylib" "lib/libhsa-runtime64.0.1.0.dylib"
     ln -sf "libhsa-runtime64.0.1.0.dylib" "$PREFIX/lib/libhsa-runtime64.1.dylib"
     ln -sf "libhsa-runtime64.1.dylib" "$PREFIX/lib/libhsa-runtime64.dylib"
+    record_file hsa "lib/libhsa-runtime64.1.dylib"
+    record_file hsa "lib/libhsa-runtime64.dylib"
   fi
 fi
 
@@ -483,29 +494,54 @@ for exe in "$PREFIX/bin/"* "$PREFIX/libexec/macrdna/"*; do
   verify_macho_relocation "$exe" exe || die "Mach-O verification failed for $exe"
 done
 
-# Write VERSION and install.json
+# Write VERSION and merge install.json manifest (object-per-runtime schema)
 printf '%s\n' "$VERSION" > "$PREFIX/share/macrdna/VERSION"
-python3 - "$PREFIX/share/macrdna/install.json" "$VERSION" "$IS_DIST" "$ROOT" "$PREFIX" <<'PY'
-import json, pathlib, sys
-manifest_path, version, is_dist, root, prefix = sys.argv[1:6]
-p = pathlib.Path(prefix)
-runtimes = {
-    "core": (p / "libexec/macrdna/macrdnad").exists(),
-    "metal": (p / "lib/libmacrdna_metal.dylib").exists(),
-    "drm": (p / "lib/libdrm_mlg.dylib").exists(),
-    "hip": (p / "lib/libamdhip64.dylib").exists(),
-    "radv": (p / "lib/libvulkan_radeon.dylib").exists(),
-    "hsa": (p / "lib/libhsa-runtime64.dylib").exists(),
-}
-doc = {
-    "version": version,
-    "runtimes": runtimes,
-}
-if is_dist == "0":
-    doc["source_root"] = root
-pathlib.Path(manifest_path).write_text(json.dumps(doc, indent=2) + "\n")
-PY
+python3 - "$PREFIX/share/macrdna/install.json" "$VERSION" "$IS_DIST" "$ROOT" "$PREFIX" "$TRACK_DIR" "$STAGE_CORE" <<'PY'
+import datetime, json, pathlib, sys
+manifest_path, version, is_dist, root, prefix, track_dir, stage_core = sys.argv[1:8]
+mp = pathlib.Path(manifest_path)
+td = pathlib.Path(track_dir)
 
+doc = {}
+if mp.exists() and stage_core == "0":
+    try:
+        loaded = json.loads(mp.read_text())
+        if isinstance(loaded, dict):
+            doc = loaded
+    except Exception:
+        doc = {}
+
+runtimes = doc.get("runtimes")
+if not isinstance(runtimes, dict):
+    runtimes = {}
+runtimes = {k: v for k, v in runtimes.items() if isinstance(v, dict)}
+
+for f in sorted(td.glob("*.files")):
+    rt = f.stem
+    files = []
+    seen = set()
+    for line in f.read_text().splitlines():
+        line = line.strip()
+        if line and line not in seen:
+            seen.add(line)
+            files.append(line)
+    if rt == "hip" and (pathlib.Path(prefix) / "lib/pkgconfig/macrdna-hip.pc").exists():
+        files.append("lib/pkgconfig/macrdna-hip.pc")
+    elif rt == "hsa" and (pathlib.Path(prefix) / "lib/pkgconfig/macrdna-hsa.pc").exists():
+        files.append("lib/pkgconfig/macrdna-hsa.pc")
+    if files:
+        runtimes[rt] = {"version": version, "files": files}
+
+doc["version"] = version
+doc["installed_at"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+doc["runtimes"] = runtimes
+if is_dist == "0":
+    if stage_core == "1" or "source_root" not in doc:
+        doc["source_root"] = root
+else:
+    doc.pop("source_root", None)
+mp.write_text(json.dumps(doc, indent=2) + "\n")
+PY
 if (( CREATE_SYMLINK )) && [[ -x "$PREFIX/bin/macrdna" ]]; then
   mkdir -p "$BIN_DIR"
   ln -sf "$PREFIX/bin/macrdna" "$BIN_DIR/macrdna"

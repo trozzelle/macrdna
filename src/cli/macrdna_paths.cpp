@@ -413,6 +413,8 @@ int load_install_manifest(const std::string &path, InstallManifest &out, std::st
 
 	if (const JsonValue *rts = root.find("runtimes"); rts && rts->is_object()) {
 		for (const auto &kv : rts->as_object()) {
+			if (kv.second.is_bool() && !kv.second.as_bool())
+				continue;
 			RuntimeRecord rec;
 			rec.name = kv.first;
 			if (kv.second.is_object()) {

@@ -742,20 +742,17 @@ std::string render_macrdna_serve_plist(const InstallPaths &raw_paths,
 	for (const auto &extra : cfg.extra_server_args)
 		serve_flags.push_back(extra);
 
-	if (engine_args_require_hip(serve_flags)) {
-		spec.program_args = {
-			"/bin/sh",
-			"-c",
-			kWaitAndExecScript,
-			"macrdna-serve-launch",
-			macrdna_cli_binary_path(paths),
-			cfg.socket_path,
-			kLabelServe,
-			find_libexec_binary(paths, "macrdna-serve"),
-		};
-	} else {
-		spec.program_args = {find_libexec_binary(paths, "macrdna-serve")};
-	}
+	const std::string llama_bin = paths.root + "/apps/llama/bin/llama-server";
+	spec.program_args = {
+		"/bin/sh",
+		"-c",
+		kWaitAndExecScript,
+		"llama-server-launch",
+		macrdna_cli_binary_path(paths),
+		cfg.socket_path,
+		kLabelServe,
+		llama_bin,
+	};
 	for (const auto &arg : serve_flags)
 		spec.program_args.push_back(arg);
 
@@ -963,9 +960,12 @@ int cmd_service(const InstallPaths &paths, const std::vector<std::string> &args)
 			return 1;
 		}
 		if (cfg.server_kind == ServiceServerKind::macrdnaServe) {
-			const std::string bin = find_libexec_binary(paths, "macrdna-serve");
+			const std::string bin = paths.root + "/apps/llama/bin/llama-server";
 			if (::access(bin.c_str(), X_OK) != 0) {
-				std::fprintf(stderr, "macrdna service install: macrdna-serve not found at %s\n", bin.c_str());
+				std::fprintf(stderr,
+					     "macrdna service install: llama-server not found at %s "
+					     "(install with: macrdna app install llama)\n",
+					     bin.c_str());
 				return 1;
 			}
 			if (!path_exists(cfg.model_path)) {
@@ -974,11 +974,11 @@ int cmd_service(const InstallPaths &paths, const std::vector<std::string> &args)
 				return 1;
 			}
 		} else if (cfg.server_kind == ServiceServerKind::LoomServe) {
-			const std::string bin = find_libexec_binary(paths, "loom-serve");
+			const std::string bin = paths.root + "/apps/loom/bin/loom-serve";
 			if (::access(bin.c_str(), X_OK) != 0) {
 				std::fprintf(stderr,
 					     "macrdna service install: loom-serve not found at %s "
-					     "(install with: macrdna runtime install loom-serve)\n",
+					     "(install with: macrdna app install loom)\n",
 					     bin.c_str());
 				return 1;
 			}
@@ -989,22 +989,9 @@ int cmd_service(const InstallPaths &paths, const std::vector<std::string> &args)
 			}
 		}
 		if (!cfg.dock_host.empty()) {
-			const std::string dock_script = find_libexec_binary(paths, "macrdna_dock_agent.py");
-			if (!file_exists(dock_script)) {
-				std::fprintf(stderr,
-					     "macrdna service install: macrdna_dock_agent.py not found at %s "
-					     "(install with: macrdna runtime install dock-agent)\n",
-					     dock_script.c_str());
-				return 1;
-			}
-			const std::string python_bin = find_python3_bin();
-			if (!python3_runs(python_bin)) {
-				std::fprintf(stderr,
-					     "macrdna service install: python3 at %s does not run "
-					     "(install Python 3 or set MACRDNA_PYTHON)\n",
-					     python_bin.c_str());
-				return 1;
-			}
+			std::fprintf(stderr,
+				     "macrdna service install: --dock-host is not supported in standalone macrdna\n");
+			return 2;
 		}
 
 		if (cfg.server_kind != ServiceServerKind::None && path_is_external_volume(cfg.model_path)) {

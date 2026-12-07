@@ -91,7 +91,7 @@ int exec_binary(const std::string &bin_path, const std::vector<std::string> &arg
 int cmd_exec(const InstallPaths &paths, const std::vector<std::string> &args)
 {
 	if (args.empty() || args[0] == "-h" || args[0] == "--help") {
-		std::printf("Usage: macrdna exec <vulkan|hip|hsa> -- <command> [args...]\n");
+		std::printf("Usage: macrdna exec <vulkan|hip|hsa|drm> -- <command> [args...]\n");
 		return 0;
 	}
 	const std::string &rt = args[0];
@@ -136,8 +136,10 @@ int cmd_exec(const InstallPaths &paths, const std::vector<std::string> &args)
 			return 1;
 		}
 		::setenv("MACRDNA_HSA_LIB", hsa.c_str(), 0);
+	} else if (rt == "drm") {
+		/* Path 1 DRM/KFD transport (libmlg_drm + libdrm_mlg); no optional runtime required. */
 	} else {
-		std::fprintf(stderr, "macrdna exec: unknown runtime '%s' (expected vulkan, hip, or hsa)\n",
+		std::fprintf(stderr, "macrdna exec: unknown runtime '%s' (expected vulkan, hip, hsa, or drm)\n",
 			     rt.c_str());
 		return 2;
 	}

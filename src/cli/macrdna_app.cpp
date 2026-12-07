@@ -218,6 +218,11 @@ int cmd_app(const InstallPaths &paths, const std::vector<std::string> &args)
 		return exec_script(recipe_dir + "/install.sh", pass);
 	}
 
+	if (sub == "bench" && app != "llama") {
+		std::fprintf(stderr, "macrdna app bench: '%s' does not provide a bench subcommand (supported: llama)\n",
+			     app.c_str());
+		return 2;
+	}
 	if (sub == "run" || sub == "serve" || sub == "bench") {
 		bool asking_help = false;
 		for (size_t i = 2u; i < args.size(); ++i) {

@@ -29,12 +29,12 @@ endif()
 if(EXISTS "${MACRDNA_PREFIX}/share/macrdna/rocm-sysroot/opt/rocm-7.0.0")
   set(MACRDNA_ROCM_PATH "${MACRDNA_PREFIX}/share/macrdna/rocm-sysroot/opt/rocm-7.0.0")
 endif()
-
 if(NOT TARGET macrdna::metal AND EXISTS "${MACRDNA_LIB_DIR}/libmacrdna_metal.dylib")
   add_library(macrdna::metal SHARED IMPORTED)
   set_target_properties(macrdna::metal PROPERTIES
     IMPORTED_LOCATION "${MACRDNA_LIB_DIR}/libmacrdna_metal.dylib"
-    INTERFACE_INCLUDE_DIRECTORIES "${MACRDNA_INCLUDE_DIR}"
+    INTERFACE_INCLUDE_DIRECTORIES "${MACRDNA_INCLUDE_DIR};${MACRDNA_INCLUDE_DIR}/macrdna"
+    INTERFACE_LINK_LIBRARIES "-framework Metal;-framework Foundation"
     INTERFACE_LINK_OPTIONS "-Wl,-rpath,${MACRDNA_LIB_DIR}"
   )
 endif()
@@ -43,11 +43,11 @@ if(NOT TARGET macrdna::drm AND EXISTS "${MACRDNA_LIB_DIR}/libdrm_mlg.dylib")
   add_library(macrdna::drm SHARED IMPORTED)
   set_target_properties(macrdna::drm PROPERTIES
     IMPORTED_LOCATION "${MACRDNA_LIB_DIR}/libdrm_mlg.dylib"
-    INTERFACE_INCLUDE_DIRECTORIES "${MACRDNA_INCLUDE_DIR};${MACRDNA_INCLUDE_DIR}/libdrm"
+    INTERFACE_INCLUDE_DIRECTORIES "${MACRDNA_INCLUDE_DIR};${MACRDNA_INCLUDE_DIR}/libdrm;${MACRDNA_INCLUDE_DIR}/macrdna"
+    INTERFACE_LINK_LIBRARIES "${MACRDNA_LIB_DIR}/libmlg_drm.dylib"
     INTERFACE_LINK_OPTIONS "-Wl,-rpath,${MACRDNA_LIB_DIR}"
   )
 endif()
-
 if(NOT TARGET macrdna::hip AND EXISTS "${MACRDNA_LIB_DIR}/libamdhip64.dylib")
   add_library(macrdna::hip SHARED IMPORTED)
   set(_macrdna_hip_inc "${MACRDNA_INCLUDE_DIR}")

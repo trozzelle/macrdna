@@ -85,10 +85,10 @@ PREFIX="${PREFIX%/}"
 MACRDNA="$PREFIX/bin/macrdna"
 BIN="$PREFIX/apps/$APP/bin"
 
-# launch <tool> <args...>: run one installed tool through `macrdna exec hip`.
+# launch <tool> <args...>: run one installed tool through `macrdna exec drm`.
 launch() {
   local tool="$1"; shift
-  local cmd=("$MACRDNA" exec hip -- "$BIN/$tool" "$@")
+  local cmd=("$MACRDNA" exec drm -- "$BIN/$tool" "$@")
   if (( dry_run )); then
     printf '%q ' "${cmd[@]}"; printf '\n'
     return 0

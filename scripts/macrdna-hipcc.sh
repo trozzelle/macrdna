@@ -83,6 +83,10 @@ find_stat_bin() {
     echo "$MACRDNA_STAT_BIN"
     return 0
   fi
+  if [[ -x "$REPO_ROOT/bin/macrdna-stat" ]]; then
+    echo "$REPO_ROOT/bin/macrdna-stat"
+    return 0
+  fi
   if [[ -x "$REPO_ROOT/build/macrdna-stat" ]]; then
     echo "$REPO_ROOT/build/macrdna-stat"
     return 0
@@ -127,7 +131,13 @@ else
   export PATH="$CLANG_BIN:$PATH"
 fi
 
-ROCM_PATH="${MACRDNA_ROCM_PATH:-$REPO_ROOT/build/rocm-sysroot/opt/rocm-7.0.0}"
+if [[ -n "${MACRDNA_ROCM_PATH:-}" ]]; then
+  ROCM_PATH="$MACRDNA_ROCM_PATH"
+elif [[ -f "$REPO_ROOT/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/include/hip/hip_runtime.h" ]]; then
+  ROCM_PATH="$REPO_ROOT/share/macrdna/rocm-sysroot/opt/rocm-7.0.0"
+else
+  ROCM_PATH="$REPO_ROOT/build/rocm-sysroot/opt/rocm-7.0.0"
+fi
 if [[ -n "${MACRDNA_DEVICE_LIB:-}" ]]; then
   DEVICE_LIB="$MACRDNA_DEVICE_LIB"
 elif [[ -f "$ROCM_PATH/amdgcn/bitcode/ocml.bc" ]]; then

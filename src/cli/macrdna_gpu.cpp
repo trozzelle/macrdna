@@ -824,10 +824,10 @@ void print_gpu_usage()
 		"Multi-device GPU scheduler (Apple Silicon Metal + AMD R9700):\n"
 		"  status  [--json] [--socket PATH] [--state-dir DIR]\n"
 		"          Show Metal & R9700 leases, FIFO reservations, queue, history, and live telemetry\n"
-		"  run     --device <metal|r9700|both|all> [--timeout SECS] [--no-wait] [--label NAME]\n"
+		"  run     --device <metal|amd|both|all> [--timeout SECS] [--no-wait] [--label NAME]\n"
 		"          [--no-yield] [--socket PATH] [--state-dir DIR] -- <cmd...>\n"
 		"          Acquire GPU(s) in strict FIFO order and run command synchronously\n"
-		"  submit  --device <metal|r9700|both|all> [--label NAME] [--no-yield] [--json]\n"
+		"  submit  --device <metal|amd|both|all> [--label NAME] [--no-yield] [--json]\n"
 		"          [--socket PATH] [--state-dir DIR] -- <cmd...>\n"
 		"          Enqueue a detached async GPU job and print its job ID\n"
 		"  wait    <job_id> [--timeout SECS] [--json] [--socket PATH] [--state-dir DIR]\n"
@@ -836,9 +836,9 @@ void print_gpu_usage()
 		"          Print or follow an async job's log output\n"
 		"  cancel  <job_id> [--force] [--json] [--socket PATH] [--state-dir DIR]\n"
 		"          Cancel a queued job or terminate a running job's process group\n"
-		"  pause   <metal|r9700|both|all> [--reason TEXT] [--stop-services] [--json]\n"
+		"  pause   <metal|amd|both|all> [--reason TEXT] [--stop-services] [--json]\n"
 		"          Pause scheduling on one or both GPUs\n"
-		"  resume  <metal|r9700|both|all> [--json]\n"
+		"  resume  <metal|amd|both|all> [--json]\n"
 		"          Resume scheduling on one or both GPUs (and restore yielded services if idle)\n");
 }
 
@@ -1055,7 +1055,7 @@ int cmd_gpu_run(const std::vector<std::string> &args, const GpuPlatformOps &ops)
 				cmd_argv.push_back(args[k]);
 			break;
 		} else if (a == "-h" || a == "--help") {
-			std::printf("Usage: macrdna gpu run --device <metal|r9700|both|all> [--timeout SECS] [--no-wait] [--label NAME] [--no-yield] [--socket PATH] [--state-dir DIR] -- <cmd...>\n");
+			std::printf("Usage: macrdna gpu run --device <metal|amd|both|all> [--timeout SECS] [--no-wait] [--label NAME] [--no-yield] [--socket PATH] [--state-dir DIR] -- <cmd...>\n");
 			return 0;
 		} else if ((a == "--device" || a == "-d") && i + 1u < args.size()) {
 			device_spec = args[++i];
@@ -1093,7 +1093,7 @@ int cmd_gpu_run(const std::vector<std::string> &args, const GpuPlatformOps &ops)
 	}
 
 	if (device_spec.empty()) {
-		std::fprintf(stderr, "macrdna gpu run: --device <metal|r9700|both|all> is required\n");
+		std::fprintf(stderr, "macrdna gpu run: --device <metal|amd|both|all> is required\n");
 		return 2;
 	}
 	uint32_t dev_mask = 0u;
@@ -1310,7 +1310,7 @@ int cmd_gpu_submit(const InstallPaths &paths,
 				cmd_argv.push_back(args[k]);
 			break;
 		} else if (a == "-h" || a == "--help") {
-			std::printf("Usage: macrdna gpu submit --device <metal|r9700|both|all> [--label NAME] [--no-yield] [--json] [--socket PATH] [--state-dir DIR] -- <cmd...>\n");
+			std::printf("Usage: macrdna gpu submit --device <metal|amd|both|all> [--label NAME] [--no-yield] [--json] [--socket PATH] [--state-dir DIR] -- <cmd...>\n");
 			return 0;
 		} else if ((a == "--device" || a == "-d") && i + 1u < args.size()) {
 			device_spec = args[++i];
@@ -1338,7 +1338,7 @@ int cmd_gpu_submit(const InstallPaths &paths,
 	}
 
 	if (device_spec.empty()) {
-		std::fprintf(stderr, "macrdna gpu submit: --device <metal|r9700|both|all> is required\n");
+		std::fprintf(stderr, "macrdna gpu submit: --device <metal|amd|both|all> is required\n");
 		return 2;
 	}
 	uint32_t dev_mask = 0u;
@@ -1887,7 +1887,7 @@ int cmd_gpu_pause(const std::vector<std::string> &args, const GpuPlatformOps &op
 	for (size_t i = 0u; i < args.size(); ++i) {
 		const std::string &a = args[i];
 		if (a == "-h" || a == "--help") {
-			std::printf("Usage: macrdna gpu pause <metal|r9700|both|all> [--reason TEXT] [--stop-services] [--json] [--socket PATH] [--state-dir DIR]\n");
+			std::printf("Usage: macrdna gpu pause <metal|amd|both|all> [--reason TEXT] [--stop-services] [--json] [--socket PATH] [--state-dir DIR]\n");
 			return 0;
 		} else if (a == "--reason" && i + 1u < args.size()) {
 			reason = args[++i];
@@ -1967,7 +1967,7 @@ int cmd_gpu_resume(const std::vector<std::string> &args, const GpuPlatformOps &o
 	for (size_t i = 0u; i < args.size(); ++i) {
 		const std::string &a = args[i];
 		if (a == "-h" || a == "--help") {
-			std::printf("Usage: macrdna gpu resume <metal|r9700|both|all> [--json] [--state-dir DIR]\n");
+			std::printf("Usage: macrdna gpu resume <metal|amd|both|all> [--json] [--state-dir DIR]\n");
 			return 0;
 		} else if (a == "--json") {
 			json_out = true;

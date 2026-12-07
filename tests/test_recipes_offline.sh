@@ -281,7 +281,7 @@ $MOCK/apps/sd/bin/sd-server" \
 
 run_case "loom info: amdf-info --activate --details" \
 "exec
-hip
+drm
 --
 $MOCK/apps/loom/bin/amdf-info
 --activate
@@ -290,7 +290,7 @@ $MOCK/apps/loom/bin/amdf-info
 
 run_case "loom serve: loom-serve with model and default device flags" \
 "exec
-hip
+drm
 --
 $MOCK/apps/loom/bin/loom-serve
 --model=pkg
@@ -301,7 +301,7 @@ $MOCK/apps/loom/bin/loom-serve
 
 run_case "loom serve honours an explicit --device" \
 "exec
-hip
+drm
 --
 $MOCK/apps/loom/bin/loom-serve
 --model=pkg
@@ -311,7 +311,7 @@ $MOCK/apps/loom/bin/loom-serve
 
 run_case "loom run <tool> passes the remaining arguments" \
 "exec
-hip
+drm
 --
 $MOCK/apps/loom/bin/amdf-info
 --activate" \
