@@ -22,4 +22,4 @@ Issuing `CMD_RESET` or `CMD_MAP_BAR` before identifying the target device would 
 
 - `macrdnad` and `macrdna-probe` never reset or map non-AMD GPUs or auxiliary PCI functions even in multi-device Thunderbolt setups.
 - `src/tinygpu_select.{h,c}` carries zero `mac_linuxgpu` dependencies and is verified offline over `AF_UNIX` `socketpair()` in `tests/test_tinygpu_bridge_select.c`.
-- `macrdna doctor` can safely list all attached `TinyGPU` PCI devices while clearly reporting which AMD device `macrdnad` will bind.
+- `macrdna_tinygpu_select_amd()` logs all probed `TinyGPU` PCI devices (vendor, device ID, revision, class) without issuing `CMD_RESET` when no matching AMD GPU is found, and `macrdna doctor` inspects attached AMD `IOPCIDevice` entries via read-only `ioreg` without opening or resetting `TinyGPU`.

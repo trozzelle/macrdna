@@ -415,15 +415,16 @@ for doc in README.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md CHANGELOG.md
            docs/adr/0003-opt-in-recipe-isolation.md; do
   hygiene_files+=("$ROOT/$doc")
 done
-if command -v ruby >/dev/null 2>&1; then
-  for yml in "$ROOT/.github/workflows/"*.yml "$ROOT/.github/ISSUE_TEMPLATE/"*.yml; do
-    ruby -ryaml -e 'YAML.load_file(ARGV[0])' "$yml" >/dev/null || fail "invalid YAML: $yml"
-  done
-fi
 for f in "${hygiene_files[@]}"; do
   [[ -f "$f" ]] || fail "missing expected file: $f"
   if grep -qi -e "$LEGACY" "$f"; then fail "legacy branding found in $f"; fi
   if grep -q -e "/Users/" "$f"; then fail "local user path found in $f"; fi
 done
+if command -v ruby >/dev/null 2>&1; then
+  for yml in "$ROOT/.github/workflows/"*.yml "$ROOT/.github/ISSUE_TEMPLATE/"*.yml; do
+    [[ -f "$yml" ]] || continue
+    ruby -ryaml -e 's = File.read(ARGV[0]); begin; YAML.safe_load(s, aliases: true); rescue ArgumentError; YAML.safe_load(s); end' "$yml" >/dev/null || fail "invalid YAML: $yml"
+  done
+fi
 
 echo "=== ALL test_macrdna_install.sh PASSED ==="
