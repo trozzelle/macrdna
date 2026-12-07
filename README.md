@@ -66,8 +66,7 @@ This downloads the release archive, verifies it against `SHA256SUMS`, installs i
 **Homebrew:**
 
 ```sh
-curl -fSLO "https://github.com/trozzelle/macrdna/releases/latest/download/macrdna.rb"
-brew install --formula ./macrdna.rb
+brew install trozzelle/tap/macrdna
 ```
 
 <details>
