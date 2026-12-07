@@ -176,6 +176,8 @@ else
     die "$SRC is at $cur (expected $UPSTREAM_COMMIT); remove it or set MACRDNA_APP_SRC_DIR"
 fi
 note "at $UPSTREAM_COMMIT"
+SRC="$(cd "$SRC" && pwd -P)"
+BUILD="$SRC/build-macrdna"
 
 step "Applying $PATCH_NAME"
 if git -C "$SRC" apply --reverse --check "$PATCH" 2>/dev/null; then
