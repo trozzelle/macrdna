@@ -98,11 +98,10 @@ ASAN_CFLAGS := $(MACOS_MIN_FLAG) -std=gnu11 -Wall -Wextra -Werror -O1 -g -fsanit
 ASAN_CXXFLAGS := $(MACOS_MIN_FLAG) -std=c++20 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer $(BUILD_ID_FLAG) -Isrc
 ASAN_METAL_DYLIB := $(ASAN_DIR)/libmacrdna_metal.dylib
 
-.PHONY: all lib-macrdna macrdnad macrdna-probe macrdna-stat libmlg-drm libdrm-mlg hsa metal hip rocm-sysroot radv firmware \
-	test-drm test-kfd-lx test-hsa test-hip test-metal-dual test test-asan clean
+.PHONY: all lib-macrdna macrdna macrdnad macrdna-probe macrdna-stat libmlg-drm libdrm-mlg hsa metal hip rocm-sysroot radv firmware \
+	install dist test-drm test-kfd-lx test-hsa test-hip test-metal-dual test test-asan clean
 
-all: macrdnad macrdna-probe macrdna-stat libdrm-mlg metal
-
+all: macrdna macrdnad macrdna-probe macrdna-stat libdrm-mlg metal
 $(MLG_DIR)/Makefile:
 	@bash scripts/fetch-mac-linuxgpu.sh
 
@@ -116,7 +115,13 @@ lib-macrdna: $(MLG_LIB)
 macrdnad: build/macrdnad
 macrdna-probe: build/macrdna-probe
 macrdna-stat: build/macrdna-stat
+macrdna: build/macrdna
 
+install:
+	@bash scripts/install-prefix.sh
+
+dist:
+	@bash scripts/install-prefix.sh --dist-dir build/dist
 rocm-sysroot:
 	@bash scripts/fetch-rocm-sysroot.sh
 
@@ -445,6 +450,65 @@ $(ASAN_DIR)/test_macrdna_metal_adapters: tests/test_macrdna_metal_adapters.c $(A
 	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_metal_adapters.c -L$(ASAN_DIR) -lmacrdna_metal \
 		-Wl,-rpath,@executable_path -lpthread -o $@
 
+# Slim native C++20 macrdna CLI
+CLI_CXXFLAGS := $(MACOS_MIN_FLAG) -std=c++20 -O2 -g -Wall -Wextra -Werror $(BUILD_ID_FLAG) -Isrc
+CLI_OBJ_DIR := build/cli
+CLI_LIB_SRCS := \
+	src/cli/json.cpp \
+	src/cli/macrdna_paths.cpp \
+	src/cli/macrdna_daemon_check.cpp \
+	src/cli/macrdna_doctor.cpp \
+	src/cli/macrdna_power.cpp \
+	src/cli/macrdna_service.cpp \
+	src/cli/macrdna_gpu_state.cpp \
+	src/cli/macrdna_gpu.cpp \
+	src/cli/macrdna_runtime.cpp \
+	src/cli/macrdna_hipcc.cpp \
+	src/cli/macrdna_sdk.cpp \
+	src/cli/macrdna_app.cpp
+CLI_LIB_OBJS := $(patsubst src/cli/%.cpp,$(CLI_OBJ_DIR)/%.o,$(CLI_LIB_SRCS))
+
+$(CLI_OBJ_DIR)/%.o: src/cli/%.cpp
+	@mkdir -p $(CLI_OBJ_DIR)
+	$(CXX) $(CLI_CXXFLAGS) -c $< -o $@
+
+build/macrdna: $(CLI_OBJ_DIR)/macrdna_main.o $(CLI_LIB_OBJS) build/macrdna_wire.o build/macrdna_power_config.o
+	@mkdir -p build
+	$(CXX) $(MACOS_MIN_FLAG) $(CLI_OBJ_DIR)/macrdna_main.o $(CLI_LIB_OBJS) build/macrdna_wire.o build/macrdna_power_config.o -lpthread -o $@
+	@echo "Built $@"
+
+$(ASAN_DIR)/cli_%.o: src/cli/%.cpp
+	@mkdir -p $(ASAN_DIR)
+	$(CXX) $(ASAN_CXXFLAGS) -c $< -o $@
+
+ASAN_CLI_OBJS := $(patsubst src/cli/%.cpp,$(ASAN_DIR)/cli_%.o,$(CLI_LIB_SRCS))
+
+$(ASAN_DIR)/macrdna_wire.o: src/macrdna_wire.c src/macrdna_wire.h
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(ASAN_CFLAGS) -c src/macrdna_wire.c -o $@
+
+$(ASAN_DIR)/macrdna_power_config.o: src/macrdna_power_config.c src/macrdna_power_config.h src/macrdna_wire.h
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(ASAN_CFLAGS) -c src/macrdna_power_config.c -o $@
+
+$(ASAN_DIR)/test_macrdna_cli: tests/test_macrdna_cli.cpp $(ASAN_CLI_OBJS) $(ASAN_DIR)/macrdna_wire.o $(ASAN_DIR)/macrdna_power_config.o
+	@mkdir -p $(ASAN_DIR)
+	$(CXX) $(ASAN_CXXFLAGS) tests/test_macrdna_cli.cpp $(ASAN_CLI_OBJS) $(ASAN_DIR)/macrdna_wire.o $(ASAN_DIR)/macrdna_power_config.o -lpthread -o $@
+
+$(ASAN_DIR)/test_macrdna_gpu_state: tests/test_macrdna_gpu_state.cpp $(ASAN_DIR)/cli_json.o $(ASAN_DIR)/cli_macrdna_gpu_state.o
+	@mkdir -p $(ASAN_DIR)
+	$(CXX) $(ASAN_CXXFLAGS) tests/test_macrdna_gpu_state.cpp $(ASAN_DIR)/cli_json.o $(ASAN_DIR)/cli_macrdna_gpu_state.o -lpthread -o $@
+
+$(ASAN_DIR)/test_macrdna_gpu_cli: tests/test_macrdna_gpu_cli.cpp $(ASAN_CLI_OBJS) $(ASAN_DIR)/macrdna_wire.o $(ASAN_DIR)/macrdna_power_config.o
+	@mkdir -p $(ASAN_DIR)
+	$(CXX) $(ASAN_CXXFLAGS) tests/test_macrdna_gpu_cli.cpp $(ASAN_CLI_OBJS) $(ASAN_DIR)/macrdna_wire.o $(ASAN_DIR)/macrdna_power_config.o -lpthread -o $@
+$(ASAN_DIR)/macrdnad_power.o: src/macrdnad_power.c src/macrdnad_power.h src/macrdna_power_config.h src/macrdna_wire.h
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(ASAN_CFLAGS) -c src/macrdnad_power.c -o $@
+
+$(ASAN_DIR)/test_macrdna_power_cli: tests/test_macrdna_power_cli.cpp $(ASAN_CLI_OBJS) $(ASAN_DIR)/macrdna_wire.o $(ASAN_DIR)/macrdna_power_config.o $(ASAN_DIR)/macrdnad_power.o
+	@mkdir -p $(ASAN_DIR)
+	$(CXX) $(ASAN_CXXFLAGS) tests/test_macrdna_power_cli.cpp $(ASAN_CLI_OBJS) $(ASAN_DIR)/macrdna_wire.o $(ASAN_DIR)/macrdna_power_config.o $(ASAN_DIR)/macrdnad_power.o -lpthread -o $@
 ASAN_TEST_BINS := \
 	$(ASAN_DIR)/test_macrdna_slab_pool \
 	$(ASAN_DIR)/test_macrdna_bar_trap \
@@ -455,7 +519,11 @@ ASAN_TEST_BINS := \
 	$(ASAN_DIR)/test_macrdna_power \
 	$(ASAN_DIR)/test_macrdna_metal_ring \
 	$(ASAN_DIR)/test_macrdna_metal_offline \
-	$(ASAN_DIR)/test_macrdna_metal_adapters
+	$(ASAN_DIR)/test_macrdna_metal_adapters \
+	$(ASAN_DIR)/test_macrdna_cli \
+	$(ASAN_DIR)/test_macrdna_gpu_state \
+	$(ASAN_DIR)/test_macrdna_gpu_cli \
+	$(ASAN_DIR)/test_macrdna_power_cli
 
 test-asan: $(ASAN_TEST_BINS)
 	@for bin in $(ASAN_TEST_BINS); do \
