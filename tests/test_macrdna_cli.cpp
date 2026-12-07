@@ -366,6 +366,163 @@ static void test_setup_args_and_flow()
 		CHECK(r.exit_code == 1 && tinygpu_installs == 0, "non-arm64 must fail fast");
 	}
 
+	/* 6. Relative MACRDNA_TINYGPU_APP is rejected as InvalidEnv before install */
+	{
+		const char *prev_env = std::getenv("MACRDNA_TINYGPU_APP");
+		std::string saved = prev_env ? prev_env : "";
+		::setenv("MACRDNA_TINYGPU_APP", "relative/TinyGPU.app", 1);
+
+		bool tinygpu_present = false;
+		bool dext_active = false;
+		bool egpu_present = false;
+		bool daemon_live = false;
+		int dext_polls = 0;
+		int tinygpu_installs = 0;
+
+		SetupHooks h = make_base_hooks(tinygpu_present, dext_active, egpu_present, daemon_live, dext_polls);
+		h.install_tinygpu = [&](const InstallPaths &) {
+			++tinygpu_installs;
+			return 0;
+		};
+		SetupOptions opts;
+		opts.assume_yes = true;
+		SetupResult r = run_setup(p, opts, h);
+		CHECK(r.exit_code == 1 && tinygpu_installs == 0,
+		      "relative MACRDNA_TINYGPU_APP must fail without calling install_tinygpu");
+
+		if (prev_env)
+			::setenv("MACRDNA_TINYGPU_APP", saved.c_str(), 1);
+		else
+			::unsetenv("MACRDNA_TINYGPU_APP");
+	}
+
+	/* 7. Bad TeamIdentifier fails cleanly without invoking install_tinygpu */
+	{
+		bool tinygpu_present = true;
+		bool dext_active = true;
+		bool egpu_present = true;
+		bool daemon_live = false;
+		int dext_polls = 0;
+		int tinygpu_installs = 0;
+
+		SetupHooks h = make_base_hooks(tinygpu_present, dext_active, egpu_present, daemon_live, dext_polls);
+		auto base_cmd = h.doctor_probes.run_cmd;
+		h.doctor_probes.run_cmd = [base_cmd](const std::vector<std::string> &argv, std::string &out) -> int {
+			if (!argv.empty() && argv[0] == "/usr/bin/codesign") {
+				/* Also verify '--' separator is passed before app path */
+				bool has_sep = false;
+				for (const auto &a : argv) {
+					if (a == "--")
+						has_sep = true;
+				}
+				CHECK(has_sep, "codesign call must include '--' separator");
+				out = "TeamIdentifier=WRONGTEAM0\n";
+				return 0;
+			}
+			return base_cmd(argv, out);
+		};
+		h.install_tinygpu = [&](const InstallPaths &) {
+			++tinygpu_installs;
+			return 0;
+		};
+		SetupOptions opts;
+		opts.assume_yes = true;
+		SetupResult r = run_setup(p, opts, h);
+		CHECK(r.exit_code == 1 && tinygpu_installs == 0,
+		      "bad TeamIdentifier must fail cleanly");
+	}
+
+	/* 8. eGPU plugged in during Step 2 is detected via Step 3 re-probe */
+	{
+		bool tinygpu_present = false;
+		bool dext_active = false;
+		bool egpu_present = false;
+		bool daemon_live = false;
+		int dext_polls = 0;
+		int service_installs = 0;
+
+		SetupHooks h = make_base_hooks(tinygpu_present, dext_active, egpu_present, daemon_live, dext_polls);
+		h.install_tinygpu = [&](const InstallPaths &) {
+			tinygpu_present = true;
+			dext_active = true;
+			egpu_present = true; /* user plugged in eGPU during Step 2 */
+			return 0;
+		};
+		h.install_service = [&](const InstallPaths &, const std::string &) {
+			++service_installs;
+			daemon_live = true;
+			return 0;
+		};
+		SetupOptions opts;
+		opts.assume_yes = true;
+		opts.daemon_wait_secs = 2u;
+		SetupResult r = run_setup(p, opts, h);
+		CHECK(r.exit_code == 0 && r.egpu_detected && r.daemon_running && service_installs == 1,
+		      "Step 3 must re-probe eGPU visibility after Step 2 actions");
+	}
+
+	/* 9. --no-service skips LaunchAgent install; non-TTY without --yes fails when TinyGPU missing */
+	{
+		bool tinygpu_present = true;
+		bool dext_active = true;
+		bool egpu_present = true;
+		bool daemon_live = false;
+		int dext_polls = 0;
+		int service_installs = 0;
+
+		SetupHooks h = make_base_hooks(tinygpu_present, dext_active, egpu_present, daemon_live, dext_polls);
+		h.install_service = [&](const InstallPaths &, const std::string &) {
+			++service_installs;
+			return 0;
+		};
+		SetupOptions opts;
+		opts.skip_service = true;
+		SetupResult r = run_setup(p, opts, h);
+		CHECK(r.exit_code == 0 && service_installs == 0 && !r.service_installed,
+		      "--no-service must skip LaunchAgent install and return 0");
+	}
+	{
+		bool tinygpu_present = false;
+		bool dext_active = false;
+		bool egpu_present = false;
+		bool daemon_live = false;
+		int dext_polls = 0;
+		int tinygpu_installs = 0;
+
+		SetupHooks h = make_base_hooks(tinygpu_present, dext_active, egpu_present, daemon_live, dext_polls);
+		h.is_stdin_tty = []() { return false; };
+		h.install_tinygpu = [&](const InstallPaths &) {
+			++tinygpu_installs;
+			return 0;
+		};
+		SetupOptions opts;
+		SetupResult r = run_setup(p, opts, h);
+		CHECK(r.exit_code == 1 && tinygpu_installs == 0,
+		      "non-TTY without --yes must fail when TinyGPU.app is missing");
+	}
+
+	/* 10. Daemon startup timeout when eGPU is present returns 1 */
+	{
+		bool tinygpu_present = true;
+		bool dext_active = true;
+		bool egpu_present = true;
+		bool daemon_live = false;
+		int dext_polls = 0;
+		int service_installs = 0;
+
+		SetupHooks h = make_base_hooks(tinygpu_present, dext_active, egpu_present, daemon_live, dext_polls);
+		h.install_service = [&](const InstallPaths &, const std::string &) {
+			++service_installs;
+			return 0; /* daemon never becomes live */
+		};
+		SetupOptions opts;
+		opts.assume_yes = true;
+		opts.daemon_wait_secs = 2u;
+		SetupResult r = run_setup(p, opts, h);
+		CHECK(r.exit_code == 1 && r.egpu_detected && r.service_installed && !r.daemon_running,
+		      "daemon startup timeout with eGPU present must exit 1");
+	}
+
 	std::fclose(devnull);
 }
 

@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iomanip>
+#include <iostream>
 #include <sstream>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -72,7 +73,7 @@ std::string resolve_tinygpu_app_path()
 	while (app.size() > 1u && app.back() == '/')
 		app.pop_back();
 	const std::string suffix = kTinyGpuBinSuffix;
-	if (app == "/" || app == suffix)
+	if (app.empty() || app[0] != '/' || app == "/" || app == suffix)
 		return {};
 	if (app.size() > suffix.size() &&
 	    app.compare(app.size() - suffix.size(), suffix.size(), suffix) == 0) {
@@ -120,12 +121,14 @@ TinyGpuState inspect_tinygpu_state(const DoctorProbes &probes, std::string &app_
 
 	std::string verify_out;
 	int verify_rc = probes.run_cmd
-				? probes.run_cmd({"/usr/bin/codesign", "--verify", "--deep", "--strict", app_dir},
+				? probes.run_cmd({"/usr/bin/codesign", "--verify", "--deep", "--strict",
+						  "--", app_dir},
 						 verify_out)
 				: -1;
 	std::string sig_out;
 	int sig_rc = probes.run_cmd
-			     ? probes.run_cmd({"/usr/bin/codesign", "-dv", "--verbose=2", app_dir}, sig_out)
+			     ? probes.run_cmd({"/usr/bin/codesign", "-dv", "--verbose=2", "--", app_dir},
+					      sig_out)
 			     : -1;
 	const std::string want = std::string("TeamIdentifier=") + kTinyGpuTeamId;
 	bool team_ok = false;
@@ -186,20 +189,20 @@ bool default_confirm(const std::string &prompt, bool default_yes)
 {
 	std::fprintf(stdout, "%s [%s]: ", prompt.c_str(), default_yes ? "Y/n" : "y/N");
 	std::fflush(stdout);
-	char buf[64];
-	if (!std::fgets(buf, sizeof(buf), stdin))
+	std::string line;
+	if (!std::getline(std::cin, line))
 		return false;
 	size_t i = 0u;
-	while (buf[i] != '\0' && std::isspace(static_cast<unsigned char>(buf[i])))
+	while (i < line.size() && std::isspace(static_cast<unsigned char>(line[i])))
 		++i;
-	if (buf[i] == '\0')
+	if (i >= line.size())
 		return default_yes;
-	char c = static_cast<char>(std::tolower(static_cast<unsigned char>(buf[i])));
+	char c = static_cast<char>(std::tolower(static_cast<unsigned char>(line[i])));
 	if (c == 'y')
 		return true;
 	if (c == 'n')
 		return false;
-	return default_yes;
+	return false;
 }
 
 std::string format_telemetry_summary(const struct macrdna_telemetry_resp &resp)
@@ -415,9 +418,12 @@ SetupResult run_setup(const InstallPaths &paths,
 
 	res.tinygpu_installed = true;
 
+	bool step2_acted = ran_tinygpu_installer;
+
 	if (tg == TinyGpuState::NeedsApproval) {
 		const std::string app_bin = app_dir + kTinyGpuBinSuffix;
 		if (!ran_tinygpu_installer && hooks.activate_tinygpu_dext) {
+			step2_acted = true;
 			std::fprintf(out, "  Requesting DriverKit extension activation (%s install)...\n",
 				     app_bin.c_str());
 			std::fflush(out);
@@ -428,6 +434,7 @@ SetupResult run_setup(const InstallPaths &paths,
 	}
 
 	if (tg == TinyGpuState::NeedsApproval) {
+		step2_acted = true;
 		std::fprintf(out,
 			     "  DriverKit extension (%s) needs approval in macOS System Settings:\n"
 			     "    System Settings > General > Login Items & Extensions > Driver Extensions > TinyGPU\n",
@@ -471,7 +478,10 @@ SetupResult run_setup(const InstallPaths &paths,
 	/* Step 3: Thunderbolt AMD GPU visibility                              */
 	/* ------------------------------------------------------------------ */
 	std::fprintf(out, "\n[3/4] Checking Thunderbolt AMD GPU visibility...\n");
-	const DoctorCheck *gpu_chk = find_check(initial, "egpu_hardware");
+	std::vector<DoctorCheck> post_step2;
+	const std::vector<DoctorCheck> &gpu_checks =
+		step2_acted ? (post_step2 = run_doctor_checks(paths, sock, hooks.doctor_probes)) : initial;
+	const DoctorCheck *gpu_chk = find_check(gpu_checks, "egpu_hardware");
 	if (gpu_chk && gpu_chk->status == CheckStatus::Pass) {
 		res.egpu_detected = true;
 		std::fprintf(out, "  %s\n", gpu_chk->detail.c_str());
