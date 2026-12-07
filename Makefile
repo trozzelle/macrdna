@@ -139,7 +139,7 @@ ASAN_CXXFLAGS := $(MACOS_MIN_FLAG) -std=c++20 -Wall -Wextra -Werror -O1 -g -fsan
 ASAN_METAL_DYLIB := $(ASAN_DIR)/libmacrdna_metal.dylib
 
 .PHONY: FORCE all lib-macrdna macrdna macrdnad macrdna-probe macrdna-stat libmlg-drm libdrm-mlg hsa metal hip rocm-sysroot radv firmware \
-	install dist test-drm test-kfd-lx test-hsa test-hip test-metal-dual test test-asan clean
+	install dist test-drm test-kfd-lx test-hsa test-hip test-metal-dual test-macrdna-install test test-asan clean
 
 all: macrdna macrdnad macrdna-probe macrdna-stat libdrm-mlg metal
 
@@ -616,6 +616,9 @@ test-asan: $(ASAN_TEST_BINS)
 	done
 	@echo "==> tests/test_macrdna_hipcc.sh"
 	@bash tests/test_macrdna_hipcc.sh
+
+test-macrdna-install:
+	@bash tests/test_macrdna_install.sh
 
 test: test-asan
 

@@ -26,7 +26,7 @@ fail() {
 echo "=== test_macrdna_install.sh ==="
 
 # 1. Script syntax and executability
-echo "  [1/10] checking script syntax and permissions"
+echo "  [1/11] checking script syntax and permissions"
 for script in \
   "$ROOT/install.sh" \
   "$ROOT/scripts/sign-release.sh" \
@@ -42,7 +42,7 @@ plutil -lint "$ROOT/packaging/macos/entitlements.plist" >/dev/null ||
   fail "packaging/macos/entitlements.plist failed plutil -lint"
 
 # 2. ./install.sh --dry-run (default stack)
-echo "  [2/10] testing ./install.sh --dry-run (default: core + Metal + RADV + HIP 7 + HSA)"
+echo "  [2/11] testing ./install.sh --dry-run (default: core + Metal + RADV + HIP 7 + HSA)"
 dry_default="$(bash "$ROOT/install.sh" --dry-run)"
 grep -q "TinyGPU.app" <<<"$dry_default" || fail "default dry-run missing TinyGPU.app"
 grep -q "TeamIdentifier=9YG3G8543N" <<<"$dry_default" || fail "default dry-run missing TeamIdentifier"
@@ -56,7 +56,7 @@ grep -q "libmacrdna_metal" <<<"$dry_default" || fail "default dry-run missing Me
 grep -q -- "macrdna -> .*/bin/macrdna" <<<"$dry_default" || fail "default dry-run missing macrdna symlink plan"
 
 # 3. Flag handling
-echo "  [3/10] testing install.sh flags (--prefix, --no-hip, --no-radv, --no-hsa, --with-hsa, --no-deps)"
+echo "  [3/11] testing install.sh flags (--prefix, --no-hip, --no-radv, --no-hsa, --with-hsa, --no-deps)"
 dry_min="$(bash "$ROOT/install.sh" --dry-run --no-hip --no-radv --no-hsa --prefix "$TMP_ROOT/pfx" --no-symlink)"
 grep -q "Runtimes:   none" <<<"$dry_min" || fail "--no-hip --no-radv --no-hsa should select no runtimes"
 grep -q -- "--no-hsa" <<<"$dry_min" || fail "--no-hsa not forwarded to install-prefix.sh"
@@ -91,7 +91,7 @@ grep -q "TinyGPU.zip SHA-256 mismatch" <<<"$tiny_out" || fail "expected TinyGPU.
 [[ ! -e "$TMP_ROOT/tiny-prefix" ]] || fail "install.sh must not stage a prefix after a failed TinyGPU.zip check"
 
 # 4. Homebrew formula rendering
-echo "  [4/10] testing scripts/render-homebrew-formula.sh"
+echo "  [4/11] testing scripts/render-homebrew-formula.sh"
 SHA="$(printf 'macrdna' | shasum -a 256 | awk '{print $1}')"
 SHA_UPPER="$(printf '%s' "$SHA" | tr '[:lower:]' '[:upper:]')"
 RENDERED="$TMP_ROOT/Formula/macrdna.rb"
@@ -139,7 +139,7 @@ if bash "$ROOT/scripts/render-homebrew-formula.sh" --version "0.1.0" --sha256 "$
 fi
 
 # 5. launchd service helper
-echo "  [5/10] testing scripts/macrdna-service.sh (--help, render)"
+echo "  [5/11] testing scripts/macrdna-service.sh (--help, render)"
 svc_help="$(bash "$ROOT/scripts/macrdna-service.sh" --help)"
 grep -q "com.macrdna.macrdnad\|macrdnad" <<<"$svc_help" || fail "macrdna-service.sh --help missing macrdnad"
 for sub in install uninstall start stop restart status logs render; do
@@ -161,7 +161,7 @@ grep -q '<string>pci:1002:7551</string>' "$PLIST_OUT" || fail "rendered plist mi
 grep -q '<string>--no-overdrive</string>' "$PLIST_OUT" || fail "rendered plist missing --no-overdrive"
 
 # 6. Binary release installer against a local fake release
-echo "  [6/10] testing scripts/install-release.sh (rendered, relative prefix, upgrade, tamper)"
+echo "  [6/11] testing scripts/install-release.sh (rendered, relative prefix, upgrade, dangling symlink, tamper)"
 REL_VER="0.1.0-test"
 REL_NAME="macrdna-${REL_VER}-macos-arm64"
 REL_DIST="$TMP_ROOT/dist"
@@ -194,6 +194,13 @@ MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
   sh "$RENDERED_INSTALL" --prefix "$REL_PREFIX" --bin-dir "$REL_BIN" >/dev/null
 [[ -x "$REL_PREFIX/bin/macrdna" ]] || fail "in-place upgrade lost bin/macrdna"
 
+DANGLING_PREFIX="$TMP_ROOT/dangling_prefix"
+ln -s "$TMP_ROOT/does_not_exist" "$DANGLING_PREFIX"
+MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
+  sh "$RENDERED_INSTALL" --prefix "$DANGLING_PREFIX" --no-symlink >/dev/null
+[[ -d "$DANGLING_PREFIX" && ! -L "$DANGLING_PREFIX" && -x "$DANGLING_PREFIX/bin/macrdna" ]] ||
+  fail "install-release.sh did not replace dangling symlink prefix"
+
 TAMPER_DIST="$TMP_ROOT/tamper_dist"
 mkdir -p "$TAMPER_DIST"
 cp "$REL_DIST/SHA256SUMS" "$TAMPER_DIST/SHA256SUMS"
@@ -215,7 +222,7 @@ if MACRDNA_REPO="../evil" sh "$ROOT/scripts/install-release.sh" --version "0.1.0
 fi
 
 # 7. Release signing helper (stubbed codesign/xcrun)
-echo "  [7/10] testing scripts/sign-release.sh (dylib-first order, entitlements, notarytool handling)"
+echo "  [7/11] testing scripts/sign-release.sh (dylib-first order, entitlements, notarytool handling)"
 bash "$ROOT/scripts/sign-release.sh" --help >/dev/null || fail "sign-release.sh --help failed"
 SIGN_SRC="$TMP_ROOT/sign_src"
 SIGN_TOP="$SIGN_SRC/macrdna-0.1.0-test-macos-arm64"
@@ -258,6 +265,10 @@ cat > "$SIGN_STUB_DIR/fake-xcrun" <<'STUBEOF'
 set -euo pipefail
 printf '%s\n' "$*" >> "$FAKE_XCRUN_LOG"
 if [[ "$1" == "notarytool" && "$2" == "submit" ]]; then
+  if [[ -n "${FAKE_NOTARY_RAW_OUTPUT:-}" ]]; then
+    printf '%s\n' "$FAKE_NOTARY_RAW_OUTPUT"
+    exit 1
+  fi
   status="${FAKE_NOTARY_STATUS:-Accepted}"
   printf '{"id":"sub-test-123","status":"%s","message":"mock result"}\n' "$status"
   [[ "$status" == "Accepted" ]] && exit 0
@@ -312,14 +323,40 @@ if TMPDIR="$SIGN_TMP_SANDBOX" \
     bash "$ROOT/scripts/sign-release.sh" \
       --archive "$SIGN_ARCHIVE" \
       --identity "Developer ID Application: Test Signer (TEAM123456)" \
-      --notarize --notary-key "$FAKE_KEY" --notary-key-id "TESTKEY123" >/dev/null 2>&1; then
+      --notarize --notary-key "$FAKE_KEY" --notary-key-id "TESTKEY123" \
+      --notary-issuer "00000000-0000-0000-0000-000000000000" >/dev/null 2>&1; then
   fail "sign-release.sh must fail when notarytool reports status=Invalid"
 fi
 grep -q "notarytool log sub-test-123" "$XCRUN_LOG" || fail "sign-release.sh did not fetch the notarytool log on failure"
+grep -q -- "--issuer 00000000-0000-0000-0000-000000000000" "$XCRUN_LOG" || fail "sign-release.sh did not forward --notary-issuer"
 [[ -z "$(ls -A "$SIGN_TMP_SANDBOX")" ]] || fail "sign-release.sh leaked temp dir after failed notarization"
 
+# Non-JSON notarytool transport/auth error must fail cleanly (no Python traceback) and leak zero temp dirs
+: > "$XCRUN_LOG"
+FAKE_KEYCHAIN="$SIGN_STUB_DIR/fake.keychain-db"
+: > "$FAKE_KEYCHAIN"
+raw_err_out="$TMP_ROOT/notary_raw_err.log"
+if TMPDIR="$SIGN_TMP_SANDBOX" \
+    MACRDNA_CODESIGN_BIN="$SIGN_STUB_DIR/fake-codesign" \
+    MACRDNA_XCRUN_BIN="$SIGN_STUB_DIR/fake-xcrun" \
+    FAKE_CODESIGN_LOG="$CODESIGN_LOG" FAKE_XCRUN_LOG="$XCRUN_LOG" \
+    FAKE_NOTARY_RAW_OUTPUT="Error: HTTP 401 unauthorized" \
+    bash "$ROOT/scripts/sign-release.sh" \
+      --archive "$SIGN_ARCHIVE" \
+      --identity "Developer ID Application: Test Signer (TEAM123456)" \
+      --notarize --notary-profile "macrdna-notary" --keychain "$FAKE_KEYCHAIN" >"$raw_err_out" 2>&1; then
+  fail "sign-release.sh must fail when notarytool returns non-JSON error"
+fi
+grep -q "status=parse_error, id=unknown): Error: HTTP 401 unauthorized" "$raw_err_out" ||
+  fail "sign-release.sh did not report parse_error cleanly on non-JSON notarytool output"
+! grep -q "Traceback" "$raw_err_out" || fail "sign-release.sh leaked a Python traceback on non-JSON notarytool output"
+! grep -q "notarytool log" "$XCRUN_LOG" || fail "sign-release.sh unexpectedly called notarytool log without submission id"
+grep -q -- "--keychain-profile macrdna-notary --keychain $FAKE_KEYCHAIN" "$XCRUN_LOG" ||
+  fail "sign-release.sh did not forward --keychain with --notary-profile"
+[[ -z "$(ls -A "$SIGN_TMP_SANDBOX")" ]] || fail "sign-release.sh leaked temp dir after non-JSON notarization failure"
+
 # 8. install-prefix.sh --stage-existing output hygiene
-echo "  [8/10] verifying scripts/install-prefix.sh --stage-existing stages clean public SDK files"
+echo "  [8/11] verifying scripts/install-prefix.sh --stage-existing stages clean public SDK files"
 if [[ ! -f "$ROOT/scripts/install-prefix.sh" ]]; then
   echo "    SKIP: scripts/install-prefix.sh not present"
 elif [[ ! -x "$ROOT/build/macrdnad" ]]; then
@@ -364,6 +401,16 @@ else
   (cd "$DIST_OUT" && shasum -a 256 -c SHA256SUMS >/dev/null && shasum -a 256 -c macrdna-0.1.0-test-macos-arm64.tar.gz.sha256 >/dev/null) ||
     fail "dist checksum verification failed"
 
+  # Ad-hoc staged archive passes --verify-dir, but fails --verify-dir --require-developer-id
+  SIGN_VERIFY_DIR="$TMP_ROOT/sign_verify"
+  mkdir -p "$SIGN_VERIFY_DIR"
+  tar -xzf "$DIST_OUT/macrdna-0.1.0-test-macos-arm64.tar.gz" -C "$SIGN_VERIFY_DIR"
+  bash "$ROOT/scripts/sign-release.sh" --verify-dir "$SIGN_VERIFY_DIR/macrdna-0.1.0-test-macos-arm64" >/dev/null ||
+    fail "sign-release.sh --verify-dir failed on ad-hoc staged archive"
+  if bash "$ROOT/scripts/sign-release.sh" --verify-dir "$SIGN_VERIFY_DIR/macrdna-0.1.0-test-macos-arm64" --require-developer-id >/dev/null 2>&1; then
+    fail "sign-release.sh --require-developer-id must reject ad-hoc signed Mach-Os"
+  fi
+
   # Product-only hygiene: no foreign branding or build-tree paths in public SDK metadata.
   LEGACY="cin""der"
   leaks="$(grep -rIil -e "$LEGACY" "$STAGE_PREFIX/include" "$STAGE_PREFIX/lib/pkgconfig" "$STAGE_PREFIX/lib/cmake" || true)"
@@ -372,8 +419,35 @@ else
   [[ -z "$path_leaks" ]] || fail "source-tree paths in staged public files: $path_leaks"
 fi
 
-# 9. Makefile version validation and cold-checkout dependency graph checks
-echo "  [9/10] checking Makefile version validation and cold-checkout graph"
+# 9. Verify scripts/fetch-mac-linuxgpu.sh against a temporary local git repo
+echo "  [9/11] testing scripts/fetch-mac-linuxgpu.sh (fresh clone, idempotent re-run, pin mismatch)"
+MOCK_UPSTREAM="$TMP_ROOT/mock_mlg_upstream"
+MOCK_MLG_DEST="$TMP_ROOT/mock_mlg_dest"
+mkdir -p "$MOCK_UPSTREAM"
+git -C "$MOCK_UPSTREAM" init -q
+git -C "$MOCK_UPSTREAM" config user.email "test@example.com"
+git -C "$MOCK_UPSTREAM" config user.name "Test"
+printf 'all:\n\t@true\n' > "$MOCK_UPSTREAM/Makefile"
+git -C "$MOCK_UPSTREAM" add Makefile
+git -C "$MOCK_UPSTREAM" -c commit.gpgsign=false commit -q -m "c1"
+PIN_SHA="$(git -C "$MOCK_UPSTREAM" rev-parse HEAD)"
+printf '# second\n' >> "$MOCK_UPSTREAM/Makefile"
+git -C "$MOCK_UPSTREAM" add Makefile
+git -C "$MOCK_UPSTREAM" -c commit.gpgsign=false commit -q -m "c2"
+OTHER_SHA="$(git -C "$MOCK_UPSTREAM" rev-parse HEAD)"
+MLG_URL="file://$MOCK_UPSTREAM" MLG_COMMIT="$PIN_SHA" MLG_DIR="$MOCK_MLG_DEST" \
+  bash "$ROOT/scripts/fetch-mac-linuxgpu.sh" >/dev/null
+[[ "$(git -C "$MOCK_MLG_DEST" rev-parse HEAD)" == "$PIN_SHA" ]] || fail "fetch-mac-linuxgpu wrong commit"
+[[ -f "$MOCK_MLG_DEST/Makefile" ]] || fail "fetch-mac-linuxgpu missing Makefile"
+MLG_URL="file://$MOCK_UPSTREAM" MLG_COMMIT="$PIN_SHA" MLG_DIR="$MOCK_MLG_DEST" \
+  bash "$ROOT/scripts/fetch-mac-linuxgpu.sh" >/dev/null
+if MLG_URL="file://$MOCK_UPSTREAM" MLG_COMMIT="$OTHER_SHA" MLG_DIR="$MOCK_MLG_DEST" \
+    bash "$ROOT/scripts/fetch-mac-linuxgpu.sh" >/dev/null 2>&1; then
+  fail "fetch-mac-linuxgpu should reject mismatched commit pin"
+fi
+
+# 10. Makefile version validation and cold-checkout dependency graph checks
+echo "  [10/11] checking Makefile version validation and cold-checkout graph"
 for bad_tok in "" "1.0 2.0" " 1.0" "1.0 " $'\t1.0' $'1.0\t' '1.0"bad' "1.0;evil" "1.0,2" "../bad" "1.0#';id;'" $'\nSHELL=/tmp/evil' $'\n1.0' $'1.0\n' $'1.0\n2.0' '1.0$(id)' '1.0$(shell echo pwned)'; do
   if MACRDNA_VERSION="$bad_tok" make -C "$ROOT" -n macrdna >/dev/null 2>&1; then
     fail "Makefile accepted invalid env MACRDNA_VERSION='$bad_tok'"
@@ -392,8 +466,8 @@ COLD_PLAN="$(make -C "$ROOT" MLG_DIR="$TMP_ROOT/nonexistent-mlg" -n libdrm-mlg h
 grep -q 'fetch-mac-linuxgpu.sh' <<<"$COLD_PLAN" || fail "cold-checkout plan missing fetch-mac-linuxgpu.sh"
 grep -q 'amdgpu.c' <<<"$COLD_PLAN" || fail "cold-checkout plan missing explicit libdrm_mlg sources"
 
-# 10. Repository hygiene for the installer, packaging, and documentation files
-echo "  [10/10] checking installer, packaging, and docs for stray branding or local paths"
+# 11. Repository hygiene for the installer, packaging, and documentation files
+echo "  [11/11] checking installer, packaging, and docs for stray branding or local paths"
 LEGACY="cin""der"
 hygiene_files=(
   "$ROOT/install.sh"
