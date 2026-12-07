@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>macrdna @VERSION@</title>
+    <options customize="never" require-scripts="false" hostArchitectures="arm64"/>
+    <allowed-os-versions>
+        <os-version min="15.0"/>
+    </allowed-os-versions>
+    <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
+    <welcome file="welcome.html" mime-type="text/html"/>
+    <license file="license.txt" mime-type="text/plain"/>
+    <conclusion file="conclusion.html" mime-type="text/html"/>
+    <choices-outline>
+        <line choice="com.macrdna.pkg.core"/>
+    </choices-outline>
+    <choice id="com.macrdna.pkg.core"
+            title="macrdna @VERSION@"
+            description="Zero-SIP userspace AMD RDNA GPU driver daemon, CLI, and multi-runtime SDK (/opt/macrdna)">
+        <pkg-ref id="com.macrdna.pkg.core"/>
+    </choice>
+    <pkg-ref id="com.macrdna.pkg.core" version="@VERSION@" onConclusion="none">@COMPONENT_PKG@</pkg-ref>
+</installer-gui-script>
