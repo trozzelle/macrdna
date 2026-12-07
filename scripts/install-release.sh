@@ -247,8 +247,8 @@ if [ "$NO_SYMLINK" -eq 0 ]; then
   case ":${PATH:-}:" in
     *":${BIN_DIR}:"*) ;;
     *)
-      printf '\nAdd %s to your PATH (for zsh, add to ~/.zshrc):\n' "$BIN_DIR"
-      printf '  export PATH="%s:$PATH"\n' "$BIN_DIR"
+      printf '\nAdd %s to your PATH (for zsh):\n' "$BIN_DIR"
+      printf '  echo '\''export PATH="%s:$PATH"'\'' >> ~/.zshrc && export PATH="%s:$PATH"\n' "$BIN_DIR" "$BIN_DIR"
       ;;
   esac
 else
@@ -258,8 +258,7 @@ fi
 cat <<'EOF'
 
 Next steps (SIP stays enabled):
-  macrdna runtime install tinygpu   # Apple-signed TinyGPU.app, SHA-256 + TeamIdentifier verified
-  macrdna doctor                    # Check SIP, TinyGPU.app, GPU, firmware, and macrdnad
-  macrdna daemon                    # Start macrdnad in the foreground
+  macrdna setup                     # Guided setup: TinyGPU.app, DriverKit approval, GPU check, daemon
+  macrdna status                    # Live GPU telemetry
   macrdna sdk env                   # Print exports for building against the SDK
 EOF

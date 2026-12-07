@@ -17,6 +17,7 @@ Run `macrdna --help` or `macrdna <command> --help` for the full option list of y
 
 | Command | Summary |
 | --- | --- |
+| `setup` | Guided first-run setup: TinyGPU.app, DriverKit approval, GPU check, LaunchAgent |
 | `daemon` | Run `macrdnad` in the foreground |
 | `status`, `stat` | Live GPU telemetry from `macrdnad` |
 | `doctor` | Check the host and report problems with remediation |
@@ -30,6 +31,14 @@ Run `macrdna --help` or `macrdna <command> --help` for the full option list of y
 | `sdk` | Print SDK prefix and build environment |
 | `app` | Manage opt-in applications (`llama`, `sd`, `loom`) |
 | `version` | Print version and build ID (`--json` for machine output) |
+
+### First-run setup
+
+```sh
+macrdna setup [--yes] [--no-service] [--no-wait] [--wait-secs N] [--socket PATH]
+```
+
+`macrdna setup` verifies the Apple Silicon host and prefix, installs stock Apple-signed `TinyGPU.app` if missing, opens macOS System Settings to Driver Extensions and polls until `org.tinygrad.tinygpu.driver2` is approved, checks Thunderbolt AMD GPU visibility, and optionally installs and verifies the `com.macrdna.macrdnad` LaunchAgent. Safe to re-run at any time.
 
 ### Daemon and telemetry
 

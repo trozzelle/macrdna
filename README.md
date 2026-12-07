@@ -99,11 +99,11 @@ Source install options: `--prefix <dir>`, `--no-deps`, `--no-hip`, `--no-radv`, 
 ## Quick start
 
 ```sh
-macrdna runtime install tinygpu   # pinned, verified, Apple-signed TinyGPU.app (approve the DriverKit extension if prompted)
-macrdna doctor                    # SIP, TinyGPU.app, GPU on the bus, firmware, macrdnad health
-macrdna daemon                    # run macrdnad in the foreground (or: macrdna service install)
+macrdna setup                     # guided: installs TinyGPU.app, guides DriverKit approval, starts macrdnad
 macrdna status                    # temperatures, power, fan, clocks, VRAM/GTT, clients
 ```
+
+Or run the individual steps manually: `macrdna runtime install tinygpu`, `macrdna doctor`, and `macrdna daemon` (or `macrdna service install`).
 
 Smoke test the Vulkan and HIP stacks:
 
