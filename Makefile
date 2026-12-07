@@ -58,6 +58,8 @@ HSA_RT_OBJS := $(addprefix $(HSA_OBJ_DIR)/,$(HSA_RT_SRCS:.cpp=.o)) \
 	$(HSA_OBJ_DIR)/transport_macrdna.o \
 	$(HSA_OBJ_DIR)/macrdna_wire.o \
 	$(HSA_OBJ_DIR)/macrdna_bar_trap.o
+# Xcode 16.x libc++ gates C++20 std::stop_token behind -fexperimental-library.
+HSA_STOP_TOKEN_FLAG = $(shell printf '\043include <stop_token>\nstd::stop_token t;\n' | $(CXX) $(MACOS_MIN_FLAG) -std=c++20 -x c++ -fsyntax-only - >/dev/null 2>&1 || printf -- '-fexperimental-library')
 HSA_RT_CXXFLAGS := $(MACOS_MIN_FLAG) -std=c++20 -O2 -g -fPIC -fvisibility=hidden -fvisibility-inlines-hidden \
 	-Wall -Wextra -Werror -DHSA_EXPORT \
 	-Isrc -I$(HSA_PUB) -I$(HSA_INC) -I$(HSA_SRC) -I$(MLG_DIR)/host -I$(MLG_DIR)/dext/sources
@@ -287,11 +289,11 @@ build/macrdna-stat: src/macrdna_stat.c build/macrdna_wire.o src/macrdna_wire.h
 # Path 2: libhsa-runtime64.dylib
 $(HSA_OBJ_DIR)/%.o: $(HSA_SRC)/%.cpp
 	@mkdir -p $(dir $@)
-	$(CXX) $(HSA_RT_CXXFLAGS) -c $< -o $@
+	$(CXX) $(HSA_RT_CXXFLAGS) $(HSA_STOP_TOKEN_FLAG) -c $< -o $@
 
 $(HSA_OBJ_DIR)/transport_macrdna.o: src/transport_macrdna.cpp src/macrdna_wire.h src/macrdna_bar_trap.h | $(MLG_DIR)/Makefile
 	@mkdir -p $(dir $@)
-	$(CXX) $(HSA_RT_CXXFLAGS) -c $< -o $@
+	$(CXX) $(HSA_RT_CXXFLAGS) $(HSA_STOP_TOKEN_FLAG) -c $< -o $@
 
 $(HSA_OBJ_DIR)/macrdna_wire.o: src/macrdna_wire.c src/macrdna_wire.h
 	@mkdir -p $(dir $@)
@@ -303,7 +305,7 @@ $(HSA_OBJ_DIR)/macrdna_bar_trap.o: src/macrdna_bar_trap.c src/macrdna_bar_trap.h
 
 $(HSA_DYLIB): $(HSA_RT_OBJS)
 	@mkdir -p $(HSA_OUT_DIR)
-	$(CXX) $(MACOS_MIN_FLAG) -dynamiclib -install_name @rpath/libhsa-runtime64.1.dylib $(HSA_RT_OBJS) \
+	$(CXX) $(MACOS_MIN_FLAG) $(HSA_STOP_TOKEN_FLAG) -dynamiclib -install_name @rpath/libhsa-runtime64.1.dylib $(HSA_RT_OBJS) \
 		-compatibility_version 1.0 -current_version 0.1.0 -lpthread -o $@
 	ln -sf libhsa-runtime64.0.1.0.dylib $(HSA_OUT_DIR)/libhsa-runtime64.1.dylib
 	ln -sf libhsa-runtime64.1.dylib $(HSA_OUT_DIR)/libhsa-runtime64.dylib

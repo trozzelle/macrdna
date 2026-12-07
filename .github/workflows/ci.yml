@@ -45,8 +45,8 @@ jobs:
           path: third_party/mac_linuxgpu
           key: mac-linuxgpu-${{ runner.os }}-${{ hashFiles('scripts/fetch-mac-linuxgpu.sh', 'mk/macrdna_lib.mk') }}
 
-      - name: Build daemon, probe, stat, DRM transports, Metal fabric, and CLI
-        run: make -j"$(sysctl -n hw.ncpu)" all macrdna
+      - name: Build daemon, probe, stat, DRM transports, Metal fabric, HSA, and CLI
+        run: make -j"$(sysctl -n hw.ncpu)" all macrdna hsa
 
       - name: Run ASan/UBSan offline test suite
         run: make test-asan
