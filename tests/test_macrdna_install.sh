@@ -26,7 +26,7 @@ fail() {
 echo "=== test_macrdna_install.sh ==="
 
 # 1. Script syntax and executability
-echo "  [1/9] checking script syntax and permissions"
+echo "  [1/10] checking script syntax and permissions"
 for script in \
   "$ROOT/install.sh" \
   "$ROOT/scripts/sign-release.sh" \
@@ -42,7 +42,7 @@ plutil -lint "$ROOT/packaging/macos/entitlements.plist" >/dev/null ||
   fail "packaging/macos/entitlements.plist failed plutil -lint"
 
 # 2. ./install.sh --dry-run (default stack)
-echo "  [2/9] testing ./install.sh --dry-run (default: core + Metal + RADV + HIP 7)"
+echo "  [2/10] testing ./install.sh --dry-run (default: core + Metal + RADV + HIP 7)"
 dry_default="$(bash "$ROOT/install.sh" --dry-run)"
 grep -q "TinyGPU.app" <<<"$dry_default" || fail "default dry-run missing TinyGPU.app"
 grep -q "TeamIdentifier=9YG3G8543N" <<<"$dry_default" || fail "default dry-run missing TeamIdentifier"
@@ -56,7 +56,7 @@ grep -q "libmacrdna_metal" <<<"$dry_default" || fail "default dry-run missing Me
 grep -q -- "macrdna -> .*/bin/macrdna" <<<"$dry_default" || fail "default dry-run missing macrdna symlink plan"
 
 # 3. Flag handling
-echo "  [3/9] testing install.sh flags (--prefix, --no-hip, --no-radv, --with-hsa, --no-deps)"
+echo "  [3/10] testing install.sh flags (--prefix, --no-hip, --no-radv, --with-hsa, --no-deps)"
 dry_min="$(bash "$ROOT/install.sh" --dry-run --no-hip --no-radv --prefix "$TMP_ROOT/pfx" --no-symlink)"
 grep -q "Runtimes:   none" <<<"$dry_min" || fail "--no-hip --no-radv should select no runtimes"
 grep -q "Prefix:     $TMP_ROOT/pfx" <<<"$dry_min" || fail "--prefix not honored"
@@ -89,7 +89,7 @@ grep -q "TinyGPU.zip SHA-256 mismatch" <<<"$tiny_out" || fail "expected TinyGPU.
 [[ ! -e "$TMP_ROOT/tiny-prefix" ]] || fail "install.sh must not stage a prefix after a failed TinyGPU.zip check"
 
 # 4. Homebrew formula rendering
-echo "  [4/9] testing scripts/render-homebrew-formula.sh"
+echo "  [4/10] testing scripts/render-homebrew-formula.sh"
 SHA="$(printf 'macrdna' | shasum -a 256 | awk '{print $1}')"
 SHA_UPPER="$(printf '%s' "$SHA" | tr '[:lower:]' '[:upper:]')"
 RENDERED="$TMP_ROOT/Formula/macrdna.rb"
@@ -137,7 +137,7 @@ if bash "$ROOT/scripts/render-homebrew-formula.sh" --version "0.1.0" --sha256 "$
 fi
 
 # 5. launchd service helper
-echo "  [5/9] testing scripts/macrdna-service.sh (--help, render)"
+echo "  [5/10] testing scripts/macrdna-service.sh (--help, render)"
 svc_help="$(bash "$ROOT/scripts/macrdna-service.sh" --help)"
 grep -q "com.macrdna.macrdnad\|macrdnad" <<<"$svc_help" || fail "macrdna-service.sh --help missing macrdnad"
 for sub in install uninstall start stop restart status logs render; do
@@ -159,7 +159,7 @@ grep -q '<string>pci:1002:7551</string>' "$PLIST_OUT" || fail "rendered plist mi
 grep -q '<string>--no-overdrive</string>' "$PLIST_OUT" || fail "rendered plist missing --no-overdrive"
 
 # 6. Binary release installer against a local fake release
-echo "  [6/9] testing scripts/install-release.sh (rendered, relative prefix, upgrade, tamper)"
+echo "  [6/10] testing scripts/install-release.sh (rendered, relative prefix, upgrade, tamper)"
 REL_VER="0.1.0-test"
 REL_NAME="macrdna-${REL_VER}-macos-arm64"
 REL_DIST="$TMP_ROOT/dist"
@@ -213,7 +213,7 @@ if MACRDNA_REPO="../evil" sh "$ROOT/scripts/install-release.sh" --version "0.1.0
 fi
 
 # 7. Release signing helper (stubbed codesign/xcrun)
-echo "  [7/9] testing scripts/sign-release.sh (dylib-first order, entitlements, notarytool handling)"
+echo "  [7/10] testing scripts/sign-release.sh (dylib-first order, entitlements, notarytool handling)"
 bash "$ROOT/scripts/sign-release.sh" --help >/dev/null || fail "sign-release.sh --help failed"
 SIGN_SRC="$TMP_ROOT/sign_src"
 SIGN_TOP="$SIGN_SRC/macrdna-0.1.0-test-macos-arm64"
@@ -317,7 +317,7 @@ grep -q "notarytool log sub-test-123" "$XCRUN_LOG" || fail "sign-release.sh did 
 [[ -z "$(ls -A "$SIGN_TMP_SANDBOX")" ]] || fail "sign-release.sh leaked temp dir after failed notarization"
 
 # 8. install-prefix.sh --stage-existing output hygiene
-echo "  [8/9] verifying scripts/install-prefix.sh --stage-existing stages clean public SDK files"
+echo "  [8/10] verifying scripts/install-prefix.sh --stage-existing stages clean public SDK files"
 if [[ ! -f "$ROOT/scripts/install-prefix.sh" ]]; then
   echo "    SKIP: scripts/install-prefix.sh not present"
 elif [[ ! -x "$ROOT/build/macrdnad" ]]; then
@@ -354,8 +354,28 @@ else
   [[ -z "$path_leaks" ]] || fail "source-tree paths in staged public files: $path_leaks"
 fi
 
-# 9. Repository hygiene for the installer, packaging, and documentation files
-echo "  [9/9] checking installer, packaging, and docs for stray branding or local paths"
+# 9. Makefile version validation and cold-checkout dependency graph checks
+echo "  [9/10] checking Makefile version validation and cold-checkout graph"
+for bad_tok in "" "1.0 2.0" " 1.0" "1.0 " $'\t1.0' $'1.0\t' '1.0"bad' "1.0;evil" "1.0,2" "../bad" "1.0#';id;'" $'\nSHELL=/tmp/evil' $'\n1.0' $'1.0\n' $'1.0\n2.0' '1.0$(id)' '1.0$(shell echo pwned)'; do
+  if MACRDNA_VERSION="$bad_tok" make -C "$ROOT" -n macrdna >/dev/null 2>&1; then
+    fail "Makefile accepted invalid env MACRDNA_VERSION='$bad_tok'"
+  fi
+  if MACRDNA_BUILD_ID="$bad_tok" make -C "$ROOT" -n macrdna >/dev/null 2>&1; then
+    fail "Makefile accepted invalid env MACRDNA_BUILD_ID='$bad_tok'"
+  fi
+done
+for bad_cli in "" "1.0 " "1.0#';id;'" $'\nSHELL=/tmp/evil' '1.0$(shell echo pwned)'; do
+  if make -C "$ROOT" MACRDNA_VERSION="$bad_cli" -n macrdna >/dev/null 2>&1; then
+    fail "Makefile accepted invalid CLI MACRDNA_VERSION='$bad_cli'"
+  fi
+done
+COLD_PLAN="$(make -C "$ROOT" MLG_DIR="$TMP_ROOT/nonexistent-mlg" -n libdrm-mlg hsa build/macrdnad.o build/macrdnad_device.o build/macrdnad_hsa.o build/macrdna_gpu_host.o build/tinygpu_bridge.o 2>&1)" ||
+  fail "Makefile failed cold-checkout dry-run graph resolution: $COLD_PLAN"
+grep -q 'fetch-mac-linuxgpu.sh' <<<"$COLD_PLAN" || fail "cold-checkout plan missing fetch-mac-linuxgpu.sh"
+grep -q 'amdgpu.c' <<<"$COLD_PLAN" || fail "cold-checkout plan missing explicit libdrm_mlg sources"
+
+# 10. Repository hygiene for the installer, packaging, and documentation files
+echo "  [10/10] checking installer, packaging, and docs for stray branding or local paths"
 LEGACY="cin""der"
 hygiene_files=(
   "$ROOT/install.sh"
