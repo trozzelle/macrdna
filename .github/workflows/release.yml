@@ -425,7 +425,16 @@ jobs:
             --output "$PKG_PATH"
           )
           RESOLVED_INSTALLER_ID="$INSTALLER_IDENTITY"
-          if [[ -z "$RESOLVED_INSTALLER_ID" && -n "${MACRDNA_SIGN_KEYCHAIN:-}" && -f "$MACRDNA_SIGN_KEYCHAIN" ]]; then
+          if [[ -n "$RESOLVED_INSTALLER_ID" ]]; then
+            if [[ -z "${MACRDNA_SIGN_KEYCHAIN:-}" || ! -f "$MACRDNA_SIGN_KEYCHAIN" ]]; then
+              echo "error: APPLE_INSTALLER_IDENTITY is set but signing keychain is unavailable (configure APPLE_DEVELOPER_ID_CERT_P12_BASE64)" >&2
+              exit 1
+            fi
+            if ! security find-identity -v "$MACRDNA_SIGN_KEYCHAIN" | grep -Fq "\"${RESOLVED_INSTALLER_ID}\""; then
+              echo "error: APPLE_INSTALLER_IDENTITY '${RESOLVED_INSTALLER_ID}' not found in signing keychain (check APPLE_DEVELOPER_ID_CERT_P12_BASE64)" >&2
+              exit 1
+            fi
+          elif [[ -n "${MACRDNA_SIGN_KEYCHAIN:-}" && -f "$MACRDNA_SIGN_KEYCHAIN" ]]; then
             INSTALLER_IDS=()
             while IFS= read -r line; do
               [[ -n "$line" ]] && INSTALLER_IDS+=("$line")
@@ -497,7 +506,7 @@ jobs:
             echo "error: unreplaced placeholder in dist/install.sh" >&2
             exit 1
           fi
-          (cd dist && shasum -a 256 "macrdna-${VERSION}-macos-arm64.pkg" install.sh >> SHA256SUMS && shasum -a 256 -c SHA256SUMS)
+          (cd dist && shasum -a 256 "macrdna-${VERSION}-macos-arm64.tar.gz" "macrdna-${VERSION}-macos-arm64.pkg" install.sh > SHA256SUMS && shasum -a 256 -c SHA256SUMS)
           echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
 
       - name: Upload release artifacts

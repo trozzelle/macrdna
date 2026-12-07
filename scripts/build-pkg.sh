@@ -160,6 +160,13 @@ if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ 
   die "invalid --version '$VERSION' (expected SemVer X.Y.Z or X.Y.Z-prerelease)"
 fi
 
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+  die "ad-hoc signing ('-') is not permitted for installer packages; omit --sign-identity for unsigned builds"
+fi
+if [[ -n "$KEYCHAIN" && ! -f "$KEYCHAIN" ]]; then
+  die "keychain not found: $KEYCHAIN"
+fi
+
 if (( NOTARIZE )); then
   [[ -n "$SIGN_IDENTITY" ]] || die "--notarize requires --sign-identity"
   if [[ -n "$NOTARY_PROFILE" ]]; then

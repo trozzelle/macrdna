@@ -573,6 +573,12 @@ fi
 if bash "$ROOT/scripts/build-pkg.sh" --archive "$PKG_ARCHIVE" --version "../evil" --output "$TMP_ROOT/bad.pkg" >/dev/null 2>&1; then
   fail "build-pkg.sh must reject invalid version"
 fi
+if bash "$ROOT/scripts/build-pkg.sh" --archive "$PKG_ARCHIVE" --version "0.1.0" --output "$TMP_ROOT/bad.pkg" --sign-identity "-" >/dev/null 2>&1; then
+  fail "build-pkg.sh must reject ad-hoc --sign-identity '-'"
+fi
+if bash "$ROOT/scripts/build-pkg.sh" --archive "$PKG_ARCHIVE" --version "0.1.0" --output "$TMP_ROOT/bad.pkg" --sign-identity "Developer ID Installer: Test" --keychain "$TMP_ROOT/nonexistent.keychain-db" >/dev/null 2>&1; then
+  fail "build-pkg.sh must reject nonexistent --keychain"
+fi
 
 # 12. Repository hygiene for the installer, packaging, and documentation files
 echo "  [12/12] checking installer, packaging, and docs for stray branding or local paths"
