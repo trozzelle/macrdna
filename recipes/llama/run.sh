@@ -100,9 +100,16 @@ BIN="$PREFIX/apps/$APP/bin"
 
 device_args=()
 build_device_args() {
-  device_args=(-dev "$dev" -ngl "$ngl")
-  if [[ "$dev" == *,* ]]; then device_args+=(-sm layer); fi
-  if [[ -n "$ts" ]]; then device_args+=(-ts "$ts"); fi
+  local eff_dev="$dev"
+  local eff_ts="$ts"
+  if [[ "$mode" == "bench" ]]; then
+    # llama-bench uses ',' to sweep separate configs and '/' to combine devices in one run.
+    eff_dev="${dev//,//}"
+    eff_ts="${ts//,//}"
+  fi
+  device_args=(-dev "$eff_dev" -ngl "$ngl")
+  if [[ "$dev" == *,* || "$dev" == */* ]]; then device_args+=(-sm layer); fi
+  if [[ -n "$eff_ts" ]]; then device_args+=(-ts "$eff_ts"); fi
 }
 
 need_model() { [[ -n "$model" ]] || usage_error "$mode needs --model <gguf>"; }
@@ -117,7 +124,9 @@ launch() {
   fi
   [[ -x "$MACRDNA" ]] || die "$MACRDNA not found; install the MacRDNA SDK or pass --prefix"
   [[ -x "$BIN/$tool" ]] || die "$BIN/$tool is not installed; run: $MACRDNA app install $APP"
-  "${cmd[@]}"
+  # Avoid mapping >256 MiB weight tensors through non-ReBAR BAR0 over Thunderbolt 5.
+  GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM="${GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM:-1}" \
+    "${cmd[@]}"
 }
 
 case "$mode" in

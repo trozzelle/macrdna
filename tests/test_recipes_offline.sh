@@ -242,6 +242,23 @@ Vulkan0
 hello" \
   "$RECIPES/llama/run.sh" --prefix "$MOCK" run -m m.gguf -p hello
 
+run_case "llama bench: heterogeneous --hetero --ts uses '/' separator for llama-bench" \
+"exec
+vulkan
+--
+$L/llama-bench
+-m
+m.gguf
+-dev
+Vulkan0/MTL0
+-ngl
+99
+-sm
+layer
+-ts
+50/50" \
+  "$RECIPES/llama/run.sh" --prefix "$MOCK" bench -m m.gguf --hetero --ts 50,50
+
 run_case "llama test-ops with arguments runs only test-backend-ops" \
 "exec
 vulkan
