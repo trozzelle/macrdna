@@ -43,5 +43,60 @@ $(MLG_LIB): $(MLG_DIR)/Makefile mk/macrdna_lib.mk
 
 lib-macrdna: $(MLG_LIB)
 
+build/macrdna_slab_pool.o: src/macrdna_slab_pool.c src/macrdna_slab_pool.h
+	@mkdir -p build
+	$(CC) $(MOD_CFLAGS) -c src/macrdna_slab_pool.c -o $@
+
+build/macrdna_bar_trap.o: src/macrdna_bar_trap.c src/macrdna_bar_trap.h
+	@mkdir -p build
+	$(CC) $(MOD_CFLAGS) -c src/macrdna_bar_trap.c -o $@
+
+build/macrdna_firmware.o: src/macrdna_firmware.c src/macrdna_firmware.h
+	@mkdir -p build
+	$(CC) $(MOD_CFLAGS) -c src/macrdna_firmware.c -o $@
+
+build/macrdna_kfd_sysfs.o: src/macrdna_kfd_sysfs.c src/macrdna_kfd_sysfs.h src/macrdna_wire.h
+	@mkdir -p build
+	$(CC) $(MOD_CFLAGS) -c src/macrdna_kfd_sysfs.c -o $@
+
+build/macrdna_wire.o: src/macrdna_wire.c src/macrdna_wire.h
+	@mkdir -p build
+	$(CC) $(MOD_CFLAGS) -c src/macrdna_wire.c -o $@
+
+$(ASAN_DIR)/test_macrdna_slab_pool: tests/test_macrdna_slab_pool.c src/macrdna_slab_pool.c src/macrdna_slab_pool.h
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_slab_pool.c src/macrdna_slab_pool.c -lpthread -o $@
+
+$(ASAN_DIR)/test_macrdna_bar_trap: tests/test_macrdna_bar_trap.c src/macrdna_bar_trap.c src/macrdna_bar_trap.h
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_bar_trap.c src/macrdna_bar_trap.c -lpthread -o $@
+
+$(ASAN_DIR)/test_macrdna_firmware: tests/test_macrdna_firmware.c src/macrdna_firmware.c src/macrdna_firmware.h
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_firmware.c src/macrdna_firmware.c -o $@
+
+$(ASAN_DIR)/test_macrdna_kfd_sysfs: tests/test_macrdna_kfd_sysfs.c src/macrdna_kfd_sysfs.c src/macrdna_kfd_sysfs.h src/macrdna_wire.h
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_kfd_sysfs.c src/macrdna_kfd_sysfs.c -o $@
+
+$(ASAN_DIR)/test_macrdna_wire: tests/test_macrdna_wire.c src/macrdna_wire.c src/macrdna_wire.h
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_wire.c src/macrdna_wire.c -lpthread -o $@
+
+ASAN_TEST_BINS := \
+	$(ASAN_DIR)/test_macrdna_slab_pool \
+	$(ASAN_DIR)/test_macrdna_bar_trap \
+	$(ASAN_DIR)/test_macrdna_firmware \
+	$(ASAN_DIR)/test_macrdna_kfd_sysfs \
+	$(ASAN_DIR)/test_macrdna_wire
+
+test-asan: $(ASAN_TEST_BINS)
+	@for bin in $(ASAN_TEST_BINS); do \
+		echo "==> $$bin"; \
+		./$$bin; \
+	done
+
+test: test-asan
+
 clean:
 	rm -rf build
