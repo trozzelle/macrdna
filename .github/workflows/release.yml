@@ -204,7 +204,7 @@ jobs:
           TMP_EXTRACT="$(mktemp -d "${TMPDIR:-/tmp}/macrdna-release-verify.XXXXXX")"
           trap 'rm -rf "$TMP_EXTRACT"' EXIT
           tar -xzf "$ARCHIVE" -C "$TMP_EXTRACT"
-          EXTRACTED="$TMP_EXTRACT/macrdna-${VERSION}-macos-arm64"
+          EXTRACTED="$(cd "$TMP_EXTRACT/macrdna-${VERSION}-macos-arm64" && pwd -P)"
 
           ARTIFACTS=(
             "$EXTRACTED/bin/macrdna"
