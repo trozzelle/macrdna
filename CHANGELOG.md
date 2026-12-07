@@ -4,7 +4,9 @@ All notable changes to macrdna are documented here. The format follows [Keep a C
 
 ## [Unreleased]
 
-Initial development toward 0.1.0.
+## [0.1.0] - 2026-12-07
+
+Initial public release.
 
 ### Added
 - **`macrdnad` userspace driver daemon:** upstream Linux `amdgpu` and `amdkfd` (unmodified `mac_linuxgpu`) on the stock Apple-signed `TinyGPU.app` with SIP enabled. Wire v2 over a `0600` Unix socket with same-UID peer checks, single-GPU lockfile, growable DART slab pool, ARM64 BAR fault trap, userspace interrupt-ring poller, SMU power cap and OverDrive fan/acoustic control with persistent `power.json`.
@@ -18,5 +20,8 @@ Initial development toward 0.1.0.
 - **Installers, CI, and release pipeline:** `./install.sh` (verifies `TinyGPU.app` by SHA-256 and `TeamIdentifier=9YG3G8543N`), checksum-verified release installer, automated macOS `arm64` GitHub Actions release workflow (Developer ID signing, Apple notarization, clean `macos-15` verification, and Homebrew tap PR automation), `launchd` template, ADRs, Code of Conduct, and GitHub issue/PR templates.
 
 ### Hardware status
-- Hardware-verified target: AMD Radeon AI PRO R9700 (`1002:7551`, `gfx1201`) over Thunderbolt 5.
+- Hardware-verified target: AMD Radeon AI PRO R9700 (`1002:7551`, `gfx1201`) over Thunderbolt 5 (verified on both the signed/notarized release archive and a cold source build).
 - RDNA 3 and other RDNA 4 GPUs are experimental / community-tested.
+
+[Unreleased]: https://github.com/trozzelle/macrdna/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/trozzelle/macrdna/releases/tag/v0.1.0
