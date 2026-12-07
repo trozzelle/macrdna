@@ -1,0 +1,8 @@
+build/
+third_party/
+*.o
+*.d
+*.a
+*.dylib
+*.dSYM/
+.DS_Store
