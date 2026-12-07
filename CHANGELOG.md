@@ -4,6 +4,20 @@ All notable changes to macrdna are documented here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-07
+
+### Added
+- **Guided first-run setup (`macrdna setup`):** idempotent onboarding wizard (`--yes`, `--no-service`, `--no-wait`, `--wait-secs`, `--socket`) that checks the Apple Silicon host and prefix, installs stock Apple-signed `TinyGPU.app` (`TeamIdentifier=9YG3G8543N`), opens System Settings to Driver Extensions and polls until `org.tinygrad.tinygpu.driver2` is active, checks Thunderbolt AMD GPU visibility, and optionally installs and verifies the `com.macrdna.macrdnad` LaunchAgent.
+- **Clean uninstall (`macrdna uninstall`):** install-method-aware uninstaller (`--yes`, `--purge`, `--dry-run`) handling macOS `.pkg` (`/opt/macrdna`, `/etc/paths.d/macrdna`, `com.macrdna.pkg.core` receipt), `install.sh` prefixes (including relative `~/.local/bin` symlinks), and Homebrew guidance, while refusing `sudo` invocations, protecting system/user directories, and leaving `TinyGPU.app` untouched.
+- **Signed, notarized macOS `.pkg` installer:** automated `scripts/build-pkg.sh` and Apple Installer templates targeting Apple Silicon macOS `15.0+` (`/opt/macrdna` + `/etc/paths.d/macrdna`), wired into `.github/workflows/release.yml` with Developer ID Installer signing, Apple notarization, stapling, and `macos-15` payload/signature verification.
+
+### Changed
+- **Release assets:** omit `macrdna.rb` from GitHub Release assets and `SHA256SUMS` (formula delivery continues via `trozzelle/homebrew-tap` PR automation).
+- **Onboarding & docs:** point Homebrew caveats, `install.sh` post-install steps, `README.md`, and `docs/CLI.md` directly at `macrdna setup` and `macrdna uninstall`.
+
+### Fixed
+- **Offline test & `codesign` hardening:** pass `--` before `TinyGPU.app` paths in `macrdna doctor` `codesign` checks and make `make test-asan` fail fast on any non-zero test binary exit.
+
 ## [0.1.0] - 2026-12-07
 
 Initial public release.
@@ -23,5 +37,6 @@ Initial public release.
 - Hardware-verified target: AMD Radeon AI PRO R9700 (`1002:7551`, `gfx1201`) over Thunderbolt 5 (verified on both the signed/notarized release archive and a cold source build).
 - RDNA 3 and other RDNA 4 GPUs are experimental / community-tested.
 
-[Unreleased]: https://github.com/trozzelle/macrdna/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/trozzelle/macrdna/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/trozzelle/macrdna/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/trozzelle/macrdna/releases/tag/v0.1.0
