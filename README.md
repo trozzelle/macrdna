@@ -81,7 +81,7 @@ shasum -a 256 -c SHA256SUMS --ignore-missing
 
 mkdir -p ~/.local/macrdna ~/.local/bin
 tar -xzf "macrdna-${VERSION}-macos-arm64.tar.gz" --strip-components=1 -C ~/.local/macrdna
-ln -sf ~/.local/macrdna/bin/macrdna ~/.local/bin/macrdna
+ln -sfn ~/.local/macrdna/bin/macrdna ~/.local/bin/macrdna
 ```
 
 </details>

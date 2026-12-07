@@ -14,6 +14,6 @@ Explicitly mark each affected surface as **`verified`** (with exact commands and
 - [ ] Commit messages and PR title follow Conventional Commits (`<type>(<scope>): <summary>`).
 - [ ] All targets compile cleanly with `-Wall -Wextra -Werror`.
 - [ ] `make test-asan` passes cleanly.
-- [ ] `bash tests/test_sdk_consumer.sh`, `bash tests/test_macrdna_install.sh`, and `bash tests/test_recipes_offline.sh` pass (when touching SDK, packaging, install scripts, or recipes).
+- [ ] `bash tests/test_sdk_consumer.sh`, `make test-macrdna-install`, and `bash tests/test_recipes_offline.sh` pass (when touching SDK, packaging, install scripts, or recipes).
 - [ ] `third_party/mac_linuxgpu` remains unmodified.
 - [ ] Documentation updated where behavior, flags, or contracts changed.
