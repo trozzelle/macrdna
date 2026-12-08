@@ -11,6 +11,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -876,6 +878,196 @@ static void test_slab_bundle_and_map(void)
 	pthread_join(st, NULL);
 	mock_server_destroy(&srv);
 	fake_pool_destroy(&pool);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Test 4b: Unplaced mappings start on a 16 KiB boundary and keep nothing extra */
+/* ------------------------------------------------------------------------- */
+
+/* Rosetta 2 gives an x86_64 process 4 KiB pages, so its plain mmap() returns addresses that are
+ * only 4 KiB aligned. Every mapping a client hands out must still start on the 16 KiB page of the
+ * Apple Silicon host: the slab pool, the Metal buffer wraps and the driver all assume it. The
+ * test keeps its own copy of that page size so it checks the contract, not the library constant. */
+#define TEST_CLIENT_PAGE 16384u
+#define ALIGN_ROUNDS     64u
+
+/* Bytes of address space mapped PROT_NONE: what a reservation sliver trimmed late, or never,
+ * would add to. */
+static uint64_t prot_none_bytes(void)
+{
+	uint64_t total = 0;
+	mach_vm_address_t addr = 0;
+	for (;;) {
+		mach_vm_size_t size = 0;
+		vm_region_basic_info_data_64_t info;
+		mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+		mach_port_t object_name = MACH_PORT_NULL;
+		if (mach_vm_region(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64,
+				   (vm_region_info_t)&info, &count, &object_name) != KERN_SUCCESS)
+			break;
+		if (info.protection == VM_PROT_NONE)
+			total += size;
+		addr += size;
+	}
+	return total;
+}
+
+static void test_unplaced_map_is_client_page_aligned(void)
+{
+	struct fake_slab_pool pool;
+	CHECK(fake_pool_init(&pool) == 0, "fake_pool_init");
+	pool.vas[0][16384u] = 0x11;
+	pool.vas[0][32767u] = 0x22;
+	pool.vas[1][32768u] = 0x33;
+	pool.vas[1][49151u] = 0x44;
+
+	int sv[2];
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "socketpair");
+
+	struct mock_server_ctx srv;
+	mock_server_init(&srv, sv[0], &pool);
+
+	pthread_t st;
+	CHECK(pthread_create(&st, NULL, mock_server_thread, &srv) == 0, "spawn server");
+
+	struct macrdna_client *cli = NULL;
+	struct macrdna_client_opts opts = {
+		.adopted_fd = sv[1],
+		.flags      = MACRDNA_CLIENT_ADOPT_FD,
+	};
+	CHECK(macrdna_client_open(&opts, &cli) == 0, "client open");
+
+	uint32_t slabs[2] = { 0, 1 };
+	struct macrdna_rpc_req rq = { .op = TEST_OP_SLAB_EXTENTS, .part0 = slabs, .part0_len = sizeof(slabs) };
+	struct macrdna_rpc_reply rp = {0};
+	CHECK(macrdna_client_call_ex(cli, &rq, &rp) == 0 && rp.status == 0, "slab rpc");
+	/* ext[0]: 16 KiB of slab 0 (0x11 ... 0x22); ext[1]: 16 KiB of slab 1 (0x33 ... 0x44) */
+	const struct macrdna_mmap_extent *ext =
+		(const struct macrdna_mmap_extent *)(rp.part0 + sizeof(struct macrdna_hsa_bo_alloc_resp));
+
+	/* A partial page, and a stitch whose second extent cannot be mapped (unaligned slab offset). */
+	struct macrdna_mmap_extent partial = ext[0];
+	partial.bytes = 4096u;
+	struct macrdna_mmap_extent broken[2] = { ext[0], ext[1] };
+	broken[1].offset += 1u;
+
+	void *held[ALIGN_ROUNDS] = { NULL };
+	unsigned failed = 0, misaligned = 0, wrong_bytes = 0, wrong_rc = 0;
+	const uint64_t before = prot_none_bytes();
+
+	for (unsigned i = 0; i < ALIGN_ROUNDS; i++) {
+		void *va = NULL;
+
+		/* A 4 KiB mapping kept alive shifts where the next plain mmap() lands by 4 KiB per
+		 * round, so over the rounds an unaligned implementation meets every residue. */
+		struct macrdna_map_req one_page = {
+			.length = 4096u, .prot = PROT_READ | PROT_WRITE, .flags = MACRDNA_MAP_ROLLBACK_UNMAP,
+			.extents = &partial, .nextents = 1,
+		};
+		if (macrdna_client_map(cli, &one_page, &va) != 0) {
+			failed++;
+			continue;
+		}
+		held[i] = va;
+		if (((uintptr_t)va & (TEST_CLIENT_PAGE - 1u)) != 0u)
+			misaligned++;
+
+		struct macrdna_map_req single = {
+			.length = 16384u, .prot = PROT_READ | PROT_WRITE, .flags = MACRDNA_MAP_ROLLBACK_UNMAP,
+			.extents = &ext[1], .nextents = 1,
+		};
+		if (macrdna_client_map(cli, &single, &va) != 0) {
+			failed++;
+		} else {
+			const uint8_t *p = (const uint8_t *)va;
+			if (((uintptr_t)va & (TEST_CLIENT_PAGE - 1u)) != 0u)
+				misaligned++;
+			if (p[0] != 0x33 || p[16383] != 0x44)
+				wrong_bytes++;
+			munmap(va, 16384u);
+		}
+
+		struct macrdna_map_req stitched = {
+			.length = 32768u, .prot = PROT_READ | PROT_WRITE, .flags = MACRDNA_MAP_ROLLBACK_UNMAP,
+			.extents = ext, .nextents = 2,
+		};
+		if (macrdna_client_map(cli, &stitched, &va) != 0) {
+			failed++;
+		} else {
+			const uint8_t *p = (const uint8_t *)va;
+			if (((uintptr_t)va & (TEST_CLIENT_PAGE - 1u)) != 0u)
+				misaligned++;
+			if (p[0] != 0x11 || p[16383] != 0x22 || p[16384] != 0x33 || p[32767] != 0x44)
+				wrong_bytes++;
+			munmap(va, 32768u);
+		}
+
+		struct macrdna_map_req failing = {
+			.length = 32768u, .prot = PROT_READ | PROT_WRITE, .flags = MACRDNA_MAP_ROLLBACK_UNMAP,
+			.extents = broken, .nextents = 2,
+		};
+		if (macrdna_client_map(cli, &failing, &va) != -MACRDNA_LX_EINVAL)
+			wrong_rc++;
+	}
+	for (unsigned i = 0; i < ALIGN_ROUNDS; i++) {
+		if (held[i])
+			munmap(held[i], 4096u);
+	}
+	const uint64_t after = prot_none_bytes();
+
+	CHECK(failed == 0u, "%u unplaced mappings failed", failed);
+	CHECK(misaligned == 0u, "%u unplaced mappings were not 16 KiB aligned", misaligned);
+	CHECK(wrong_bytes == 0u, "%u unplaced mappings showed the wrong slab bytes", wrong_bytes);
+	CHECK(wrong_rc == 0u, "%u failing stitches did not report -EINVAL", wrong_rc);
+	CHECK(after == before, "unplaced mappings leaked PROT_NONE address space (%llu -> %llu bytes)",
+	      (unsigned long long)before, (unsigned long long)after);
+
+	free(rp.part0);
+	macrdna_client_close(cli);
+	pthread_join(st, NULL);
+	mock_server_destroy(&srv);
+	fake_pool_destroy(&pool);
+}
+
+/* The reservation helper behind unplaced mappings: bad requests, then every shape of length. */
+static void test_reserve_va_contract(void)
+{
+	void *base = NULL;
+	CHECK(macrdna_client_reserve_va(0u, &base) == -MACRDNA_LX_EINVAL, "zero length refused");
+	CHECK(macrdna_client_reserve_va(TEST_CLIENT_PAGE, NULL) == -MACRDNA_LX_EINVAL,
+	      "NULL base_out refused");
+	/* Room for the alignment slack is part of the request: these overflow, or cannot be mapped. */
+	CHECK(macrdna_client_reserve_va(SIZE_MAX, &base) == -MACRDNA_LX_ENOMEM,
+	      "SIZE_MAX refused with -ENOMEM");
+	CHECK(macrdna_client_reserve_va(SIZE_MAX - TEST_CLIENT_PAGE + 1u, &base) == -MACRDNA_LX_ENOMEM,
+	      "length without room for the slack refused with -ENOMEM");
+	CHECK(macrdna_client_reserve_va(SIZE_MAX - TEST_CLIENT_PAGE, &base) == -MACRDNA_LX_ENOMEM,
+	      "unmappable length reported as -ENOMEM");
+	CHECK(base == NULL, "a refused reservation sets no base");
+
+	static const size_t lengths[] = { 1u, 4096u, 16384u, 20000u, 65536u, 3u << 20 };
+	const uint64_t before = prot_none_bytes();
+	unsigned bad_rc = 0, misaligned = 0, short_range = 0;
+	for (unsigned round = 0; round < 16u; round++) {
+		for (size_t i = 0; i < sizeof(lengths) / sizeof(lengths[0]); i++) {
+			void *b = NULL;
+			if (macrdna_client_reserve_va(lengths[i], &b) != 0) {
+				bad_rc++;
+				continue;
+			}
+			if (((uintptr_t)b & (TEST_CLIENT_PAGE - 1u)) != 0u)
+				misaligned++;
+			/* The whole requested range is mapped (an unmapped hole fails with -ENOMEM) ... */
+			if (mprotect(b, lengths[i], PROT_READ | PROT_WRITE) != 0)
+				short_range++;
+			munmap(b, lengths[i]);
+		}
+	}
+	CHECK(bad_rc == 0u, "%u reservations failed", bad_rc);
+	CHECK(misaligned == 0u, "%u reservations were not 16 KiB aligned", misaligned);
+	CHECK(short_range == 0u, "%u reservations did not cover their length", short_range);
+	/* ... and nothing beyond it stays reserved once it is released. */
+	CHECK(prot_none_bytes() == before, "reservations left PROT_NONE address space behind");
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2021,6 +2213,8 @@ int main(void)
 	test_extent_coalescer();
 	test_multiplex_and_framing();
 	test_slab_bundle_and_map();
+	test_reserve_va_contract();
+	test_unplaced_map_is_client_page_aligned();
 	test_sync_timeout_disconnect_and_once();
 	test_concurrent_close_under_active_calls();
 	test_async_idle_and_per_call_timeout();
@@ -2033,7 +2227,7 @@ int main(void)
 	test_telemetry_gfx_target_format();
 
 	if (g_failures == 0) {
-		printf("ALL MACRDNA WIRE v2 OFFLINE TESTS PASSED (14/14 suites)\n");
+		printf("ALL MACRDNA WIRE v2 OFFLINE TESTS PASSED (16/16 suites)\n");
 		return 0;
 	}
 	fprintf(stderr, "MACRDNA WIRE v2 TESTS FAILED (%d failures)\n", g_failures);

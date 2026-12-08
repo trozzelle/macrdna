@@ -74,7 +74,7 @@ Imported targets: `macrdna::metal`, `macrdna::drm`, and, when installed, `macrdn
 
 ## DRM/KFD transport (`macrdna-drm`)
 
-`libmlg_drm` presents Linux DRM and KFD file semantics (`open`, `ioctl`, `mmap`, sysfs topology) over the daemon, and `libdrm_mlg` provides `libdrm` and `libdrm_amdgpu` entry points on top of it. `macrdna/mlg_ext.h` adds placed `MAP_FIXED` mappings into a caller's `PROT_NONE` reservation (for GTT buffers, doorbells, and HDP flush pages) and materialization of the daemon's KFD sysfs tree into a temporary directory. Mesa RADV and `libamdf` are built on this layer.
+`libmlg_drm` presents Linux DRM and KFD file semantics (`open`, `ioctl`, `mmap`, sysfs topology) over the daemon, and `libdrm_mlg` provides `libdrm` and `libdrm_amdgpu` entry points on top of it. `macrdna/mlg_ext.h` adds placed `MAP_FIXED` mappings into a caller's `PROT_NONE` reservation (for GTT buffers, doorbells, and HDP flush pages) and materialization of the daemon's KFD sysfs tree into a temporary directory. Mesa RADV and `libamdf` are built on this layer. Driver mappings are made in 16 KiB pages, also by an `x86_64` client under Rosetta 2: lengths round up to 16 KiB, unplaced mappings start on a 16 KiB boundary, and a `MAP_FIXED` address must be 16 KiB aligned. BAR windows are mapped on `arm64` only; an `x86_64` client gets `EOPNOTSUPP`.
 
 ## Vulkan
 

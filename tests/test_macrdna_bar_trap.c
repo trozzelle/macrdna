@@ -13,6 +13,8 @@
  *      live Instruction-Abort & bounded OOB span chaining,
  *      macrdna_bar_trap_unregister_ctx(), and multi-threaded register/unregister
  *      + live PROT_NONE fault & UAF-drain stress.
+ *   4. Off arm64 (x86_64 under Rosetta 2) no handler can emulate a BAR access, so
+ *      macrdna_bar_trap_register() refuses every region.
  */
 
 #include "macrdna_bar_trap.h"
@@ -1070,6 +1072,31 @@ static void run_live_arm64_suites(void)
 }
 #endif
 
+/* ------------------------------------------------------------------------- */
+/* Test 8: off arm64 no fault handler can serve a BAR region, so none is taken */
+/* ------------------------------------------------------------------------- */
+
+#if !defined(__aarch64__)
+static void test_register_refused_off_arm64(void)
+{
+	struct fake_bar fb = { .expected_bar = 0, .fail_after = -1 };
+	void *page = mmap(NULL, 16384u, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+	CHECK(page != MAP_FAILED, "mmap PROT_NONE page");
+
+	/* The handler decodes ARM64 load/stores only: accepting this region would leave a
+	 * PROT_NONE window that kills the process on first touch instead of failing the map. */
+	CHECK(!macrdna_bar_trap_register((uintptr_t)page, 4096u, 91u, 0u, 0u, fake_mmio, &fb),
+	      "BAR region refused on a host that cannot emulate its accesses");
+
+	uintptr_t va = 1u;
+	uint64_t bytes = 1u;
+	macrdna_bar_trap_unregister(91u, &fb, &va, &bytes);
+	CHECK(va == 0u && bytes == 0u, "the refused region was never recorded");
+
+	munmap(page, 16384u);
+}
+#endif
+
 int main(void)
 {
 	test_gp_single();
@@ -1078,6 +1105,8 @@ int main(void)
 	test_bounded_extents();
 #if defined(__aarch64__)
 	run_live_arm64_suites();
+#else
+	test_register_refused_off_arm64();
 #endif
 
 	if (g_failures == 0) {

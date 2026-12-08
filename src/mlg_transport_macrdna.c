@@ -5,9 +5,14 @@
  * in libmlg_drm/include/mlg_drm.h) over macrdnad's Unix domain socket + lazy
  * SCM_RIGHTS DART slab shm_fds, plus macrdna extensions (macrdna_mlg_ext.h) for
  * libamdf's MAP_FIXED KFD mappings and live KFD sysfs materialization.
+ *
+ * Every mapping is made in 16 KiB client pages (macrdna_client_page.h), also by an x86_64
+ * process under Rosetta 2: lengths round up to a page, MAP_FIXED addresses must be page
+ * aligned and unplaced mappings are handed out page aligned.
  */
 
 #include "macrdna_bar_trap.h"
+#include "macrdna_client_page.h"
 #include "macrdna_kfd_sysfs.h"
 #include "macrdna_mlg_ext.h"
 #include "macrdna_wire.h"
@@ -156,6 +161,18 @@ static int macrdna_mmap_impl(void *fixed_target, int fd, uint64_t offset, uint64
 	const struct macrdna_mmap_extent *ext =
 		(const struct macrdna_mmap_extent *)(rep.part0 + sizeof(resp));
 
+#if !defined(__aarch64__)
+	/* The BAR fault trap emulates ARM64 load/stores only and macrdna_bar_trap_register() refuses
+	 * every region elsewhere, so a BAR window cannot be served here. Fail the mapping before any
+	 * address space is reserved and hand the driver's mapping back. */
+	if (resp.backing == MACRDNA_RANGE_BAR) {
+		free(rep.part0);
+		struct macrdna_lx_munmap_req un = { .handle = resp.handle };
+		(void)macrdna_client_call(cli, MACRDNA_OP_LX_MUNMAP, &un, sizeof(un), NULL, 0);
+		return -MACRDNA_LX_EOPNOTSUPP;
+	}
+#endif
+
 	int mac_prot = 0;
 	if (linux_prot & MLG_LX_PROT_READ)
 		mac_prot |= PROT_READ;
@@ -177,8 +194,16 @@ static int macrdna_mmap_impl(void *fixed_target, int fd, uint64_t offset, uint64
 		if (macrdna_client_map(cli, &mreq, &va) == 0)
 			mapped = va;
 	} else if (resp.backing == MACRDNA_RANGE_BAR) {
-		int mflags = MAP_PRIVATE | MAP_ANON | (fixed_target ? MAP_FIXED : 0);
-		void *base = mmap(fixed_target, (size_t)length, PROT_NONE, mflags, -1, 0);
+		void *base = MAP_FAILED;
+		if (fixed_target) {
+			base = mmap(fixed_target, (size_t)length, PROT_NONE,
+				    MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
+		} else {
+			/* Page aligned like every other unplaced client mapping. */
+			void *va = NULL;
+			if (macrdna_client_reserve_va((size_t)length, &va) == 0)
+				base = va;
+		}
 		if (base != MAP_FAILED && (!fixed_target || base == fixed_target)) {
 			uint64_t dst = 0;
 			bool ok = true;
@@ -427,12 +452,20 @@ static void release_fixed_maps_in_range(uintptr_t start, uintptr_t end)
 
 void *macrdna_mlg_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset)
 {
+	/* MAP_FIXED places at whole client pages, as the kernel of an arm64 process demands. An
+	 * x86_64 process under Rosetta 2 would accept any 4 KiB boundary and map the driver's 16 KiB
+	 * pages onto it. */
+	if ((flags & MAP_FIXED) && ((uintptr_t)addr & (MACRDNA_CLIENT_PAGE_SIZE - 1u)) != 0u) {
+		errno = EINVAL;
+		return MAP_FAILED;
+	}
+
 	/* Anonymous reservations (e.g., PROT_NONE GPUVM VA reservations or
 	 * MAP_FIXED unmap-in-place) go straight to macOS mmap(), releasing
 	 * any tracked KFD/DRM fixed mappings overwritten by MAP_FIXED. */
 	if (fd < 0 || (flags & MAP_ANON)) {
 		if ((flags & MAP_FIXED) && addr && length > 0) {
-			const size_t ps = (size_t)getpagesize();
+			const size_t ps = MACRDNA_CLIENT_PAGE_SIZE;
 			if (length > SIZE_MAX - (ps - 1u)) {
 				errno = ENOMEM;
 				return MAP_FAILED;
@@ -459,7 +492,7 @@ void *macrdna_mlg_mmap(void *addr, size_t length, int prot, int flags, int fd, o
 	if (prot & PROT_WRITE)
 		lprot |= MLG_LX_PROT_WRITE;
 
-	const size_t ps = (size_t)getpagesize();
+	const size_t ps = MACRDNA_CLIENT_PAGE_SIZE;
 	if (length > SIZE_MAX - (ps - 1u)) {
 		errno = ENOMEM;
 		return MAP_FAILED;
@@ -519,7 +552,7 @@ int macrdna_mlg_munmap(void *addr, size_t length)
 		errno = EINVAL;
 		return -1;
 	}
-	const size_t ps = (size_t)getpagesize();
+	const size_t ps = MACRDNA_CLIENT_PAGE_SIZE;
 	if (length > SIZE_MAX - (ps - 1u)) {
 		errno = EINVAL;
 		return -1;
@@ -563,6 +596,10 @@ int macrdna_mlg_munmap(void *addr, size_t length)
 				if (!err)
 					err = r;
 			}
+			/* A record spans whole client pages. munmap(addr, length) below stops short of its
+			 * end when length is not a multiple of a smaller host page (Rosetta 2), so unmap
+			 * the record itself. */
+			(void)munmap(cur->addr, (size_t)cur->span);
 			free(cur);
 		}
 		int ur = munmap(addr, length);

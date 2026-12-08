@@ -19,7 +19,13 @@ extern "C" {
 #endif
 
 /* Drop-in mmap/munmap wrappers for KFD/DRM + anonymous PROT_NONE reservations.
- * Supports MAP_FIXED into caller reservations and superset munmap() teardown. */
+ * Supports MAP_FIXED into caller reservations and superset munmap() teardown.
+ *
+ * Driver mappings are whole 16 KiB pages in every client, an x86_64 process under Rosetta 2
+ * (4 KiB pages) included: lengths round up to 16 KiB, a MAP_FIXED address must be 16 KiB
+ * aligned (EINVAL otherwise), and macrdna_mlg_munmap() releases every page of a mapping
+ * whatever length it is given. Mappings of BAR windows (MMIO) need the arm64 fault trap and
+ * fail with EOPNOTSUPP elsewhere. */
 void *macrdna_mlg_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset);
 int   macrdna_mlg_munmap(void *addr, size_t length);
 
