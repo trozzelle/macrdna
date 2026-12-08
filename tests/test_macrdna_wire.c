@@ -275,6 +275,10 @@ struct mock_server_ctx {
 	uint64_t               bar_val;
 	pthread_t              slow_thread;
 	bool                   slow_started;
+	uint32_t               delayed_next_seq;
+	uint32_t               delayed_release_seq;
+	uint32_t               delayed_sent_seq;
+	bool                   delayed_closed;
 };
 
 static void mock_server_init(struct mock_server_ctx *s, int fd, struct fake_slab_pool *pool)
@@ -315,19 +319,39 @@ static void mock_server_wait_stalls(struct mock_server_ctx *s, unsigned int coun
 	pthread_mutex_unlock(&s->async_lock);
 }
 
+static void mock_server_release_delayed(struct mock_server_ctx *s)
+{
+	pthread_mutex_lock(&s->async_lock);
+	uint32_t target = ++s->delayed_release_seq;
+	pthread_cond_broadcast(&s->state_cv);
+	while (!s->delayed_closed && s->delayed_sent_seq < target)
+		pthread_cond_wait(&s->state_cv, &s->async_lock);
+	pthread_mutex_unlock(&s->async_lock);
+}
+
 struct slow_reply_arg {
-	struct macrdna_peer *peer;
-	uint16_t            op;
-	uint32_t            req_id;
-	uint32_t            val;
-	uint32_t            slab_mask;
-	useconds_t          delay_us;
+	struct mock_server_ctx *srv;
+	struct macrdna_peer    *peer;
+	uint16_t                op;
+	uint32_t                req_id;
+	uint32_t                val;
+	uint32_t                slab_mask;
+	useconds_t              delay_us;
+	uint32_t                seq;
+	bool                    gated;
 };
 
 static void *slow_reply_worker(void *varg)
 {
 	struct slow_reply_arg *a = (struct slow_reply_arg *)varg;
-	usleep(a->delay_us);
+	if (a->gated) {
+		pthread_mutex_lock(&a->srv->async_lock);
+		while (!a->srv->delayed_closed && a->srv->delayed_release_seq < a->seq)
+			pthread_cond_wait(&a->srv->state_cv, &a->srv->async_lock);
+		pthread_mutex_unlock(&a->srv->async_lock);
+	} else {
+		usleep(a->delay_us);
+	}
 	uint32_t out = a->val ^ 0x5A5A5A5Au;
 	struct macrdna_reply_spec rs = {
 		.op        = a->op,
@@ -337,6 +361,13 @@ static void *slow_reply_worker(void *varg)
 		.slab_mask = a->slab_mask,
 	};
 	(void)macrdna_peer_reply(a->peer, &rs);
+	if (a->gated) {
+		pthread_mutex_lock(&a->srv->async_lock);
+		if (a->srv->delayed_sent_seq < a->seq)
+			a->srv->delayed_sent_seq = a->seq;
+		pthread_cond_broadcast(&a->srv->state_cv);
+		pthread_mutex_unlock(&a->srv->async_lock);
+	}
 	free(a);
 	return NULL;
 }
@@ -356,6 +387,8 @@ static void mock_on_disconnect(struct macrdna_peer *peer, int32_t reason, void *
 	(void)reason;
 	struct mock_server_ctx *s = (struct mock_server_ctx *)vctx;
 	pthread_mutex_lock(&s->async_lock);
+	s->delayed_closed = true;
+	pthread_cond_broadcast(&s->state_cv);
 	bool join = s->slow_started;
 	s->slow_started = false;
 	pthread_mutex_unlock(&s->async_lock);
@@ -395,26 +428,48 @@ static void mock_on_request(struct macrdna_peer *peer,
 		uint32_t val = 0;
 		if (hdr->payload_len >= sizeof(val))
 			memcpy(&val, payload, sizeof(val));
+		bool is_gated = (hdr->op == TEST_OP_DELAYED_ECHO || hdr->op == TEST_OP_DELAYED_SLAB);
 		struct slow_reply_arg *a = (struct slow_reply_arg *)calloc(1, sizeof(*a));
+		if (!a) {
+			if (is_gated) {
+				pthread_mutex_lock(&s->async_lock);
+				s->delayed_sent_seq = ++s->delayed_next_seq;
+				pthread_cond_broadcast(&s->state_cv);
+				pthread_mutex_unlock(&s->async_lock);
+			}
+			return;
+		}
+		a->srv       = s;
 		a->peer      = peer;
 		a->op        = hdr->op;
 		a->req_id    = hdr->req_id;
 		a->val       = val;
 		a->slab_mask = (hdr->op == TEST_OP_DELAYED_SLAB && val < FAKE_SLAB_COUNT)
 			       ? (1u << val) : 0u;
-		a->delay_us  = (hdr->op == TEST_OP_SLOW_ECHO) ? 25000u : 120000u;
+		a->gated     = is_gated;
+		a->delay_us  = (hdr->op == TEST_OP_SLOW_ECHO) ? 25000u : 0u;
 		pthread_mutex_lock(&s->async_lock);
 		if (s->slow_started) {
+			if (s->delayed_release_seq < s->delayed_next_seq)
+				s->delayed_release_seq = s->delayed_next_seq;
+			pthread_cond_broadcast(&s->state_cv);
 			pthread_t prev = s->slow_thread;
 			s->slow_started = false;
 			pthread_mutex_unlock(&s->async_lock);
 			pthread_join(prev, NULL);
 			pthread_mutex_lock(&s->async_lock);
 		}
-		if (pthread_create(&s->slow_thread, NULL, slow_reply_worker, a) == 0)
+		if (a->gated)
+			a->seq = ++s->delayed_next_seq;
+		if (pthread_create(&s->slow_thread, NULL, slow_reply_worker, a) == 0) {
 			s->slow_started = true;
-		else
+		} else {
+			if (a->gated && s->delayed_sent_seq < a->seq) {
+				s->delayed_sent_seq = a->seq;
+				pthread_cond_broadcast(&s->state_cv);
+			}
 			free(a);
+		}
 		pthread_mutex_unlock(&s->async_lock);
 		return;
 	}
@@ -1068,8 +1123,8 @@ static void test_async_idle_and_per_call_timeout(void)
 	CHECK(rc == -MACRDNA_LX_ETIMEDOUT, "delayed reply timed out with -ETIMEDOUT (got %d)", rc);
 	CHECK(!macrdna_client_is_gone(cli), "connection preserved after per-call timeout");
 
-	/* Let the late delayed reply arrive and be drained by reader thread */
-	usleep(150000);
+	/* Release the held delayed reply and wait for it to be written before the next RPC */
+	mock_server_release_delayed(&srv);
 
 	/* Subsequent RPC must succeed with intact framing */
 	uint32_t echo_in = 0xDEADBEEFu, echo_out = 0;
@@ -1107,8 +1162,8 @@ static void test_async_idle_and_per_call_timeout(void)
 	      "delayed slab rpc timed out with -ETIMEDOUT (got %d)", rc);
 	CHECK(!macrdna_client_is_gone(cli), "client stays alive after delayed slab timeout");
 
-	/* Wait for late reply carrying slab 2 bundle to arrive and be installed */
-	usleep(160000);
+	/* Release the held late reply carrying slab 2 and wait for it to be written */
+	mock_server_release_delayed(&srv);
 
 	/* Subsequent RPC succeeds with intact framing */
 	echo_in = 0x55AA1234u;
