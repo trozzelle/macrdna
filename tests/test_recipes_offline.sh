@@ -4,9 +4,9 @@
 # recipes (recipes/{llama,sd,loom,gaming}) and for the universal RADV staging the gaming
 # recipe relies on. No network, no GPU, and macrdna itself is not built: the recipes run
 # in --dry-run mode against a mock SDK prefix, run.sh runs against a stub `macrdna` that
-# records its arguments, the gaming installer runs against local fixture archives and a
-# stub Wine, and install-prefix.sh stages throwaway universal dylibs built with the
-# system toolchain.
+# records its arguments, the gaming installer runs against local fixture archives and
+# stub Wine and CrossOver tools, and install-prefix.sh stages throwaway universal dylibs
+# built with the system toolchain.
 
 set -uo pipefail
 
@@ -41,7 +41,7 @@ check() {
 export HOME="$TMP/home"
 mkdir -p "$HOME"
 unset MACRDNA_HOME MACRDNA_APP_SRC_DIR MACRDNA_LIBDRM_MLG_DIR MACRDNA_HRX_PATCH
-unset WINEPREFIX WINEDLLOVERRIDES MACRDNA_WINE_BIN MLG_WSI_OUTPUT MLG_WSI_MODE STUB_EXEC_OUTPUT
+unset WINEPREFIX WINEDLLOVERRIDES MACRDNA_WINE_BIN MLG_WSI_OUTPUT MLG_WSI_MODE STUB_EXEC_OUTPUT CX_BOTTLE CX_BOTTLE_PATH
 unset MACRDNA_DXVK_URL MACRDNA_DXVK_SHA256 MACRDNA_VKD3D_URL MACRDNA_VKD3D_SHA256
 
 # --- 1. Syntax, executability, --help -----------------------------------------
@@ -674,6 +674,170 @@ vkd3d-x86-d3d12core" ]]; then ok "macrdna-wine stages the 32-bit DLLs into syswo
   rm -f "$STUB_WINE_ARGS"
   out="$(MACRDNA_WINE_BIN="$FX/wine" /bin/bash "$FP/apps/gaming/bin/macrdna-wine" game.exe 2>&1)"; rc=$?
   if [[ $rc -eq 0 && "$(head -n 1 "$STUB_WINE_ARGS" 2>/dev/null)" == "game.exe" ]]; then ok "macrdna-wine runs under /bin/bash"; else bad "macrdna-wine runs under /bin/bash (rc=$rc)" "$out"; fi
+
+  # CrossOver. Its `wine` ignores WINEPREFIX and discards WINEDLLOVERRIDES, takes the bottle
+  # from --bottle (else $CX_BOTTLE, else "default") and the overrides from --dll, and only
+  # the `cxbottle` beside it creates bottles. The stand-ins log each call on one line with
+  # every argument in brackets, so the cases compare exact argument lists.
+  CXB="$FX/CrossOver/bin"
+  mkdir -p "$CXB"
+  cat > "$CXB/wine" <<'EOF'
+#!/usr/bin/env bash
+{ printf 'wine'; printf ' [%s]' "$@"; printf '\n'; } >> "${STUB_CX_LOG:?}"
+EOF
+  cat > "$CXB/cxbottle" <<'EOF'
+#!/usr/bin/env bash
+{ printf 'cxbottle'; printf ' [%s]' "$@"; printf '\n'; } >> "${STUB_CX_LOG:?}"
+[[ -z "${STUB_CXBOTTLE_FAIL:-}" ]] || exit 1
+bottle=""
+while (( $# )); do
+  [[ "$1" != --bottle ]] || { bottle="$2"; shift; }
+  shift
+done
+# Like the real tool, create a bottle only where no directory exists yet.
+[[ ! -d "$bottle" ]] || { echo "the '$bottle' bottle already exists" >&2; exit 1; }
+mkdir -p "$bottle/drive_c/windows/system32" "$bottle/drive_c/windows/syswow64"
+: > "$bottle/system.reg"
+EOF
+  chmod +x "$CXB/wine" "$CXB/cxbottle"
+  export STUB_CX_LOG="$FX/crossover.log"
+  # cx_call <tool> [args...]: the line a stand-in logs for that call.
+  cx_call() { printf '%s' "$1"; shift; printf ' [%s]' "$@"; printf '\n'; }
+  # cx_launch [args...]: the installed launcher under the stock /bin/bash with the CrossOver
+  # stand-in as Wine; the caller sets WINEPREFIX, CX_BOTTLE and CX_BOTTLE_PATH.
+  cx_launch() { MACRDNA_WINE_BIN="$CXB/wine" /bin/bash "$FP/apps/gaming/bin/macrdna-wine" "$@"; }
+  # cx_check <description> <exit code> <output> <expected log>: pass when the launcher
+  # succeeded and the stand-ins logged exactly the expected calls.
+  cx_check() {
+    if [[ "$2" -eq 0 && "$(cat "$STUB_CX_LOG")" == "$4" ]]; then ok "$1"; else bad "$1 (rc=$2)" "$3
+$(cat "$STUB_CX_LOG")"; fi
+  }
+  # cx_bottle_skeleton <dir>: a bottle that already exists.
+  cx_bottle_skeleton() { mkdir -p "$1/drive_c/windows/system32" "$1/drive_c/windows/syswow64"; : > "$1/system.reg"; }
+  # staged_dlls <bottle>: d3d11, dxgi, d3d12 and d3d12core from system32, then from syswow64.
+  staged_dlls() {
+    local dir
+    for dir in system32 syswow64; do
+      cat "$1/drive_c/windows/$dir/d3d11.dll" "$1/drive_c/windows/$dir/dxgi.dll" \
+          "$1/drive_c/windows/$dir/d3d12.dll" "$1/drive_c/windows/$dir/d3d12core.dll" 2>/dev/null
+    done
+  }
+  STAGED="dxvk-x64-d3d11
+dxvk-x64-dxgi
+vkd3d-x64-d3d12
+vkd3d-x64-d3d12core
+dxvk-x32-d3d11
+dxvk-x32-dxgi
+vkd3d-x86-d3d12
+vkd3d-x86-d3d12core"
+
+  # A new --bottle path becomes a CrossOver bottle through cxbottle, never wineboot.
+  CX_NEW="$TMP/Games/cx new bottle"
+  : > "$STUB_CX_LOG"
+  out="$(WINEPREFIX="$CX_NEW" cx_launch game.exe -windowed 2>&1)"; rc=$?
+  cx_check "macrdna-wine creates a new CrossOver bottle with cxbottle (never wineboot) and starts Wine with --bottle and --dll" "$rc" "$out" \
+    "$(cx_call cxbottle --bottle "$CX_NEW" --create --template win10_64; cx_call wine --bottle "$CX_NEW" --dll "$OVERRIDES" -- game.exe -windowed)"
+  if [[ "$(staged_dlls "$CX_NEW")" == "$STAGED" ]]; then ok "macrdna-wine stages the 64-bit and 32-bit DLLs into a new CrossOver bottle"; else bad "macrdna-wine stages the 64-bit and 32-bit DLLs into a new CrossOver bottle"; fi
+
+  : > "$STUB_CX_LOG"
+  out="$(WINEPREFIX="$CX_NEW" cx_launch game.exe 2>&1)"; rc=$?
+  cx_check "macrdna-wine leaves an existing CrossOver bottle alone" "$rc" "$out" \
+    "$(cx_call wine --bottle "$CX_NEW" --dll "$OVERRIDES" -- game.exe)"
+
+  : > "$STUB_CX_LOG"
+  out="$(WINEDLLOVERRIDES=mscoree=d WINEPREFIX="$CX_NEW" cx_launch game.exe 2>&1)"; rc=$?
+  cx_check "macrdna-wine keeps the caller's WINEDLLOVERRIDES and hands them to CrossOver with --dll" "$rc" "$out" \
+    "$(cx_call wine --bottle "$CX_NEW" --dll "mscoree=d;$OVERRIDES" -- game.exe)"
+
+  # cxbottle refuses any existing directory: an empty one is replaced, one with files is not touched.
+  CX_EMPTY="$TMP/Games/empty dir"
+  mkdir -p "$CX_EMPTY"
+  : > "$STUB_CX_LOG"
+  out="$(WINEPREFIX="$CX_EMPTY" cx_launch game.exe 2>&1)"; rc=$?
+  cx_check "macrdna-wine turns an empty directory at the bottle path into a CrossOver bottle" "$rc" "$out" \
+    "$(cx_call cxbottle --bottle "$CX_EMPTY" --create --template win10_64; cx_call wine --bottle "$CX_EMPTY" --dll "$OVERRIDES" -- game.exe)"
+
+  CX_FILES="$TMP/Games/not a bottle"
+  mkdir -p "$CX_FILES"; echo keep > "$CX_FILES/save.dat"
+  : > "$STUB_CX_LOG"
+  out="$(WINEPREFIX="$CX_FILES" cx_launch game.exe 2>&1)"; rc=$?
+  if [[ $rc -eq 1 && "$out" == *"not a CrossOver bottle"* && ! -s "$STUB_CX_LOG" && "$(cat "$CX_FILES/save.dat")" == keep ]]; then
+    ok "macrdna-wine refuses to turn a directory with files into a CrossOver bottle"
+  else
+    bad "macrdna-wine refuses to turn a directory with files into a CrossOver bottle (rc=$rc)" "$out"
+  fi
+
+  : > "$STUB_CX_LOG"
+  out="$(STUB_CXBOTTLE_FAIL=1 WINEPREFIX="$TMP/Games/failing" cx_launch game.exe 2>&1)"; rc=$?
+  if [[ $rc -eq 1 && "$out" == *"could not create CrossOver bottle"* &&
+        "$(cat "$STUB_CX_LOG")" == "$(cx_call cxbottle --bottle "$TMP/Games/failing" --create --template win10_64)" ]]; then
+    ok "macrdna-wine stops without starting Wine when cxbottle fails"
+  else
+    bad "macrdna-wine stops without starting Wine when cxbottle fails (rc=$rc)" "$out
+$(cat "$STUB_CX_LOG")"
+  fi
+
+  # An existing bottle is picked by name with CX_BOTTLE, found through CX_BOTTLE_PATH.
+  CX_STORE="$TMP/cx-bottles"
+  cx_bottle_skeleton "$CX_STORE/Steam"
+  mkdir -p "$TMP/cx-no-bottles"
+  : > "$STUB_CX_LOG"
+  out="$(CX_BOTTLE=Steam CX_BOTTLE_PATH="$TMP/cx-no-bottles:$CX_STORE" cx_launch game.exe 2>&1)"; rc=$?
+  cx_check "macrdna-wine runs the CrossOver bottle named by CX_BOTTLE, found through CX_BOTTLE_PATH" "$rc" "$out" \
+    "$(cx_call wine --bottle Steam --dll "$OVERRIDES" -- game.exe)"
+  if [[ "$(staged_dlls "$CX_STORE/Steam")" == "$STAGED" ]]; then ok "macrdna-wine stages the DLLs into the bottle named by CX_BOTTLE"; else bad "macrdna-wine stages the DLLs into the bottle named by CX_BOTTLE"; fi
+
+  : > "$STUB_CX_LOG"
+  out="$(CX_BOTTLE="$CX_STORE/Steam" cx_launch game.exe 2>&1)"; rc=$?
+  cx_check "macrdna-wine takes an absolute CX_BOTTLE as the bottle path" "$rc" "$out" \
+    "$(cx_call wine --bottle "$CX_STORE/Steam" --dll "$OVERRIDES" -- game.exe)"
+
+  : > "$STUB_CX_LOG"
+  out="$(WINEPREFIX="$CX_NEW" CX_BOTTLE=Steam CX_BOTTLE_PATH="$CX_STORE" cx_launch game.exe 2>&1)"; rc=$?
+  cx_check "macrdna-wine prefers the --bottle path over CX_BOTTLE" "$rc" "$out" \
+    "$(cx_call wine --bottle "$CX_NEW" --dll "$OVERRIDES" -- game.exe)"
+
+  : > "$STUB_CX_LOG"
+  out="$(CX_BOTTLE=Missing CX_BOTTLE_PATH="$CX_STORE" cx_launch game.exe 2>&1)"; rc=$?
+  if [[ $rc -eq 0 && "$out" == *"Missing"*"not staged"* && "$(cat "$STUB_CX_LOG")" == "$(cx_call wine --bottle Missing -- game.exe)" ]]; then
+    ok "macrdna-wine warns about a CX_BOTTLE it cannot find and leaves the launch to CrossOver"
+  else
+    bad "macrdna-wine warns about a CX_BOTTLE it cannot find and leaves the launch to CrossOver (rc=$rc)" "$out
+$(cat "$STUB_CX_LOG")"
+  fi
+
+  # Without --bottle and CX_BOTTLE CrossOver uses its "default" bottle, a link to the bottle
+  # that is the default; DLLs are staged into it only once it exists.
+  CX_DEFAULT_TARGET="$TMP/cx-default-target"
+  cx_bottle_skeleton "$CX_DEFAULT_TARGET"
+  mkdir -p "$HOME/Library/Application Support/CrossOver/Bottles"
+  ln -s "$CX_DEFAULT_TARGET" "$HOME/Library/Application Support/CrossOver/Bottles/default"
+  : > "$STUB_CX_LOG"
+  out="$(cx_launch game.exe 2>&1)"; rc=$?
+  cx_check "macrdna-wine runs CrossOver's default bottle without --bottle" "$rc" "$out" \
+    "$(cx_call wine --dll "$OVERRIDES" -- game.exe)"
+  if [[ "$(staged_dlls "$CX_DEFAULT_TARGET")" == "$STAGED" ]]; then ok "macrdna-wine stages the DLLs into CrossOver's default bottle"; else bad "macrdna-wine stages the DLLs into CrossOver's default bottle"; fi
+  : > "$STUB_CX_LOG"
+  out="$(CX_BOTTLE_PATH=":" cx_launch game.exe 2>&1)"; rc=$?
+  cx_check "macrdna-wine falls back to the default CrossOver bottle dir when CX_BOTTLE_PATH has only empty entries" "$rc" "$out" \
+    "$(cx_call wine --dll "$OVERRIDES" -- game.exe)"
+  rm -rf "$HOME/Library"
+  : > "$STUB_CX_LOG"
+  out="$(cx_launch game.exe 2>&1)"; rc=$?
+  cx_check "macrdna-wine creates no bottle and leaves the launch to CrossOver when there is no default bottle" "$rc" "$out" \
+    "$(cx_call wine -- game.exe)"
+
+  : > "$STUB_CX_LOG"
+  out="$(cd "$TMP" && WINEPREFIX="Games/relative bottle" cx_launch game.exe 2>&1)"; rc=$?
+  cx_check "macrdna-wine makes a relative WINEPREFIX an absolute CrossOver bottle path" "$rc" "$out" \
+    "$(cx_call cxbottle --bottle "$TMP/Games/relative bottle" --create --template win10_64; cx_call wine --bottle "$TMP/Games/relative bottle" --dll "$OVERRIDES" -- game.exe)"
+
+  # The same through run.sh, whose --bottle sets WINEPREFIX.
+  CX_VIA="$TMP/Games/cx via run.sh"
+  : > "$STUB_CX_LOG"
+  out="$(/bin/bash "$GAMING_RUN" --prefix "$FP" --wine "$CXB/wine" --bottle "$CX_VIA" game.exe 2>&1)"; rc=$?
+  cx_check "gaming run --bottle --wine reaches CrossOver through macrdna-wine" "$rc" "$out" \
+    "$(cx_call cxbottle --bottle "$CX_VIA" --create --template win10_64; cx_call wine --bottle "$CX_VIA" --dll "$OVERRIDES" -- game.exe)"
 else
   skip "gaming installer fixture tests (zstd and shasum are required)"
 fi

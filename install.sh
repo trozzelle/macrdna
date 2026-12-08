@@ -187,12 +187,15 @@ cleanup_tinygpu_tmp() {
 
 # Verify a TinyGPU.app bundle is Apple-signed by the pinned TeamIdentifier.
 verify_tinygpu_signature() {
-  local app="$1"
+  local app="$1" sig_out
   /usr/bin/codesign --verify --deep --strict "$app" ||
     die "TinyGPU.app failed codesign --verify --deep --strict"
-  if ! /usr/bin/codesign -dv --verbose=2 "$app" 2>&1 | grep -q "TeamIdentifier=${TINYGPU_TEAM_ID}"; then
+  # Capture the whole output before matching it: under pipefail, `codesign ... | grep -q`
+  # fails when grep exits on the match and codesign is killed by SIGPIPE.
+  sig_out="$(/usr/bin/codesign -dv --verbose=2 "$app" 2>&1)" ||
+    die "TinyGPU.app codesign inspection failed"
+  grep -qxF "TeamIdentifier=${TINYGPU_TEAM_ID}" <<<"$sig_out" ||
     die "TinyGPU.app TeamIdentifier mismatch (expected ${TINYGPU_TEAM_ID}); refusing to use it"
-  fi
 }
 
 install_tinygpu_app() {
