@@ -132,6 +132,10 @@ for sig_shell in bash /bin/bash; do
     fail "$sig_shell: verify_tinygpu_signature accepted a different TeamIdentifier"
   fi
   grep -q "TeamIdentifier mismatch" <<<"$sig_out" || fail "$sig_shell: expected a TeamIdentifier mismatch, got: $sig_out"
+  if sig_out="$(verify_signature "$sig_shell" 9YG3G8543N_EXTRA)"; then
+    fail "$sig_shell: verify_tinygpu_signature accepted a substring TeamIdentifier match"
+  fi
+  grep -q "TeamIdentifier mismatch" <<<"$sig_out" || fail "$sig_shell: expected a TeamIdentifier mismatch on suffix, got: $sig_out"
   if sig_out="$(STUB_DV_FAIL=1 verify_signature "$sig_shell" 9YG3G8543N)"; then
     fail "$sig_shell: verify_tinygpu_signature accepted a bundle whose codesign inspection failed"
   fi

@@ -245,7 +245,7 @@ cx_bottle_dir() {
     if [[ -f "$dir/$name/system.reg" ]]; then printf '%s\n' "$dir/$name"; return; fi
     [[ -n "$first" ]] || first="$dir/$name"
   done
-  printf '%s\n' "$first"
+  printf '%s\n' "${first:-$HOME/Library/Application Support/CrossOver/Bottles/$name}"
 }
 
 # cx_bottle is the bottle CrossOver is told to use (empty: its own default); wine_prefix is

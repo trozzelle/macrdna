@@ -194,7 +194,7 @@ verify_tinygpu_signature() {
   # fails when grep exits on the match and codesign is killed by SIGPIPE.
   sig_out="$(/usr/bin/codesign -dv --verbose=2 "$app" 2>&1)" ||
     die "TinyGPU.app codesign inspection failed"
-  grep -qF "TeamIdentifier=${TINYGPU_TEAM_ID}" <<<"$sig_out" ||
+  grep -qxF "TeamIdentifier=${TINYGPU_TEAM_ID}" <<<"$sig_out" ||
     die "TinyGPU.app TeamIdentifier mismatch (expected ${TINYGPU_TEAM_ID}); refusing to use it"
 }
 

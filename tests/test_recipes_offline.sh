@@ -817,6 +817,10 @@ $(cat "$STUB_CX_LOG")"
   cx_check "macrdna-wine runs CrossOver's default bottle without --bottle" "$rc" "$out" \
     "$(cx_call wine --dll "$OVERRIDES" -- game.exe)"
   if [[ "$(staged_dlls "$CX_DEFAULT_TARGET")" == "$STAGED" ]]; then ok "macrdna-wine stages the DLLs into CrossOver's default bottle"; else bad "macrdna-wine stages the DLLs into CrossOver's default bottle"; fi
+  : > "$STUB_CX_LOG"
+  out="$(CX_BOTTLE_PATH=":" cx_launch game.exe 2>&1)"; rc=$?
+  cx_check "macrdna-wine falls back to the default CrossOver bottle dir when CX_BOTTLE_PATH has only empty entries" "$rc" "$out" \
+    "$(cx_call wine --dll "$OVERRIDES" -- game.exe)"
   rm -rf "$HOME/Library"
   : > "$STUB_CX_LOG"
   out="$(cx_launch game.exe 2>&1)"; rc=$?
