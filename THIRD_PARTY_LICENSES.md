@@ -2,7 +2,7 @@
 
 `macrdna`'s original source code in this repository is licensed under the **MIT License** (see [LICENSE](LICENSE)).
 
-Prebuilt `macrdna` binary distributions (`macrdna-<version>-macos-arm64.tar.gz`) and builds linking optional or third-party components include software and firmware governed by the licenses below. Every prebuilt release archive stages full copies of these license texts under `share/macrdna/licenses/` and alongside external firmware under `share/macrdna/firmware/amdgpu/`.
+Prebuilt `macrdna` binary distributions (`macrdna-<version>-macos-arm64.tar.gz` and `macrdna-<version>-macos-arm64.pkg`) and builds linking optional or third-party components include software and firmware governed by the licenses below. Every prebuilt release archive and installer stages full copies of these license texts under `share/macrdna/licenses/` and alongside external firmware under `share/macrdna/firmware/amdgpu/`.
 
 ---
 
@@ -13,7 +13,7 @@ Prebuilt `macrdna` binary distributions (`macrdna-<version>-macos-arm64.tar.gz`)
   - [`lemonade-sdk/mac_linuxgpu`](https://github.com/lemonade-sdk/mac_linuxgpu) (fetched unmodified at pinned commit via `scripts/fetch-mac-linuxgpu.sh`): **MIT OR GPL-2.0-only**, Copyright (c) 2026 Geramy Loveless (`LICENSES/mac_linuxgpu-LICENSE.txt`).
   - Upstream Linux kernel `amdgpu`, `amdkfd`, DRM, TTM, and kernel library helpers compiled into `libmacamgdu-macrdna.a` via `mk/macrdna_lib.mk`: **GPL-2.0-only** and **GPL-2.0 OR MIT** (`LICENSES/GPL-2.0-only.txt`).
 - **Binary Distribution Notice (GPL-2.0-only):** Because `macrdnad` statically links `GPL-2.0-only` Linux kernel source files, distributed `macrdnad` binaries as a combined work are governed by **GNU General Public License version 2.0 only** (`LICENSES/GPL-2.0-only.txt`).
-- **Corresponding Source:** Complete corresponding source for `macrdnad` is available from this repository (tagged at the matching `v<version>` release), `lemonade-sdk/mac_linuxgpu` at the commit pinned in `scripts/fetch-mac-linuxgpu.sh`, and the Linux kernel commit pinned by `mac_linuxgpu`'s `third_party/linux` submodule.
+- **Corresponding Source:** Complete corresponding source for `macrdnad` is available from this repository (tagged at the matching `v<version>` release), `lemonade-sdk/mac_linuxgpu` at the commit pinned in `scripts/fetch-mac-linuxgpu.sh`, and the Linux kernel commit pinned by `mac_linuxgpu`'s `third_party/linux` submodule. In accordance with GPL-2.0 §3(b), the maintainers will also provide a machine-readable copy of the complete corresponding source for any distributed `macrdnad` binary upon request via a GitHub issue on this repository for at least three years from the release date.
 - **Isolation from Other Binaries:** `bin/macrdna`, `bin/macrdna-stat`, and `lib/libmacrdna_metal.dylib` do **not** link `libmacamgdu-macrdna.a` or GPL kernel code; they communicate with `macrdnad` strictly over a local Unix domain socket (Wire v2) or via dynamic loading of runtime libraries.
 
 ---

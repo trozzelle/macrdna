@@ -71,13 +71,13 @@ brew install trozzelle/tap/macrdna
 curl -fsSL https://github.com/trozzelle/macrdna/releases/latest/download/install.sh | sh
 ```
 
-This downloads the release archive, verifies it against `SHA256SUMS`, installs into `~/.local/macrdna`, and links `~/.local/bin/macrdna`. Pass `sh -s -- --prefix /path --version 0.1.0` to customize or `sh -s -- --dry-run` to preview.
+This downloads the release archive, verifies it against `SHA256SUMS`, installs into `~/.local/macrdna`, and links `~/.local/bin/macrdna`. Pass `sh -s -- --prefix /path --version 0.2.0` to customize or `sh -s -- --dry-run` to preview.
 
 <details>
 <summary>Manual tarball install &amp; checksum verification</summary>
 
 ```sh
-VERSION="0.1.0"
+VERSION="0.2.0"
 curl -fSLO "https://github.com/trozzelle/macrdna/releases/download/v${VERSION}/macrdna-${VERSION}-macos-arm64.tar.gz"
 curl -fSLO "https://github.com/trozzelle/macrdna/releases/download/v${VERSION}/SHA256SUMS"
 shasum -a 256 -c SHA256SUMS --ignore-missing
@@ -98,7 +98,7 @@ ln -sfn ~/.local/macrdna/bin/macrdna ~/.local/bin/macrdna
 
 Source install options: `--prefix <dir>`, `--no-deps`, `--no-hip`, `--no-radv`, `--no-hsa`, `--no-symlink`. The installer downloads the pinned `TinyGPU.app`, verifies its SHA-256 and Apple signature (`TeamIdentifier=9YG3G8543N`), and stages a relocatable prefix whose Mach-O load paths are checked with `otool -L`.
 
-> Installing via `install.sh` (`curl`) or Homebrew avoids macOS browser quarantine; if you download an ad-hoc signed release tarball through a browser, clear quarantine with `xattr -dr com.apple.quarantine ~/.local/macrdna`.
+> Official GitHub Release `.pkg` installers and release tarballs are Developer ID signed and Apple notarized. Installing via `install.sh` (`curl`) or Homebrew avoids macOS browser quarantine; if you download an unsigned or custom-built tarball through a browser, clear quarantine with `xattr -dr com.apple.quarantine ~/.local/macrdna`.
 
 ### Uninstall
 
