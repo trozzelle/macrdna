@@ -205,7 +205,7 @@ rocm-sysroot:
 hip: libdrm-mlg
 	@bash scripts/build-hip.sh
 
-radv: libdrm-mlg
+radv: libdrm-mlg metal wsi-metal
 	@bash scripts/build-radv.sh
 
 firmware:

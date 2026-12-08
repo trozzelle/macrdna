@@ -384,6 +384,8 @@ if has_extra "radv"; then
   if [[ -e "$ROOT/build/radv/install/lib/libvulkan_radeon.dylib" ]]; then
     step "Staging Mesa RADV Vulkan ICD"
     stage_exec radv "$ROOT/build/radv/install/lib/libvulkan_radeon.dylib" "lib/libvulkan_radeon.dylib"
+    [[ -f "$ROOT/build/radv/install/lib/libmacrdna_wsi_metal.dylib" ]] && \
+      stage_exec radv "$ROOT/build/radv/install/lib/libmacrdna_wsi_metal.dylib" "lib/libmacrdna_wsi_metal.dylib"
     radv_api="1.4.335"
     if [[ -f "$ROOT/build/radv/install/share/vulkan/icd.d/radeon_icd.json" ]]; then
       parsed_api="$(sed -n 's/.*"api_version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/build/radv/install/share/vulkan/icd.d/radeon_icd.json" | head -n 1)"

@@ -1,0 +1,501 @@
+--- a/src/vulkan/wsi/wsi_common.c
++++ b/src/vulkan/wsi/wsi_common.c
+@@ -3629,11 +3629,20 @@
+       return result;
+ 
+    if (chain->blit.type != WSI_SWAPCHAIN_NO_BLIT) {
++#ifdef __APPLE__
++      /* Align linear staging stride to Metal's linear texture alignment (256 B)
++       * and size to Apple Silicon's 16 KiB VM/DART page granularity for zero-copy
++       * MTLBuffer wrapping. */
+       wsi_configure_buffer_image(chain, pCreateInfo,
++                                 256 /* stride_align */,
++                                 16384 /* size_align */,
++                                 info);
++#else
++      wsi_configure_buffer_image(chain, pCreateInfo,
+                                  1 /* stride_align */,
+                                  1 /* size_align */,
+                                  info);
+-
++#endif
+       info->select_blit_dst_memory_type = wsi_select_host_memory_type;
+       info->select_image_memory_type = wsi_select_device_memory_type;
+       info->create_mem = wsi_create_cpu_buffer_image_mem;
+--- a/src/vulkan/wsi/wsi_common_metal.c
++++ b/src/vulkan/wsi/wsi_common_metal.c
+@@ -1095,6 +1095,381 @@
+    return !wsi_device->sw && !wsi_device->metal.bind_drawable_to_vkimage;
+ }
+ 
++/* ---- macrdna zero-copy Metal CAMetalLayer presenter (lazy dlopen) ---- */
++
++#include <dlfcn.h>
++#include <pthread.h>
++
++#define MACRDNA_WSI_METAL_ABI_VERSION 1u
++#define MACRDNA_WSI_PRESENT_FIFO      0u
++#define MACRDNA_WSI_PRESENT_MAILBOX   1u
++#define MACRDNA_WSI_PRESENT_IMMEDIATE 2u
++
++struct macrdna_wsi_image_desc {
++   void    *cpu_ptr;
++   size_t   map_size;
++   uint32_t width;
++   uint32_t height;
++   uint32_t bytes_per_row;
++   uint32_t vk_format;
++};
++
++struct macrdna_wsi_metal;
++typedef int  (*macrdna_wsi_wait_fence_fn)(void *ctx, uint64_t fence_token, uint64_t timeout_ns);
++typedef void (*macrdna_wsi_release_image_fn)(void *ctx, uint32_t image_index);
++
++struct macrdna_wsi_metal_api {
++   bool attempted;
++   bool loaded;
++   void *handle;
++   uint32_t (*abi_version)(void);
++   int  (*query_layer_extent)(const void *layer, uint32_t *w, uint32_t *h, float *scale);
++   int  (*create)(const void *layer, const struct macrdna_wsi_image_desc *images, uint32_t count,
++                  uint32_t present_mode, macrdna_wsi_wait_fence_fn wait_fn,
++                  macrdna_wsi_release_image_fn release_fn, void *cb_ctx,
++                  struct macrdna_wsi_metal **out);
++   int  (*present)(struct macrdna_wsi_metal *wsi, uint32_t image_index, uint64_t fence_token);
++   void (*destroy)(struct macrdna_wsi_metal *wsi);
++};
++
++static simple_mtx_t macrdna_wsi_load_lock = SIMPLE_MTX_INITIALIZER;
++static struct macrdna_wsi_metal_api macrdna_wsi_api;
++
++static bool
++macrdna_use_metal_wsi(void)
++{
++   const char *mode = getenv("MACRDNA_WSI_MODE");
++   if (mode && mode[0]) {
++      if (strcmp(mode, "metal") == 0)
++         return true;
++      if (strcmp(mode, "scanout") == 0)
++         return false;
++   }
++   return mlg_output_env() == NULL;
++}
++
++static bool
++macrdna_wsi_metal_ensure_loaded(void)
++{
++   simple_mtx_lock(&macrdna_wsi_load_lock);
++   if (macrdna_wsi_api.attempted) {
++      bool ok = macrdna_wsi_api.loaded;
++      simple_mtx_unlock(&macrdna_wsi_load_lock);
++      return ok;
++   }
++   macrdna_wsi_api.attempted = true;
++
++   void *h = NULL;
++   Dl_info dli;
++   if (dladdr((const void *)&macrdna_wsi_metal_ensure_loaded, &dli) && dli.dli_fname) {
++      const char *slash = strrchr(dli.dli_fname, '/');
++      if (slash) {
++         char sibling[1024];
++         size_t dir_len = (size_t)(slash - dli.dli_fname);
++         if (dir_len + sizeof("/libmacrdna_wsi_metal.dylib") < sizeof(sibling)) {
++            memcpy(sibling, dli.dli_fname, dir_len);
++            strcpy(sibling + dir_len, "/libmacrdna_wsi_metal.dylib");
++            h = dlopen(sibling, RTLD_LOCAL | RTLD_LAZY);
++         }
++      }
++   }
++   if (!h)
++      h = dlopen("@loader_path/libmacrdna_wsi_metal.dylib", RTLD_LOCAL | RTLD_LAZY);
++   if (!h)
++      h = dlopen("libmacrdna_wsi_metal.dylib", RTLD_LOCAL | RTLD_LAZY);
++   if (!h) {
++      simple_mtx_unlock(&macrdna_wsi_load_lock);
++      return false;
++   }
++
++   macrdna_wsi_api.abi_version = dlsym(h, "macrdna_wsi_metal_abi_version");
++   macrdna_wsi_api.query_layer_extent = dlsym(h, "macrdna_wsi_metal_query_layer_extent");
++   macrdna_wsi_api.create = dlsym(h, "macrdna_wsi_metal_create");
++   macrdna_wsi_api.present = dlsym(h, "macrdna_wsi_metal_present");
++   macrdna_wsi_api.destroy = dlsym(h, "macrdna_wsi_metal_destroy");
++
++   if (!macrdna_wsi_api.abi_version ||
++       macrdna_wsi_api.abi_version() != MACRDNA_WSI_METAL_ABI_VERSION ||
++       !macrdna_wsi_api.query_layer_extent || !macrdna_wsi_api.create ||
++       !macrdna_wsi_api.present || !macrdna_wsi_api.destroy) {
++      dlclose(h);
++      memset(&macrdna_wsi_api, 0, sizeof(macrdna_wsi_api));
++      macrdna_wsi_api.attempted = true;
++      simple_mtx_unlock(&macrdna_wsi_load_lock);
++      return false;
++   }
++   macrdna_wsi_api.handle = h;
++   macrdna_wsi_api.loaded = true;
++   simple_mtx_unlock(&macrdna_wsi_load_lock);
++   return true;
++}
++
++static const VkFormat macrdna_metal_formats[] = {
++   VK_FORMAT_B8G8R8A8_UNORM,
++   VK_FORMAT_B8G8R8A8_SRGB,
++   VK_FORMAT_R8G8B8A8_UNORM,
++   VK_FORMAT_R8G8B8A8_SRGB,
++   VK_FORMAT_A2B10G10R10_UNORM_PACK32,
++   VK_FORMAT_R16G16B16A16_SFLOAT,
++};
++
++static const VkPresentModeKHR macrdna_metal_present_modes[] = {
++   VK_PRESENT_MODE_FIFO_KHR,
++   VK_PRESENT_MODE_MAILBOX_KHR,
++   VK_PRESENT_MODE_IMMEDIATE_KHR,
++};
++
++struct wsi_macrdna_metal_swapchain {
++   struct wsi_swapchain base;
++   VkIcdSurfaceMetal *surface;
++   VkExtent2D extent;
++   struct macrdna_wsi_metal *presenter;
++   pthread_mutex_t lock;
++   pthread_cond_t cond;
++   bool image_busy[16];
++   uint32_t next_idx;
++   struct wsi_image images[0];
++};
++
++static struct wsi_image *
++wsi_macrdna_metal_get_wsi_image(struct wsi_swapchain *wsi_chain, uint32_t image_index)
++{
++   struct wsi_macrdna_metal_swapchain *chain =
++      (struct wsi_macrdna_metal_swapchain *)wsi_chain;
++   return &chain->images[image_index];
++}
++
++static int
++wsi_macrdna_metal_wait_fence(void *ctx, uint64_t fence_token, uint64_t timeout_ns)
++{
++   struct wsi_macrdna_metal_swapchain *chain =
++      (struct wsi_macrdna_metal_swapchain *)ctx;
++   uint32_t idx = (uint32_t)fence_token;
++   if (idx >= chain->base.image_count)
++      return -EINVAL;
++   VkFence fence = chain->base.fences[idx];
++   if (fence == VK_NULL_HANDLE)
++      return 0;
++   VkResult r = chain->base.wsi->WaitForFences(chain->base.device, 1, &fence,
++                                               VK_TRUE, timeout_ns);
++   return (r == VK_SUCCESS) ? 0 : -ETIMEDOUT;
++}
++
++static void
++wsi_macrdna_metal_release_cb(void *ctx, uint32_t image_index)
++{
++   struct wsi_macrdna_metal_swapchain *chain =
++      (struct wsi_macrdna_metal_swapchain *)ctx;
++   if (image_index >= chain->base.image_count)
++      return;
++   pthread_mutex_lock(&chain->lock);
++   chain->image_busy[image_index] = false;
++   pthread_cond_broadcast(&chain->cond);
++   pthread_mutex_unlock(&chain->lock);
++}
++
++static VkResult
++wsi_macrdna_metal_acquire_next_image(struct wsi_swapchain *wsi_chain,
++                                     const VkAcquireNextImageInfoKHR *info,
++                                     uint32_t *image_index)
++{
++   struct wsi_macrdna_metal_swapchain *chain =
++      (struct wsi_macrdna_metal_swapchain *)wsi_chain;
++   struct timespec abs_ts;
++   bool has_deadline = false;
++   if (info->timeout != 0 && info->timeout != UINT64_MAX) {
++      clock_gettime(CLOCK_REALTIME, &abs_ts);
++      uint64_t add_sec = info->timeout / 1000000000ull;
++      uint64_t add_ns  = info->timeout % 1000000000ull;
++      abs_ts.tv_nsec += (long)add_ns;
++      if (abs_ts.tv_nsec >= 1000000000L) {
++         abs_ts.tv_nsec -= 1000000000L;
++         add_sec++;
++      }
++      abs_ts.tv_sec += (time_t)add_sec;
++      has_deadline = true;
++   }
++
++   pthread_mutex_lock(&chain->lock);
++   for (;;) {
++      for (uint32_t k = 0; k < chain->base.image_count; k++) {
++         uint32_t idx = (chain->next_idx + k) % chain->base.image_count;
++         if (!chain->image_busy[idx]) {
++            chain->image_busy[idx] = true;
++            chain->next_idx = (idx + 1u) % chain->base.image_count;
++            *image_index = idx;
++            pthread_mutex_unlock(&chain->lock);
++            return VK_SUCCESS;
++         }
++      }
++      if (info->timeout == 0) {
++         pthread_mutex_unlock(&chain->lock);
++         return VK_NOT_READY;
++      }
++      if (has_deadline) {
++         if (pthread_cond_timedwait(&chain->cond, &chain->lock, &abs_ts) == ETIMEDOUT) {
++            pthread_mutex_unlock(&chain->lock);
++            return VK_TIMEOUT;
++         }
++      } else {
++         pthread_cond_wait(&chain->cond, &chain->lock);
++      }
++   }
++}
++
++static VkResult
++wsi_macrdna_metal_release_images(struct wsi_swapchain *wsi_chain,
++                                 uint32_t count, const uint32_t *indices)
++{
++   struct wsi_macrdna_metal_swapchain *chain =
++      (struct wsi_macrdna_metal_swapchain *)wsi_chain;
++   pthread_mutex_lock(&chain->lock);
++   for (uint32_t i = 0; i < count; i++) {
++      if (indices[i] < chain->base.image_count)
++         chain->image_busy[indices[i]] = false;
++   }
++   pthread_cond_broadcast(&chain->cond);
++   pthread_mutex_unlock(&chain->lock);
++   return VK_SUCCESS;
++}
++
++static VkResult
++wsi_macrdna_metal_queue_present(struct wsi_swapchain *wsi_chain,
++                                uint32_t image_index,
++                                uint64_t present_id,
++                                const VkPresentRegionKHR *damage)
++{
++   (void)present_id;
++   (void)damage;
++   struct wsi_macrdna_metal_swapchain *chain =
++      (struct wsi_macrdna_metal_swapchain *)wsi_chain;
++   if (image_index >= chain->base.image_count)
++      return VK_ERROR_SURFACE_LOST_KHR;
++
++   int r = macrdna_wsi_api.present(chain->presenter, image_index, (uint64_t)image_index);
++   if (r != 0) {
++      wsi_macrdna_metal_release_cb(chain, image_index);
++      return VK_ERROR_SURFACE_LOST_KHR;
++   }
++
++   uint32_t lw = 0, lh = 0;
++   if (macrdna_wsi_api.query_layer_extent(chain->surface->pLayer, &lw, &lh, NULL) == 0 &&
++       lw > 0 && lh > 0 &&
++       (lw != chain->extent.width || lh != chain->extent.height)) {
++      return VK_SUBOPTIMAL_KHR;
++   }
++   return VK_SUCCESS;
++}
++
++static VkResult
++wsi_macrdna_metal_destroy(struct wsi_swapchain *wsi_chain,
++                          const VkAllocationCallbacks *pAllocator)
++{
++   struct wsi_macrdna_metal_swapchain *chain =
++      (struct wsi_macrdna_metal_swapchain *)wsi_chain;
++   /* Strict reverse teardown: destroy Metal presenter (joins worker, waits GPU,
++    * releases MTLTextures & zero-copy MTLBuffers) BEFORE unmapping GTT slabs. */
++   if (chain->presenter) {
++      macrdna_wsi_api.destroy(chain->presenter);
++      chain->presenter = NULL;
++   }
++   for (uint32_t i = 0; i < chain->base.image_count; i++)
++      wsi_destroy_image(&chain->base, &chain->images[i]);
++   wsi_swapchain_finish(&chain->base);
++   pthread_cond_destroy(&chain->cond);
++   pthread_mutex_destroy(&chain->lock);
++   vk_free(pAllocator, chain);
++   return VK_SUCCESS;
++}
++
++static VkResult
++wsi_macrdna_metal_create_swapchain(VkIcdSurfaceBase *icd_surface, VkDevice device,
++                                   struct wsi_device *wsi_device,
++                                   const VkSwapchainCreateInfoKHR *pCreateInfo,
++                                   const VkAllocationCallbacks *pAllocator,
++                                   struct wsi_swapchain **swapchain_out)
++{
++   if (!macrdna_wsi_metal_ensure_loaded()) {
++      mlg_error("libmacrdna_wsi_metal.dylib not found (install macrdna Metal WSI or set MLG_WSI_OUTPUT)");
++      return VK_ERROR_INITIALIZATION_FAILED;
++   }
++   VkIcdSurfaceMetal *surface = (VkIcdSurfaceMetal *)icd_surface;
++   const uint32_t num_images = CLAMP(MAX2(pCreateInfo->minImageCount, 3u), 3u, 16u);
++   struct wsi_macrdna_metal_swapchain *chain =
++      vk_zalloc(pAllocator, sizeof(*chain) + num_images * sizeof(chain->images[0]),
++                8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
++   if (!chain)
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++
++   pthread_mutex_init(&chain->lock, NULL);
++   pthread_cond_init(&chain->cond, NULL);
++   chain->surface = surface;
++   chain->extent = pCreateInfo->imageExtent;
++
++   struct wsi_cpu_image_params cpu_params = {
++      .base.image_type = WSI_IMAGE_TYPE_CPU,
++   };
++   VkResult result = wsi_swapchain_init(wsi_device, &chain->base, device,
++                                        pCreateInfo, &cpu_params.base, pAllocator);
++   if (result != VK_SUCCESS) {
++      pthread_cond_destroy(&chain->cond);
++      pthread_mutex_destroy(&chain->lock);
++      vk_free(pAllocator, chain);
++      return result;
++   }
++
++   chain->base.destroy = wsi_macrdna_metal_destroy;
++   chain->base.get_wsi_image = wsi_macrdna_metal_get_wsi_image;
++   chain->base.acquire_next_image = wsi_macrdna_metal_acquire_next_image;
++   chain->base.release_images = wsi_macrdna_metal_release_images;
++   chain->base.queue_present = wsi_macrdna_metal_queue_present;
++   chain->base.present_mode = wsi_swapchain_get_present_mode(wsi_device, pCreateInfo);
++   chain->base.image_count = num_images;
++
++   struct macrdna_wsi_image_desc descs[16];
++   memset(descs, 0, sizeof(descs));
++   uint32_t created = 0;
++   for (; created < num_images; created++) {
++      result = wsi_create_image(&chain->base, &chain->base.image_info,
++                                &chain->images[created]);
++      if (result != VK_SUCCESS)
++         goto fail_images;
++      descs[created].cpu_ptr       = chain->images[created].cpu_map;
++      descs[created].map_size      = chain->images[created].sizes[0];
++      descs[created].width         = pCreateInfo->imageExtent.width;
++      descs[created].height        = pCreateInfo->imageExtent.height;
++      descs[created].bytes_per_row = chain->images[created].row_pitches[0];
++      descs[created].vk_format     = (uint32_t)pCreateInfo->imageFormat;
++   }
++
++   uint32_t pmode = MACRDNA_WSI_PRESENT_FIFO;
++   if (chain->base.present_mode == VK_PRESENT_MODE_MAILBOX_KHR)
++      pmode = MACRDNA_WSI_PRESENT_MAILBOX;
++   else if (chain->base.present_mode == VK_PRESENT_MODE_IMMEDIATE_KHR)
++      pmode = MACRDNA_WSI_PRESENT_IMMEDIATE;
++
++   int r = macrdna_wsi_api.create(surface->pLayer, descs, num_images, pmode,
++                                  wsi_macrdna_metal_wait_fence,
++                                  wsi_macrdna_metal_release_cb,
++                                  chain, &chain->presenter);
++   if (r != 0) {
++      mlg_error("macrdna_wsi_metal_create failed: %s (%d)", strerror(-r), r);
++      result = VK_ERROR_INITIALIZATION_FAILED;
++      goto fail_images;
++   }
++   *swapchain_out = &chain->base;
++   return VK_SUCCESS;
++
++fail_images:
++   for (uint32_t i = 0; i < created; i++)
++      wsi_destroy_image(&chain->base, &chain->images[i]);
++   wsi_swapchain_finish(&chain->base);
++   pthread_cond_destroy(&chain->cond);
++   pthread_mutex_destroy(&chain->lock);
++   vk_free(pAllocator, chain);
++   return result;
++}
++
+ /* ---- the attachment, one per process ---- */
+ 
+ static simple_mtx_t attach_lock = SIMPLE_MTX_INITIALIZER;
+@@ -1124,6 +1499,13 @@
+ {
+    static int warned;
+ 
++   if (macrdna_use_metal_wsi()) {
++      *pSupported = macrdna_wsi_metal_ensure_loaded();
++      if (!*pSupported && !p_atomic_xchg(&warned, 1))
++         mlg_error("presenting on macOS display needs libmacrdna_wsi_metal.dylib "
++                   "(or set MLG_WSI_OUTPUT for direct GPU scanout)");
++      return VK_SUCCESS;
++   }
+    *pSupported = mlg_output_env() != NULL;
+    if (!*pSupported && !p_atomic_xchg(&warned, 1))
+       mlg_error("presenting needs MLG_WSI_OUTPUT: the connector of the GPU's display output "
+@@ -1143,8 +1525,17 @@
+    VkIcdSurfaceMetal *metal_surface = (VkIcdSurfaceMetal *)surface;
+    VkSurfaceCapabilitiesKHR *c = &caps->surfaceCapabilities;
+ 
+-   wsi_metal_layer_size(metal_surface->pLayer, &c->currentExtent.width,
+-                        &c->currentExtent.height);
++   if (macrdna_use_metal_wsi() && macrdna_wsi_metal_ensure_loaded()) {
++      if (macrdna_wsi_api.query_layer_extent(metal_surface->pLayer,
++                                             &c->currentExtent.width,
++                                             &c->currentExtent.height, NULL) != 0) {
++         wsi_metal_layer_size(metal_surface->pLayer, &c->currentExtent.width,
++                              &c->currentExtent.height);
++      }
++   } else {
++      wsi_metal_layer_size(metal_surface->pLayer, &c->currentExtent.width,
++                           &c->currentExtent.height);
++   }
+    if (!c->currentExtent.width || !c->currentExtent.height)
+       c->currentExtent.width = c->currentExtent.height = UINT32_MAX;
+    /* One on screen, one waiting for its vblank, one being drawn. */
+@@ -1173,10 +1564,13 @@
+                             uint32_t *pSurfaceFormatCount, VkSurfaceFormatKHR *pSurfaceFormats)
+ {
+    VK_OUTARRAY_MAKE_TYPED(VkSurfaceFormatKHR, out, pSurfaceFormats, pSurfaceFormatCount);
++   const VkFormat *fmts = macrdna_use_metal_wsi() ? macrdna_metal_formats : mlg_formats;
++   const unsigned nfmts = macrdna_use_metal_wsi() ? ARRAY_SIZE(macrdna_metal_formats)
++                                                  : ARRAY_SIZE(mlg_formats);
+ 
+-   for (unsigned i = 0; i < ARRAY_SIZE(mlg_formats); i++) {
++   for (unsigned i = 0; i < nfmts; i++) {
+       vk_outarray_append_typed(VkSurfaceFormatKHR, &out, f) {
+-         f->format = mlg_formats[i];
++         f->format = fmts[i];
+          f->colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+       }
+    }
+@@ -1189,10 +1583,13 @@
+                              VkSurfaceFormat2KHR *pSurfaceFormats)
+ {
+    VK_OUTARRAY_MAKE_TYPED(VkSurfaceFormat2KHR, out, pSurfaceFormats, pSurfaceFormatCount);
++   const VkFormat *fmts = macrdna_use_metal_wsi() ? macrdna_metal_formats : mlg_formats;
++   const unsigned nfmts = macrdna_use_metal_wsi() ? ARRAY_SIZE(macrdna_metal_formats)
++                                                  : ARRAY_SIZE(mlg_formats);
+ 
+-   for (unsigned i = 0; i < ARRAY_SIZE(mlg_formats); i++) {
++   for (unsigned i = 0; i < nfmts; i++) {
+       vk_outarray_append_typed(VkSurfaceFormat2KHR, &out, f) {
+-         f->surfaceFormat.format = mlg_formats[i];
++         f->surfaceFormat.format = fmts[i];
+          f->surfaceFormat.colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+       }
+    }
+@@ -1203,6 +1600,15 @@
+ wsi_mlg_surface_get_present_modes(VkIcdSurfaceBase *surface, struct wsi_device *wsi_device,
+                                   uint32_t *pPresentModeCount, VkPresentModeKHR *pPresentModes)
+ {
++   if (macrdna_use_metal_wsi()) {
++      VK_OUTARRAY_MAKE_TYPED(VkPresentModeKHR, out, pPresentModes, pPresentModeCount);
++      for (unsigned i = 0; i < ARRAY_SIZE(macrdna_metal_present_modes); i++) {
++         vk_outarray_append_typed(VkPresentModeKHR, &out, m) {
++            *m = macrdna_metal_present_modes[i];
++         }
++      }
++      return vk_outarray_status(&out);
++   }
+    /* Every frame is shown, one per vblank. */
+    if (!pPresentModes) {
+       *pPresentModeCount = 1;
+@@ -1800,6 +2206,10 @@
+                                  const VkAllocationCallbacks *pAllocator,
+                                  struct wsi_swapchain **swapchain_out)
+ {
++   if (macrdna_use_metal_wsi()) {
++      return wsi_macrdna_metal_create_swapchain(icd_surface, device, wsi_device,
++                                                pCreateInfo, pAllocator, swapchain_out);
++   }
+    VkIcdSurfaceMetal *surface = (VkIcdSurfaceMetal *)icd_surface;
+    const char *output = mlg_output_env();
+    const char *mode = getenv("MLG_WSI_MODE");
