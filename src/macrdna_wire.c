@@ -8,10 +8,12 @@
  *   - Scoped daemon peer loop with structural two-phase teardown
  *   - Multiplexed (background reader) & sync-only client RPC engine
  *   - Pre-validated MAP_SHARED | MAP_FIXED slab extent stitching with UNMAP / RESTORE_NONE rollback
+ *   - 16 KiB-aligned address space for unplaced mappings, also under Rosetta 2's 4 KiB pages
  *   - Bidirectional Darwin <-> Linux asm-generic errno translation & INT32_MIN-safe formatting
  */
 
 #include "macrdna_wire.h"
+#include "macrdna_client_page.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -1554,6 +1556,43 @@ int32_t macrdna_rpc_once(const char *sock_path, uint32_t timeout_ms, uint16_t op
 	return rc;
 }
 
+/*
+ * Address space for an unplaced mapping. mmap(NULL, ...) is only aligned to the host page, and
+ * an x86_64 process under Rosetta 2 has 4 KiB pages, so the reservation is one client page
+ * longer than asked: its start is rounded up to a client page boundary and the slivers on both
+ * sides are given back, leaving what a plain mmap(NULL, length) would have mapped, aligned.
+ */
+int32_t macrdna_client_reserve_va(size_t length, void **base_out)
+{
+	if (!base_out || length == 0)
+		return -MACRDNA_LX_EINVAL;
+
+	/* The host page, not getpagesize(): macrdna_client_page.h makes that one answer 16 KiB.
+	 * keep is the length in whole host pages, as mmap() would map it. */
+	const size_t host_page = (size_t)sysconf(_SC_PAGESIZE);
+	if (length > SIZE_MAX - (host_page - 1u))
+		return -MACRDNA_LX_ENOMEM;
+	const size_t keep = (length + (host_page - 1u)) & ~(host_page - 1u);
+	if (keep > SIZE_MAX - MACRDNA_CLIENT_PAGE_SIZE)
+		return -MACRDNA_LX_ENOMEM;
+
+	void *raw = mmap(NULL, keep + MACRDNA_CLIENT_PAGE_SIZE, PROT_NONE,
+			 MAP_PRIVATE | MAP_ANON, -1, 0);
+	if (raw == MAP_FAILED)
+		return wire_err_from_sys(errno, false);
+
+	uint8_t *base = (uint8_t *)(((uintptr_t)raw + (MACRDNA_CLIENT_PAGE_SIZE - 1u)) &
+				    ~(uintptr_t)(MACRDNA_CLIENT_PAGE_SIZE - 1u));
+	const size_t head = (size_t)(base - (uint8_t *)raw);
+	if (head > 0u)
+		(void)munmap(raw, head);
+	/* raw is keep + one client page long, so what follows base + keep is that page less head. */
+	(void)munmap(base + keep, MACRDNA_CLIENT_PAGE_SIZE - head);
+
+	*base_out = base;
+	return 0;
+}
+
 static int32_t client_map_impl(struct macrdna_client *cli,
 			       const struct macrdna_map_req *req,
 			       void **va_out)
@@ -1583,7 +1622,10 @@ static int32_t client_map_impl(struct macrdna_client *cli,
 	if (total != req->length)
 		return -MACRDNA_LX_EINVAL;
 
-	/* Fast path: single unplaced extent directly maps the slab shm fd */
+#if !defined(__x86_64__)
+	/* Fast path: a single unplaced extent maps the slab shm fd directly, which lands on a client
+	 * page boundary wherever the host page is a client page. An x86_64 process (Rosetta 2) has
+	 * smaller pages and takes the aligned reservation below. */
 	if (!req->fixed_target && req->nextents == 1) {
 		const struct macrdna_mmap_extent *e = &req->extents[0];
 		void *p = mmap(NULL, (size_t)req->length, req->prot, MAP_SHARED,
@@ -1593,13 +1635,13 @@ static int32_t client_map_impl(struct macrdna_client *cli,
 		*va_out = p;
 		return 0;
 	}
+#endif
 
 	void *base = req->fixed_target;
 	if (!base) {
-		base = mmap(NULL, (size_t)req->length, PROT_NONE,
-			    MAP_PRIVATE | MAP_ANON, -1, 0);
-		if (base == MAP_FAILED)
-			return wire_err_from_sys(errno, false);
+		int32_t rc = macrdna_client_reserve_va((size_t)req->length, &base);
+		if (rc != 0)
+			return rc;
 	}
 
 	uint64_t dst = 0;

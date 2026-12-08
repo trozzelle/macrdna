@@ -589,6 +589,21 @@ bool macrdna_bar_trap_register(uintptr_t va_base, uint64_t length, uint64_t hand
 			      uint32_t bar, uint64_t bar_offset,
 			      macrdna_bar_mmio_fn mmio_rw, void *mmio_ctx)
 {
+#if !defined(__aarch64__)
+	/*
+	 * The fault handler and the instruction emulator it drives exist for arm64 only. A region
+	 * registered anywhere else (x86_64 under Rosetta 2) would stay a PROT_NONE window that kills
+	 * the process on first touch, so refuse it here and let the caller fail the mapping.
+	 */
+	(void)va_base;
+	(void)length;
+	(void)handle;
+	(void)bar;
+	(void)bar_offset;
+	(void)mmio_rw;
+	(void)mmio_ctx;
+	return false;
+#else
 	if (length == 0 || !mmio_rw)
 		return false;
 
@@ -607,6 +622,7 @@ bool macrdna_bar_trap_register(uintptr_t va_base, uint64_t length, uint64_t hand
 
 	pthread_mutex_unlock(&g_trap_lock);
 	return false;
+#endif
 }
 
 void macrdna_bar_trap_unregister(uint64_t handle, void *mmio_ctx,

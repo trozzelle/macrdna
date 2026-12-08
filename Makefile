@@ -147,7 +147,8 @@ ASAN_CXXFLAGS := $(MACOS_MIN_FLAG) -std=c++20 -Wall -Wextra -Werror -O1 -g -fsan
 ASAN_METAL_DYLIB := $(ASAN_DIR)/libmacrdna_metal.dylib
 ASAN_WSI_METAL_DYLIB := $(ASAN_DIR)/libmacrdna_wsi_metal.dylib
 
-.PHONY: FORCE all lib-macrdna macrdna macrdnad macrdna-probe macrdna-stat libmlg-drm libdrm-mlg hsa metal wsi-metal display-agent hip rocm-sysroot radv firmware \
+.PHONY: FORCE all lib-macrdna macrdna macrdnad macrdna-probe macrdna-stat libmlg-drm libdrm-mlg hsa metal wsi-metal display-agent \
+	libdrm-mlg-x86_64 metal-x86_64 wsi-metal-x86_64 test-wire-abi-cross-arch test-client-x86_64 hip rocm-sysroot radv firmware \
 	install dist test-drm test-kfd-lx test-hsa test-hip test-metal-dual test-macrdna-install test test-asan clean
 
 all: macrdna macrdnad macrdna-probe macrdna-stat libdrm-mlg metal
@@ -215,6 +216,34 @@ libdrm-mlg: $(LIBDRM_MLG)/lib/libdrm_mlg.dylib
 hsa: $(HSA_DYLIB)
 metal: $(METAL_DYLIB)
 wsi-metal: $(WSI_METAL_DYLIB)
+libdrm-mlg-x86_64: | $(MLG_LINUX_READY)
+	@$(MAKE) CC="$(CC) -arch x86_64" CXX="$(CXX) -arch x86_64" \
+		LIBDRM_MLG=build/x86_64/libdrm-mlg MLG_DRM_OBJ_DIR=build/x86_64/libmlg_drm libdrm-mlg
+metal-x86_64:
+	@$(MAKE) CC="$(CC) -arch x86_64" CXX="$(CXX) -arch x86_64" \
+		METAL_OUT_DIR=build/x86_64/metal metal
+wsi-metal-x86_64: metal-x86_64
+	@$(MAKE) CC="$(CC) -arch x86_64" CXX="$(CXX) -arch x86_64" \
+		METAL_OUT_DIR=build/x86_64/metal WSI_METAL_OUT_DIR=build/x86_64/wsi-metal wsi-metal
+
+# Wire v2, Linux-file RPC and Linux UAPI layouts are pinned with compile-time asserts, so building the
+# test for both architectures proves they match even where Rosetta 2 cannot run the x86_64 binary. The UAPI
+# headers come from the fetched mac_linuxgpu tree, the ones libmlg_drm builds against.
+WIRE_ABI_CFLAGS := $(MACOS_MIN_FLAG) -std=gnu11 -Wall -Wextra -Werror -Isrc \
+	-I$(MLG_DIR)/libmlg_drm/compat -I$(LINUX_DIR)/include/uapi -idirafter $(MLG_INC)
+
+test-wire-abi-cross-arch: tests/test_macrdna_wire_abi.c src/macrdna_wire.h | $(MLG_LINUX_READY)
+	@mkdir -p build/abi
+	$(CC) -arch arm64 $(WIRE_ABI_CFLAGS) tests/test_macrdna_wire_abi.c -o build/abi/wire_abi_arm64
+	$(CC) -arch x86_64 $(WIRE_ABI_CFLAGS) tests/test_macrdna_wire_abi.c -o build/abi/wire_abi_x86_64
+	./build/abi/wire_abi_arm64 > build/abi/arm64.txt
+	@if arch -x86_64 /usr/bin/true >/dev/null 2>&1; then \
+		./build/abi/wire_abi_x86_64 > build/abi/x86_64.txt && \
+		diff -u build/abi/arm64.txt build/abi/x86_64.txt && \
+		echo "PASS: test-wire-abi-cross-arch (arm64 == x86_64)"; \
+	else \
+		echo "SKIP: Rosetta 2 unavailable; compile-time static_asserts verified both arches"; \
+	fi
 display-agent: build/macrdna-display-agent
 test-drm: build/test_macrdna_drm
 test-kfd-lx: build/test_macrdna_kfd_lx
@@ -239,7 +268,7 @@ build/macrdna_kfd_sysfs.o: src/macrdna_kfd_sysfs.c src/macrdna_kfd_sysfs.h src/m
 	@mkdir -p build
 	$(CC) $(MOD_CFLAGS) -c src/macrdna_kfd_sysfs.c -o $@
 
-build/macrdna_wire.o: src/macrdna_wire.c src/macrdna_wire.h
+build/macrdna_wire.o: src/macrdna_wire.c src/macrdna_wire.h src/macrdna_client_page.h
 	@mkdir -p build
 	$(CC) $(MOD_CFLAGS) -c src/macrdna_wire.c -o $@
 
@@ -316,7 +345,7 @@ $(HSA_OBJ_DIR)/transport_macrdna.o: src/transport_macrdna.cpp src/macrdna_wire.h
 	@mkdir -p $(dir $@)
 	$(CXX) $(HSA_RT_CXXFLAGS) $(HSA_STOP_TOKEN_FLAG) -c $< -o $@
 
-$(HSA_OBJ_DIR)/macrdna_wire.o: src/macrdna_wire.c src/macrdna_wire.h
+$(HSA_OBJ_DIR)/macrdna_wire.o: src/macrdna_wire.c src/macrdna_wire.h src/macrdna_client_page.h
 	@mkdir -p $(dir $@)
 	$(CC) $(HSA_RT_CFLAGS) -c $< -o $@
 
@@ -334,15 +363,17 @@ $(HSA_DYLIB): $(HSA_RT_OBJS)
 	@echo "Built $@ (zero-SIP macrdnad HSA runtime)"
 
 # Path 1: libmlg_drm.dylib + libdrm_mlg.dylib
-$(MLG_DRM_OBJ_DIR)/mlg_drm.o: $(MLG_DIR)/libmlg_drm/src/mlg_drm.c | $(MLG_LINUX_READY)
+# libmlg_drm rounds its mmap() lengths with getpagesize(). macrdna_client_page.h makes that answer the host's
+# 16 KiB page, which an x86_64 client under Rosetta 2 would get as 4 KiB, without touching third_party.
+$(MLG_DRM_OBJ_DIR)/mlg_drm.o: $(MLG_DIR)/libmlg_drm/src/mlg_drm.c src/macrdna_client_page.h | $(MLG_LINUX_READY)
+	@mkdir -p $(dir $@)
+	$(CC) $(MLG_DRM_CFLAGS) -include src/macrdna_client_page.h -c $< -o $@
+
+$(MLG_DRM_OBJ_DIR)/mlg_transport_macrdna.o: src/mlg_transport_macrdna.c src/macrdna_wire.h src/macrdna_bar_trap.h src/macrdna_kfd_sysfs.h src/macrdna_mlg_ext.h src/macrdna_client_page.h | $(MLG_LINUX_READY)
 	@mkdir -p $(dir $@)
 	$(CC) $(MLG_DRM_CFLAGS) -c $< -o $@
 
-$(MLG_DRM_OBJ_DIR)/mlg_transport_macrdna.o: src/mlg_transport_macrdna.c src/macrdna_wire.h src/macrdna_bar_trap.h src/macrdna_kfd_sysfs.h src/macrdna_mlg_ext.h | $(MLG_LINUX_READY)
-	@mkdir -p $(dir $@)
-	$(CC) $(MLG_DRM_CFLAGS) -c $< -o $@
-
-$(MLG_DRM_OBJ_DIR)/macrdna_wire.o: src/macrdna_wire.c src/macrdna_wire.h
+$(MLG_DRM_OBJ_DIR)/macrdna_wire.o: src/macrdna_wire.c src/macrdna_wire.h src/macrdna_client_page.h
 	@mkdir -p $(dir $@)
 	$(CC) $(MOD_CFLAGS) -fPIC -fvisibility=hidden -c $< -o $@
 
@@ -538,7 +569,7 @@ $(ASAN_DIR)/test_macrdna_firmware: tests/test_macrdna_firmware.c src/macrdna_fir
 $(ASAN_DIR)/test_macrdna_kfd_sysfs: tests/test_macrdna_kfd_sysfs.c src/macrdna_kfd_sysfs.c src/macrdna_kfd_sysfs.h src/macrdna_wire.h
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_kfd_sysfs.c src/macrdna_kfd_sysfs.c -o $@
-$(ASAN_DIR)/test_macrdna_wire: tests/test_macrdna_wire.c src/macrdna_wire.c src/macrdna_wire.h
+$(ASAN_DIR)/test_macrdna_wire: tests/test_macrdna_wire.c src/macrdna_wire.c src/macrdna_wire.h src/macrdna_client_page.h
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_wire.c src/macrdna_wire.c -lpthread -o $@
 
@@ -546,29 +577,64 @@ $(ASAN_DIR)/test_tinygpu_bridge_select: tests/test_tinygpu_bridge_select.c src/t
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(ASAN_CFLAGS) tests/test_tinygpu_bridge_select.c src/tinygpu_select.c -lpthread -o $@
 
-$(ASAN_DIR)/test_macrdna_power: tests/test_macrdna_power.c src/macrdna_power_config.c src/macrdnad_power.c src/macrdna_wire.c src/macrdna_power_config.h src/macrdnad_power.h src/macrdna_wire.h
+$(ASAN_DIR)/test_macrdna_power: tests/test_macrdna_power.c src/macrdna_power_config.c src/macrdnad_power.c src/macrdna_wire.c src/macrdna_power_config.h src/macrdnad_power.h src/macrdna_wire.h src/macrdna_client_page.h
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_power.c src/macrdna_power_config.c src/macrdnad_power.c src/macrdna_wire.c -lpthread -o $@
 
-# Gaming DRM suite: the AMDGPU_INFO budget clamps, plus macrdna_mlg_sync_file_watch() driven through
-# libmlg_drm's own sources and a mock transport (the macrdna transport is linked for its extensions;
-# its default transport is never opened).
-GAMING_DRM_ASAN_CFLAGS := $(ASAN_CFLAGS) -DMLG_LX_CLIENT_BUILD \
+# The client mapping suites build libmlg_drm's own sources, with macrdna_client_page.h as libmlg_drm.dylib
+# does, against the macrdna transport: the gaming DRM suite over a mock libmlg_drm transport, the client
+# mmap suite over a mock macrdnad.
+MLG_CLIENT_TEST_FLAGS := -DMLG_LX_CLIENT_BUILD -include src/macrdna_client_page.h \
 	-I$(MLG_DIR)/libmlg_drm/include \
 	-I$(MLG_DIR)/libmlg_drm/compat \
 	-I$(MLG_DIR)/libmlg_drm/src \
 	-I$(LINUX_DIR)/include/uapi \
 	-idirafter $(MLG_INC)
-GAMING_DRM_ASAN_SRCS := tests/test_macrdna_gaming_drm.c \
-	src/macrdnad_gaming.c src/macrdna_slab_pool.c \
+MLG_CLIENT_TEST_SRCS := \
 	src/mlg_transport_macrdna.c src/macrdna_wire.c src/macrdna_bar_trap.c src/macrdna_kfd_sysfs.c \
 	$(MLG_DIR)/libmlg_drm/src/mlg_drm.c \
 	$(MLG_DIR)/linuxu/src/amdgpu-rt/lx_frame.c \
 	$(MLG_DIR)/linuxu/src/amdgpu-rt/lx_describe.c
+MLG_CLIENT_TEST_HDRS := src/macrdna_client_page.h src/macrdna_mlg_ext.h src/macrdna_wire.h \
+	src/macrdna_bar_trap.h src/macrdna_kfd_sysfs.h
+MLG_CLIENT_ASAN_CFLAGS := $(ASAN_CFLAGS) $(MLG_CLIENT_TEST_FLAGS)
 
-$(ASAN_DIR)/test_macrdna_gaming_drm: $(GAMING_DRM_ASAN_SRCS) src/macrdnad_gaming.h src/macrdna_slab_pool.h src/macrdna_mlg_ext.h src/macrdna_wire.h src/macrdna_bar_trap.h src/macrdna_kfd_sysfs.h | $(MLG_LINUX_READY)
+# Gaming DRM suite: the AMDGPU_INFO budget clamps, plus macrdna_mlg_sync_file_watch() driven through
+# libmlg_drm's own sources and a mock transport (the macrdna transport is linked for its extensions;
+# its default transport is never opened).
+GAMING_DRM_ASAN_SRCS := tests/test_macrdna_gaming_drm.c \
+	src/macrdnad_gaming.c src/macrdna_slab_pool.c $(MLG_CLIENT_TEST_SRCS)
+
+$(ASAN_DIR)/test_macrdna_gaming_drm: $(GAMING_DRM_ASAN_SRCS) src/macrdnad_gaming.h src/macrdna_slab_pool.h $(MLG_CLIENT_TEST_HDRS) | $(MLG_LINUX_READY)
 	@mkdir -p $(ASAN_DIR)
-	$(CC) $(GAMING_DRM_ASAN_CFLAGS) $(GAMING_DRM_ASAN_SRCS) -lpthread -o $@
+	$(CC) $(MLG_CLIENT_ASAN_CFLAGS) $(GAMING_DRM_ASAN_SRCS) -lpthread -o $@
+
+# Client mmap suite: 16 KiB lengths and addresses through libmlg_drm and the macrdna transport, against a
+# mock macrdnad on a private socket.
+$(ASAN_DIR)/test_macrdna_client_mmap: tests/test_macrdna_client_mmap.c $(MLG_CLIENT_TEST_SRCS) $(MLG_CLIENT_TEST_HDRS) | $(MLG_LINUX_READY)
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(MLG_CLIENT_ASAN_CFLAGS) tests/test_macrdna_client_mmap.c $(MLG_CLIENT_TEST_SRCS) -lpthread -o $@
+
+# The client mapping contract only shows in a process with 4 KiB pages, which Rosetta 2 gives an x86_64
+# binary. The suites that pin it are built as x86_64 as well, with UBSan (the native ASan runs cover the same
+# sources), and run where Rosetta 2 is installed.
+X86_64_TEST_DIR := build/x86_64/tests
+X86_64_TEST_CFLAGS := -arch x86_64 $(MACOS_MIN_FLAG) -std=gnu11 -Wall -Wextra -Werror -O1 -g \
+	-fsanitize=undefined -fno-omit-frame-pointer -Isrc
+
+test-client-x86_64: | $(MLG_LINUX_READY)
+	@mkdir -p $(X86_64_TEST_DIR)
+	$(CC) $(X86_64_TEST_CFLAGS) tests/test_macrdna_wire.c src/macrdna_wire.c -lpthread -o $(X86_64_TEST_DIR)/test_macrdna_wire
+	$(CC) $(X86_64_TEST_CFLAGS) tests/test_macrdna_bar_trap.c src/macrdna_bar_trap.c -lpthread -o $(X86_64_TEST_DIR)/test_macrdna_bar_trap
+	$(CC) $(X86_64_TEST_CFLAGS) $(MLG_CLIENT_TEST_FLAGS) tests/test_macrdna_client_mmap.c $(MLG_CLIENT_TEST_SRCS) -lpthread -o $(X86_64_TEST_DIR)/test_macrdna_client_mmap
+	@if arch -x86_64 /usr/bin/true >/dev/null 2>&1; then \
+		for t in test_macrdna_wire test_macrdna_bar_trap test_macrdna_client_mmap; do \
+			echo "==> x86_64 $$t"; \
+			./$(X86_64_TEST_DIR)/$$t || exit 1; \
+		done; \
+	else \
+		echo "SKIP: Rosetta 2 unavailable; x86_64 client suites compiled but not run"; \
+	fi
 
 $(ASAN_DIR)/test_macrdna_display_wire: tests/test_macrdna_display_wire.c src/macrdnad_display.c src/macrdna_wire.c src/macrdnad_display.h src/macrdna_wire.h
 	@mkdir -p $(ASAN_DIR)
@@ -696,7 +762,7 @@ $(ASAN_DIR)/cli_%.o: src/cli/%.cpp
 
 ASAN_CLI_OBJS := $(patsubst src/cli/%.cpp,$(ASAN_DIR)/cli_%.o,$(CLI_LIB_SRCS))
 
-$(ASAN_DIR)/macrdna_wire.o: src/macrdna_wire.c src/macrdna_wire.h
+$(ASAN_DIR)/macrdna_wire.o: src/macrdna_wire.c src/macrdna_wire.h src/macrdna_client_page.h
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(ASAN_CFLAGS) -c src/macrdna_wire.c -o $@
 
@@ -741,6 +807,7 @@ ASAN_TEST_BINS := \
 	$(ASAN_DIR)/test_tinygpu_bridge_select \
 	$(ASAN_DIR)/test_macrdna_power \
 	$(ASAN_DIR)/test_macrdna_gaming_drm \
+	$(ASAN_DIR)/test_macrdna_client_mmap \
 	$(ASAN_DIR)/test_macrdna_display_wire \
 	$(ASAN_DIR)/test_macrdna_metal_ring \
 	$(ASAN_DIR)/test_macrdna_metal_offline \
@@ -753,7 +820,7 @@ ASAN_TEST_BINS := \
 	$(ASAN_DIR)/test_macrdna_display_cli \
 	$(ASAN_DIR)/test_macrdna_power_cli
 
-test-asan: $(ASAN_TEST_BINS)
+test-asan: $(ASAN_TEST_BINS) test-wire-abi-cross-arch test-client-x86_64
 	@for bin in $(ASAN_TEST_BINS); do \
 		echo "==> $$bin"; \
 		./$$bin || exit 1; \

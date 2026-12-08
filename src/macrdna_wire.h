@@ -1049,7 +1049,7 @@ struct macrdna_rpc_reply {
 #define MACRDNA_MAP_ROLLBACK_RESTORE_NONE (1u << 0) /* restore PROT_NONE over fixed_target on failure */
 
 struct macrdna_map_req {
-	void                            *fixed_target; /* NULL = reserve VA; non-NULL = MAP_FIXED */
+	void                            *fixed_target; /* NULL = reserve a 16 KiB-aligned VA; non-NULL = MAP_FIXED */
 	uint64_t                         length;       /* total byte length (> 0) */
 	int                              prot;         /* host POSIX PROT_READ | PROT_WRITE */
 	uint32_t                         flags;        /* MACRDNA_MAP_ROLLBACK_* */
@@ -1085,10 +1085,21 @@ int32_t macrdna_rpc_once(const char *sock_path, uint32_t timeout_ms, uint16_t op
 			const void *req, uint32_t req_len,
 			void *resp, uint32_t resp_len);
 
-/* 13. Pre-validated contiguous CPU slab extent stitching via MAP_SHARED | MAP_FIXED. */
+/* 13. Pre-validated contiguous CPU slab extent stitching via MAP_SHARED | MAP_FIXED.
+ *     An unplaced mapping (fixed_target == NULL) starts on a 16 KiB boundary on every host, also
+ *     for an x86_64 process under Rosetta 2 whose own mmap() only aligns to its 4 KiB pages;
+ *     release it with munmap(*va_out, length). A placed mapping lands where fixed_target says. */
 int32_t macrdna_client_map(struct macrdna_client *cli,
 			  const struct macrdna_map_req *req,
 			  void **va_out);
+
+/* 13b. Reserve address space for an unplaced mapping: PROT_NONE, length bytes (rounded up to the
+ *      host page, as mmap() does) starting on a 16 KiB boundary, with nothing else left mapped
+ *      around it. Release it with munmap(*base_out, length).
+ *      Returns 0 with *base_out set, -MACRDNA_LX_EINVAL for a zero length or a NULL base_out,
+ *      -MACRDNA_LX_ENOMEM when length plus one 16 KiB page overflows size_t, or the negative
+ *      Linux wire errno of the failed mmap(). */
+int32_t macrdna_client_reserve_va(size_t length, void **base_out);
 
 /* 14. True once the client transport has disconnected or hit a fatal framing error. */
 bool macrdna_client_is_gone(const struct macrdna_client *cli);
