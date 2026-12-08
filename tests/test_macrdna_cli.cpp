@@ -5,6 +5,7 @@
  * SDK env/prefix formatting, app recipe lifecycle, GPU device spec parsing,
  * and launchd plist rendering.
  */
+#include "cli/json.h"
 #include "cli/macrdna_app.h"
 #include "cli/macrdna_doctor.h"
 #include "cli/macrdna_gpu_state.h"
@@ -62,6 +63,14 @@ static void test_paths_and_sdk_env()
 	      "sdk env missing CMAKE_PREFIX_PATH");
 	CHECK(env.find("export MACRDNA_SOCKET=") != std::string::npos,
 	      "sdk env missing MACRDNA_SOCKET");
+	{
+		fs::create_directories(root / "lib");
+		std::ofstream hsa(root / "lib/libhsa-runtime64.dylib");
+		hsa << "hsa";
+	}
+	std::string env_hsa = format_sdk_env_sh(p);
+	CHECK(env_hsa.find("export MACRDNA_HSA_LIB='" + root.string() + "/lib/libhsa-runtime64.dylib'") != std::string::npos,
+	      "sdk env missing MACRDNA_HSA_LIB");
 	fs::remove_all(root);
 }
 
@@ -767,6 +776,253 @@ static void test_uninstall_args_and_flow()
 	std::fclose(devnull);
 }
 
+static void test_sdk_registration_and_info()
+{
+	char tmpl[] = "/tmp/macrdna_sdk_reg.XXXXXX";
+	char *dir = ::mkdtemp(tmpl);
+	CHECK(dir != nullptr, "mkdtemp failed");
+	if (!dir)
+		return;
+
+	fs::path base(dir);
+	fs::path home     = base / "home";
+	fs::path sys_icd  = base / "sys_icd";
+	fs::path sys_cfg  = base / "sys_cfg" / "sdk.json";
+	fs::path prefix_a = base / "prefix_a";
+	fs::path prefix_b = base / "prefix_b";
+
+	fs::create_directories(home);
+	fs::create_directories(sys_icd);
+	fs::create_directories(prefix_a / "bin");
+	fs::create_directories(prefix_a / "lib/pkgconfig");
+	fs::create_directories(prefix_a / "lib/cmake/macrdna");
+	fs::create_directories(prefix_a / "libexec/macrdna");
+	fs::create_directories(prefix_a / "share/macrdna/rocm-sysroot/opt/rocm-7.0.0");
+	fs::create_directories(prefix_a / "share/vulkan/icd.d");
+	fs::create_directories(prefix_b / "bin");
+	fs::create_directories(prefix_b / "lib");
+	fs::create_directories(prefix_b / "libexec/macrdna");
+
+	auto touch = [](const fs::path &path, const std::string &content) {
+		std::ofstream f(path);
+		f << content;
+	};
+	touch(prefix_a / "bin/macrdna", "bin");
+	touch(prefix_a / "bin/macrdna-hipcc", "hipcc");
+	touch(prefix_a / "lib/libvulkan_radeon.dylib", "vk");
+	touch(prefix_a / "lib/libamdhip64.dylib", "hip");
+	touch(prefix_a / "lib/libhsa-runtime64.dylib", "hsa");
+	touch(prefix_a / "lib/libmlg_drm.dylib", "drm");
+	touch(prefix_a / "lib/libdrm_mlg.dylib", "drm_compat");
+	touch(prefix_a / "lib/libmacrdna_metal.dylib", "metal");
+	touch(prefix_a / "share/macrdna/VERSION", "0.2.0\n");
+	touch(prefix_a / "share/vulkan/icd.d/radeon_icd.json",
+	      "{\n  \"file_format_version\": \"1.0.0\",\n  \"ICD\": { \"api_version\": \"1.4.340\", \"library_path\": \"../../../lib/libvulkan_radeon.dylib\" }\n}\n");
+
+	touch(prefix_b / "bin/macrdna", "bin");
+	touch(prefix_b / "lib/libvulkan_radeon.dylib", "vk_b");
+	touch(prefix_b / "lib/libmacrdna_metal.dylib", "metal_b");
+
+	InstallPaths pa = resolve_install_paths_from_exe((prefix_a / "bin/macrdna").string());
+	InstallPaths pb = resolve_install_paths_from_exe((prefix_b / "bin/macrdna").string());
+
+	SdkRegistrationEnv env;
+	env.home_dir        = home.string();
+	env.system_icd_dirs = {sys_icd.string()};
+	env.system_sdk_json = sys_cfg.string();
+
+	/* 1. InTree refusal without --force */
+	{
+		InstallPaths in_tree;
+		in_tree.mode = LayoutMode::InTree;
+		in_tree.root = (base / "repo").string();
+		SdkRegisterOptions opts;
+		SdkRegisterResult r = register_sdk(in_tree, opts, env);
+		CHECK(r.exit_code == 1 && !r.sdk_json_written && !r.user_icd_written,
+		      "InTree register without --force must fail");
+	}
+
+	/* 2. Installed prefix writes sdk.json + user Vulkan ICD */
+	{
+		SdkRegisterOptions opts;
+		SdkRegisterResult r = register_sdk(pa, opts, env);
+		CHECK(r.exit_code == 0 && r.sdk_json_written && r.user_icd_written && !r.duplicate_icd_skipped,
+		      "Installed register failed: %s", r.message.c_str());
+		CHECK(fs::exists(r.sdk_json_path), "sdk.json not written");
+		CHECK(fs::exists(r.user_icd_path), "user ICD not written");
+
+		std::ifstream sf(r.sdk_json_path);
+		std::string sdata((std::istreambuf_iterator<char>(sf)), std::istreambuf_iterator<char>());
+		macrdna::JsonValue sj;
+		CHECK(macrdna::json_parse(sdata, sj) == 0 && sj.is_object(), "sdk.json invalid JSON");
+		CHECK(sj.find("schema_version") && sj.find("schema_version")->as_int() == 1, "schema_version != 1");
+		CHECK(sj.find("prefix") && sj.find("prefix")->as_string() == pa.root, "sdk.json prefix mismatch");
+		CHECK(sj.find("version") && sj.find("version")->as_string() == "0.2.0", "sdk.json version mismatch");
+		CHECK(sj.find("libs") && sj.find("libs")->find("vulkan") &&
+		      sj.find("libs")->find("vulkan")->as_string() == pa.root + "/lib/libvulkan_radeon.dylib",
+		      "sdk.json libs.vulkan mismatch");
+		CHECK(sj.find("libs") && sj.find("libs")->find("hsa") &&
+		      sj.find("libs")->find("hsa")->as_string() == pa.root + "/lib/libhsa-runtime64.dylib",
+		      "sdk.json libs.hsa mismatch");
+
+		std::ifstream icdf(r.user_icd_path);
+		std::string idata((std::istreambuf_iterator<char>(icdf)), std::istreambuf_iterator<char>());
+		macrdna::JsonValue ij;
+		CHECK(macrdna::json_parse(idata, ij) == 0 && ij.is_object(), "user ICD invalid JSON");
+		const macrdna::JsonValue *icd_obj = ij.find("ICD");
+		CHECK(icd_obj && icd_obj->find("api_version") &&
+		      icd_obj->find("api_version")->as_string() == "1.4.340",
+		      "user ICD api_version mismatch");
+		CHECK(icd_obj && icd_obj->find("library_path") &&
+		      icd_obj->find("library_path")->as_string() == pa.root + "/lib/libvulkan_radeon.dylib",
+		      "user ICD library_path mismatch");
+	}
+
+	/* 3. Duplicate ICD suppression when system ICD points to same canonical library */
+	{
+		touch(sys_icd / "macrdna_radeon_icd.json",
+		      "{\n  \"file_format_version\": \"1.0.0\",\n  \"ICD\": { \"api_version\": \"1.4.340\", \"library_path\": \"" +
+		      pa.root + "/lib/libvulkan_radeon.dylib\" }\n}\n");
+
+		SdkDiscoveryStatus st_dup = inspect_sdk_discovery(pa, env);
+		CHECK(st_dup.duplicate_icd && st_dup.user_icd_matches_prefix && st_dup.system_icd_matches_prefix,
+		      "duplicate_icd must be detected when both user and system ICD point to same lib");
+
+		SdkRegisterOptions opts;
+		SdkRegisterResult r = register_sdk(pa, opts, env);
+		CHECK(r.exit_code == 0 && r.duplicate_icd_skipped && r.removed_redundant_user_icd && !r.user_icd_written,
+		      "duplicate ICD suppression failed: %s", r.message.c_str());
+		CHECK(!fs::exists(home / ".local/share/vulkan/icd.d/macrdna_radeon_icd.json"),
+		      "redundant user ICD must be removed");
+
+		/* --force overrides duplicate suppression */
+		SdkRegisterOptions fopts;
+		fopts.force = true;
+		SdkRegisterResult fr = register_sdk(pa, fopts, env);
+		CHECK(fr.exit_code == 0 && fr.user_icd_written && !fr.duplicate_icd_skipped,
+		      "--force must write user ICD even when system ICD exists");
+		fs::remove(sys_icd / "macrdna_radeon_icd.json");
+	}
+
+	/* 4. Symlink refusal on sdk.json and user ICD */
+	{
+		fs::path decoy = base / "decoy.txt";
+		touch(decoy, "DO_NOT_OVERWRITE");
+		fs::path sdk_path = home / ".config/macrdna/sdk.json";
+		fs::remove(sdk_path);
+		fs::create_symlink(decoy, sdk_path);
+
+		SdkRegisterOptions opts;
+		SdkRegisterResult r = register_sdk(pa, opts, env);
+		CHECK(r.exit_code != 0, "register_sdk must refuse symlinked sdk.json");
+		std::ifstream df(decoy);
+		std::string dcontent((std::istreambuf_iterator<char>(df)), std::istreambuf_iterator<char>());
+		CHECK(dcontent == "DO_NOT_OVERWRITE", "decoy file must not be overwritten through symlink");
+		fs::remove(sdk_path);
+
+		fs::path icd_path = home / ".local/share/vulkan/icd.d/macrdna_radeon_icd.json";
+		fs::remove(icd_path);
+		fs::create_symlink(decoy, icd_path);
+		SdkRegisterResult r2 = register_sdk(pa, opts, env);
+		CHECK(r2.exit_code != 0, "register_sdk must refuse symlinked user ICD");
+		fs::remove(icd_path);
+	}
+
+	/* 5. unregister_sdk respects prefix ownership and --all */
+	{
+		SdkRegisterOptions ropts;
+		CHECK(register_sdk(pa, ropts, env).exit_code == 0, "re-register pa failed");
+
+		/* Unregistering prefix_b must NOT touch prefix_a's files */
+		SdkRegisterOptions uopts;
+		SdkRegisterResult ub = unregister_sdk(pb, uopts, env);
+		CHECK(ub.exit_code == 0 && !ub.sdk_json_removed && !ub.user_icd_removed,
+		      "unregistering unrelated prefix must leave files untouched");
+		CHECK(fs::exists(home / ".config/macrdna/sdk.json"), "pa sdk.json must remain");
+		CHECK(fs::exists(home / ".local/share/vulkan/icd.d/macrdna_radeon_icd.json"), "pa user ICD must remain");
+
+		/* Unregistering prefix_a removes both */
+		SdkRegisterResult ua = unregister_sdk(pa, uopts, env);
+		CHECK(ua.exit_code == 0 && ua.sdk_json_removed && ua.user_icd_removed,
+		      "unregistering matching prefix must remove sdk.json and user ICD");
+		CHECK(!fs::exists(home / ".config/macrdna/sdk.json"), "pa sdk.json should be gone");
+		CHECK(!fs::exists(home / ".local/share/vulkan/icd.d/macrdna_radeon_icd.json"), "pa user ICD should be gone");
+
+		/* Non-macrdna file must never be deleted even with --all */
+		fs::create_directories(home / ".local/share/vulkan/icd.d");
+		touch(home / ".local/share/vulkan/icd.d/macrdna_radeon_icd.json",
+		      "{\"file_format_version\":\"1.0.0\",\"ICD\":{\"library_path\":\"/usr/lib/other_vulkan.dylib\"}}\n");
+		SdkRegisterOptions all_opts;
+		all_opts.all = true;
+		SdkRegisterResult uall = unregister_sdk(pb, all_opts, env);
+		CHECK(uall.exit_code == 0 && !uall.user_icd_removed,
+		      "--all must refuse to delete non-macrdna ICD manifest");
+		CHECK(fs::exists(home / ".local/share/vulkan/icd.d/macrdna_radeon_icd.json"),
+		      "non-macrdna ICD must remain untouched");
+		fs::remove(home / ".local/share/vulkan/icd.d/macrdna_radeon_icd.json");
+	}
+
+	/* 6. format_sdk_info_json with offline and online telemetry */
+	{
+		SdkRegisterOptions ropts;
+		CHECK(register_sdk(pa, ropts, env).exit_code == 0, "register pa for info failed");
+
+		std::string j_off = format_sdk_info_json(pa, env, nullptr);
+		macrdna::JsonValue jo;
+		CHECK(macrdna::json_parse(j_off, jo) == 0 && jo.is_object(), "offline sdk info JSON invalid");
+		CHECK(jo.find("schema_version") && jo.find("schema_version")->as_int() == 1, "info schema_version");
+		CHECK(jo.find("prefix") && jo.find("prefix")->as_string() == pa.root, "info prefix");
+		CHECK(jo.find("daemon") && jo.find("daemon")->find("online") &&
+		      !jo.find("daemon")->find("online")->as_bool(), "offline daemon must report online:false");
+		CHECK(jo.find("discovery") && jo.find("discovery")->find("sdk_json_matches_prefix") &&
+		      jo.find("discovery")->find("sdk_json_matches_prefix")->as_bool(),
+		      "discovery.sdk_json_matches_prefix must be true");
+
+		struct macrdna_telemetry_resp telem{};
+		std::snprintf(telem.product_name, sizeof(telem.product_name), "AMD Radeon AI PRO R9700");
+		telem.gfx_target_version = 120001u;
+		telem.vram_total_bytes = 32ull * 1024ull * 1024ull * 1024ull;
+		std::string j_on = format_sdk_info_json(pa, env, &telem);
+		macrdna::JsonValue jon;
+		CHECK(macrdna::json_parse(j_on, jon) == 0 && jon.is_object(), "online sdk info JSON invalid");
+		const macrdna::JsonValue *dobj = jon.find("daemon");
+		CHECK(dobj && dobj->find("online") && dobj->find("online")->as_bool(), "online daemon flag");
+		CHECK(dobj && dobj->find("product_name") &&
+		      dobj->find("product_name")->as_string() == "AMD Radeon AI PRO R9700",
+		      "online daemon product_name");
+		CHECK(dobj && dobj->find("gfx_target") &&
+		      dobj->find("gfx_target")->as_string() == "gfx1201",
+		      "online daemon gfx_target");
+		CHECK(dobj && dobj->find("vram_total_bytes") &&
+		      dobj->find("vram_total_bytes")->as_int() == static_cast<int64_t>(telem.vram_total_bytes),
+		      "online daemon vram_total_bytes");
+	}
+
+	/* 7. refresh_sdk_registration_if_present updates sdk.json and removes stale user ICD */
+	{
+		fs::remove(prefix_a / "lib/libvulkan_radeon.dylib");
+		CHECK(refresh_sdk_registration_if_present(pa, env) == 0,
+		      "refresh_sdk_registration_if_present failed");
+		CHECK(!fs::exists(home / ".local/share/vulkan/icd.d/macrdna_radeon_icd.json"),
+		      "refresh must remove stale user ICD when RADV is removed");
+		std::ifstream sf(home / ".config/macrdna/sdk.json");
+		std::string sdata((std::istreambuf_iterator<char>(sf)), std::istreambuf_iterator<char>());
+		macrdna::JsonValue sj;
+		CHECK(macrdna::json_parse(sdata, sj) == 0 && sj.find("libs") &&
+		      sj.find("libs")->find("vulkan") == nullptr,
+		      "refresh must drop libs.vulkan from sdk.json after RADV removal");
+
+		/* When sdk.json does not exist, refresh must be a no-op */
+		fs::remove(home / ".config/macrdna/sdk.json");
+		CHECK(refresh_sdk_registration_if_present(pa, env) == 0,
+		      "refresh with absent sdk.json must return 0");
+		CHECK(!fs::exists(home / ".config/macrdna/sdk.json"),
+		      "refresh must not create sdk.json when previously unregistered");
+	}
+
+	fs::remove_all(base);
+}
+
 int main()
 {
 	test_paths_and_sdk_env();
@@ -776,9 +1032,10 @@ int main()
 	test_service_plist_render();
 	test_setup_args_and_flow();
 	test_uninstall_args_and_flow();
+	test_sdk_registration_and_info();
 
 	if (g_failures == 0) {
-		std::printf("ALL MACRDNA CLI OFFLINE TESTS PASSED (7/7 suites)\n");
+		std::printf("ALL MACRDNA CLI OFFLINE TESTS PASSED (8/8 suites)\n");
 		return 0;
 	}
 	std::fprintf(stderr, "MACRDNA CLI TESTS FAILED (%d failures)\n", g_failures);
