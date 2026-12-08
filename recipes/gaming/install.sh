@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
-# recipes/gaming/install.sh — fetch pinned DXVK and vkd3d-proton release DLLs
-# and install the macrdna-wine launcher into <prefix>/apps/gaming/bin/.
+# recipes/gaming/install.sh — fetch pinned DXVK and vkd3d-proton release DLLs, build a
+# pinned universal (arm64 + x86_64) Khronos Vulkan loader, and install the macrdna-wine
+# launcher into <prefix>/apps/gaming/bin/.
 #
 # Consumes only an installed MacRDNA SDK prefix; never reads a source or build tree.
 
@@ -15,33 +16,46 @@ DXVK_SHA256="${MACRDNA_DXVK_SHA256:-7ee0bef415910c943d3bda47d9d6821b9c8ca7a74f1e
 VKD3D_VERSION="2.14.1"
 VKD3D_URL="${MACRDNA_VKD3D_URL:-https://github.com/HansKristian-Work/vkd3d-proton/releases/download/v${VKD3D_VERSION}/vkd3d-proton-${VKD3D_VERSION}.tar.zst}"
 VKD3D_SHA256="${MACRDNA_VKD3D_SHA256:-ac70ccfe01d610b51ca67a0a44e4f24f5da29c665facc0c2faf47e0818d23168}"
+VULKAN_LOADER_VERSION="1.4.363.0"
+VULKAN_HEADERS_URL="${MACRDNA_VULKAN_HEADERS_URL:-https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/vulkan-sdk-${VULKAN_LOADER_VERSION}.tar.gz}"
+VULKAN_HEADERS_SHA256="${MACRDNA_VULKAN_HEADERS_SHA256:-4a078be12bef21cfebc09d878b77a63cff9d68f899254a0b00d0e37ef73e7f7e}"
+VULKAN_LOADER_URL="${MACRDNA_VULKAN_LOADER_URL:-https://github.com/KhronosGroup/Vulkan-Loader/archive/refs/tags/vulkan-sdk-${VULKAN_LOADER_VERSION}.tar.gz}"
+VULKAN_LOADER_SHA256="${MACRDNA_VULKAN_LOADER_SHA256:-941eff558fc74f248745fb7df367640cf89a8457f216dae498a74ae14b6ba6f7}"
 # Client libraries a Wine process loads from the SDK; Rosetta 2 (x86_64) Wine needs an
 # x86_64 slice in each of them.
 CLIENT_LIBS=(libvulkan_radeon libmacrdna_wsi_metal libdrm_mlg libmlg_drm libmacrdna_metal)
 
 usage() {
   cat <<EOF
-Usage: install.sh [--prefix <dir>] [--reconfigure] [--dry-run] [-h|--help]
+Usage: install.sh [--prefix <dir>] [--reconfigure] [--dry-run] [--no-vulkan-loader] [-h|--help]
 
-Stage pinned DXVK v${DXVK_VERSION} and vkd3d-proton v${VKD3D_VERSION} DLLs (SHA-256 verified)
-and install the macrdna-wine launcher into <prefix>/apps/$APP/bin/.
+Stage pinned DXVK v${DXVK_VERSION} and vkd3d-proton v${VKD3D_VERSION} DLLs (SHA-256 verified),
+build the pinned Khronos Vulkan-Loader v${VULKAN_LOADER_VERSION} as a universal (arm64 + x86_64)
+libvulkan.1.dylib into <prefix>/apps/$APP/lib/, and install the macrdna-wine launcher into
+<prefix>/apps/$APP/bin/.
 
 Options:
-  --prefix <dir>   MacRDNA SDK prefix (default: \$MACRDNA_HOME or ~/.local/macrdna)
-  --reconfigure    re-download and re-extract DXVK and vkd3d-proton archives
-  --dry-run        validate the SDK prefix and print the plan; change nothing
-  -h, --help       show this help
+  --prefix <dir>       MacRDNA SDK prefix (default: \$MACRDNA_HOME or ~/.local/macrdna)
+  --reconfigure        re-download and re-extract the archives
+  --dry-run            validate the SDK prefix and print the plan; change nothing
+  --no-vulkan-loader   skip building the universal Vulkan loader
+  -h, --help           show this help
 
 Environment:
   MACRDNA_HOME          default SDK prefix
   MACRDNA_APP_SRC_DIR   archive cache directory (default: ~/.cache/macrdna/src/$APP)
   MACRDNA_DXVK_URL, MACRDNA_VKD3D_URL
+  MACRDNA_VULKAN_HEADERS_URL, MACRDNA_VULKAN_LOADER_URL
                         archive locations (a mirror or a file:// URL)
   MACRDNA_DXVK_SHA256, MACRDNA_VKD3D_SHA256
+  MACRDNA_VULKAN_HEADERS_SHA256, MACRDNA_VULKAN_LOADER_SHA256
                         SHA-256 the archives must match (default: the pinned releases;
                         set them together with a different archive URL)
+  MACOS_MIN_VERSION     deployment target of the Vulkan loader (default:
+                        \$MACOSX_DEPLOYMENT_TARGET or 15.0)
 
-Needs: curl, tar, shasum and zstd (brew install zstd).
+Needs: curl, tar, shasum and zstd (brew install zstd); the Vulkan loader build also needs
+cmake (brew install cmake), lipo, install_name_tool, codesign and the Xcode command line tools.
 EOF
 }
 
@@ -54,6 +68,7 @@ usage_error() { printf 'install.sh (%s): %s (see --help)\n' "$APP" "$*" >&2; exi
 PREFIX="${MACRDNA_HOME:-$HOME/.local/macrdna}"
 dry_run=0
 reconfigure=0
+build_vulkan_loader=1
 while (( $# )); do
   case "$1" in
     --prefix)
@@ -62,6 +77,7 @@ while (( $# )); do
     --prefix=*) PREFIX="${1#--prefix=}"; [[ -n "$PREFIX" ]] || usage_error "--prefix needs a directory"; shift ;;
     --reconfigure) reconfigure=1; shift ;;
     --dry-run) dry_run=1; shift ;;
+    --no-vulkan-loader) build_vulkan_loader=0; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage_error "unknown argument: $1" ;;
   esac
@@ -69,8 +85,12 @@ done
 
 [[ "$DXVK_SHA256" =~ ^[0-9a-fA-F]{64}$ ]] || usage_error "MACRDNA_DXVK_SHA256 must be a SHA-256 digest (64 hex digits)"
 [[ "$VKD3D_SHA256" =~ ^[0-9a-fA-F]{64}$ ]] || usage_error "MACRDNA_VKD3D_SHA256 must be a SHA-256 digest (64 hex digits)"
+[[ "$VULKAN_HEADERS_SHA256" =~ ^[0-9a-fA-F]{64}$ ]] || usage_error "MACRDNA_VULKAN_HEADERS_SHA256 must be a SHA-256 digest (64 hex digits)"
+[[ "$VULKAN_LOADER_SHA256" =~ ^[0-9a-fA-F]{64}$ ]] || usage_error "MACRDNA_VULKAN_LOADER_SHA256 must be a SHA-256 digest (64 hex digits)"
 DXVK_SHA256="$(printf '%s' "$DXVK_SHA256" | tr 'A-F' 'a-f')"
 VKD3D_SHA256="$(printf '%s' "$VKD3D_SHA256" | tr 'A-F' 'a-f')"
+VULKAN_HEADERS_SHA256="$(printf '%s' "$VULKAN_HEADERS_SHA256" | tr 'A-F' 'a-f')"
+VULKAN_LOADER_SHA256="$(printf '%s' "$VULKAN_LOADER_SHA256" | tr 'A-F' 'a-f')"
 
 case "$PREFIX" in /*) ;; *) PREFIX="$PWD/$PREFIX" ;; esac
 PREFIX="${PREFIX%/}"
@@ -78,6 +98,8 @@ PREFIX="${PREFIX%/}"
 CACHE="${MACRDNA_APP_SRC_DIR:-$HOME/.cache/macrdna/src/$APP}"
 DEST="$PREFIX/apps/$APP/bin"
 DLL_ROOT="$PREFIX/apps/$APP/dlls"
+LIB_ROOT="$PREFIX/apps/$APP/lib"
+MACOS_MIN_VERSION="${MACOS_MIN_VERSION:-${MACOSX_DEPLOYMENT_TARGET:-15.0}}"
 ICD="$PREFIX/share/vulkan/icd.d/radeon_icd.json"
 
 [[ -f "$ICD" ]] ||
@@ -110,11 +132,13 @@ if (( ${#x86_gaps[@]} )); then
 fi
 
 missing_tools=()
-for tool in curl tar shasum zstd; do
+build_tools=(curl tar shasum zstd)
+(( ! build_vulkan_loader )) || build_tools+=(cmake lipo install_name_tool codesign)
+for tool in "${build_tools[@]}"; do
   command -v "$tool" >/dev/null 2>&1 || missing_tools+=("$tool")
 done
 if (( ${#missing_tools[@]} )); then
-  tools_msg="required tool(s) not found: ${missing_tools[*]} (zstd: brew install zstd)"
+  tools_msg="required tool(s) not found: ${missing_tools[*]} (brew install zstd cmake; lipo, install_name_tool and codesign come with the Xcode command line tools; --no-vulkan-loader skips the loader build)"
   if (( dry_run )); then warn "$tools_msg; an install would stop here"; else die "$tools_msg"; fi
 fi
 
@@ -128,8 +152,15 @@ if (( dry_run )); then
   note "              sha256 $DXVK_SHA256"
   note "vkd3d-proton: v$VKD3D_VERSION ($VKD3D_URL)"
   note "              sha256 $VKD3D_SHA256"
+  if (( build_vulkan_loader )); then
+    note "vulkan-headers: v$VULKAN_LOADER_VERSION ($VULKAN_HEADERS_URL)"
+    note "              sha256 $VULKAN_HEADERS_SHA256"
+    note "vulkan-loader: v$VULKAN_LOADER_VERSION ($VULKAN_LOADER_URL)"
+    note "              sha256 $VULKAN_LOADER_SHA256"
+  fi
   note "install bin:  $DEST/macrdna-wine"
   note "install dlls: $DLL_ROOT/{dxvk,vkd3d-proton}"
+  if (( build_vulkan_loader )); then note "install lib:  $LIB_ROOT/libvulkan.1.dylib"; fi
   exit 0
 fi
 
@@ -174,6 +205,14 @@ step "Fetching vkd3d-proton v$VKD3D_VERSION"
 vkd3d_zst="$CACHE/vkd3d-proton-${VKD3D_VERSION}.tar.zst"
 fetch_verified "vkd3d-proton" "$VKD3D_URL" "$vkd3d_zst" "$VKD3D_SHA256"
 
+if (( build_vulkan_loader )); then
+  step "Fetching Vulkan-Headers and Vulkan-Loader v$VULKAN_LOADER_VERSION"
+  vk_headers_tgz="$CACHE/vulkan-headers-${VULKAN_LOADER_VERSION}.tar.gz"
+  vk_loader_tgz="$CACHE/vulkan-loader-${VULKAN_LOADER_VERSION}.tar.gz"
+  fetch_verified "Vulkan-Headers" "$VULKAN_HEADERS_URL" "$vk_headers_tgz" "$VULKAN_HEADERS_SHA256"
+  fetch_verified "Vulkan-Loader" "$VULKAN_LOADER_URL" "$vk_loader_tgz" "$VULKAN_LOADER_SHA256"
+fi
+
 step "Extracting DLLs into $DLL_ROOT"
 mkdir -p "$DEST" "$DLL_ROOT"
 rm -rf "$DLL_ROOT/dxvk" "$DLL_ROOT/vkd3d-proton"
@@ -185,6 +224,60 @@ zstd -dc "$vkd3d_zst" | tar -xf - --strip-components=1 -C "$DLL_ROOT/vkd3d-proto
 for dll in dxvk/x64/d3d11.dll dxvk/x64/dxgi.dll vkd3d-proton/x64/d3d12.dll; do
   [[ -f "$DLL_ROOT/$dll" ]] || die "unexpected archive layout: $DLL_ROOT/$dll is missing after extraction"
 done
+
+if (( build_vulkan_loader )); then
+  step "Building universal Vulkan loader v$VULKAN_LOADER_VERSION into $LIB_ROOT"
+  vk_build_tmp="$(mktemp -d "${TMPDIR:-/tmp}/macrdna-vkloader.XXXXXX")"
+  tmp_paths+=("$vk_build_tmp")
+  # vk_run <failure message> <command...>: run quietly, show the output only on failure.
+  vk_run() {
+    local what="$1"; shift
+    "$@" >"$vk_build_tmp/last.log" 2>&1 || { cat "$vk_build_tmp/last.log" >&2; die "$what"; }
+  }
+  mkdir -p "$vk_build_tmp/headers-src" "$vk_build_tmp/loader-src"
+  tar -xzf "$vk_headers_tgz" --strip-components=1 -C "$vk_build_tmp/headers-src" ||
+    die "could not extract $vk_headers_tgz"
+  tar -xzf "$vk_loader_tgz" --strip-components=1 -C "$vk_build_tmp/loader-src" ||
+    die "could not extract $vk_loader_tgz"
+
+  note "installing the Vulkan headers"
+  vk_run "could not configure Vulkan-Headers" \
+    cmake -S "$vk_build_tmp/headers-src" -B "$vk_build_tmp/headers-build" \
+      -DCMAKE_INSTALL_PREFIX="$vk_build_tmp/hdr" \
+      -DVULKAN_HEADERS_ENABLE_TESTS=OFF -DVULKAN_HEADERS_ENABLE_MODULE=OFF
+  vk_run "could not install Vulkan-Headers" cmake --install "$vk_build_tmp/headers-build"
+
+  for vk_arch in arm64 x86_64; do
+    note "building the $vk_arch slice"
+    vk_run "could not configure Vulkan-Loader ($vk_arch)" \
+      cmake -S "$vk_build_tmp/loader-src" -B "$vk_build_tmp/build-$vk_arch" \
+        -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=Darwin \
+        -DCMAKE_SYSTEM_PROCESSOR="$vk_arch" -DCMAKE_OSX_ARCHITECTURES="$vk_arch" \
+        -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOS_MIN_VERSION" \
+        -DCMAKE_PREFIX_PATH="$vk_build_tmp/hdr" \
+        -DBUILD_TESTS=OFF -DLOADER_USE_UNSAFE_FILE_SEARCH=OFF
+    vk_run "could not build Vulkan-Loader ($vk_arch)" \
+      cmake --build "$vk_build_tmp/build-$vk_arch" --target vulkan \
+        -j"$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+    [[ -f "$vk_build_tmp/build-$vk_arch/loader/libvulkan.1.dylib" ]] ||
+      die "unexpected Vulkan-Loader build layout: build-$vk_arch/loader/libvulkan.1.dylib is missing"
+  done
+
+  mkdir -p "$LIB_ROOT"
+  vk_lib_tmp="$LIB_ROOT/libvulkan.1.dylib.tmp"
+  tmp_paths+=("$vk_lib_tmp")
+  lipo -create \
+    "$vk_build_tmp/build-arm64/loader/libvulkan.1.dylib" \
+    "$vk_build_tmp/build-x86_64/loader/libvulkan.1.dylib" \
+    -output "$vk_lib_tmp" || die "could not combine the Vulkan loader slices with lipo"
+  install_name_tool -id "@rpath/libvulkan.1.dylib" "$vk_lib_tmp" ||
+    die "could not set the Vulkan loader install name"
+  codesign --force --sign - "$vk_lib_tmp" >/dev/null 2>&1 ||
+    die "could not ad-hoc sign the Vulkan loader"
+  chmod 755 "$vk_lib_tmp"
+  mv -f "$vk_lib_tmp" "$LIB_ROOT/libvulkan.1.dylib"
+  ln -sf libvulkan.1.dylib "$LIB_ROOT/libvulkan.dylib"
+fi
 
 step "Installing macrdna-wine launcher into $DEST/macrdna-wine"
 launcher_tmp="$DEST/macrdna-wine.tmp"
@@ -202,9 +295,42 @@ export PATH="$PATH:${HOMEBREW_PREFIX:+$HOMEBREW_PREFIX/bin:}/opt/homebrew/bin:/u
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 DLL_ROOT="$APP_ROOT/dlls"
+LIB_ROOT="$APP_ROOT/lib"
 
 die() { echo "macrdna-wine: $*" >&2; exit 1; }
 warn() { echo "macrdna-wine: warning: $*" >&2; }
+
+# dylib_has_arch <path> <arch>: <path> is a file with a <arch> slice (any file when lipo
+# is not available to tell).
+dylib_has_arch() {
+  local archs
+  [[ -f "$1" ]] || return 1
+  command -v lipo >/dev/null 2>&1 || return 0
+  archs="$(lipo -archs "$1" 2>/dev/null)" || return 1
+  case " $archs " in *" $2 "*) return 0 ;; esac
+  return 1
+}
+
+# find_vulkan_loader <arch>: the first Khronos libvulkan.1.dylib with a <arch> slice among
+# the staged one, the SDK prefix, $VULKAN_SDK and the usual install directories.
+find_vulkan_loader() {
+  local cand
+  for cand in \
+    "$LIB_ROOT/libvulkan.1.dylib" \
+    "$APP_ROOT/../../lib/libvulkan.1.dylib" \
+    "${VULKAN_SDK:+$VULKAN_SDK/lib/libvulkan.1.dylib}" \
+    "/usr/local/lib/libvulkan.1.dylib" \
+    "/opt/homebrew/lib/libvulkan.1.dylib"; do
+    if dylib_has_arch "$cand" "$1"; then printf '%s\n' "$cand"; return 0; fi
+  done
+  return 0
+}
+
+# cx_env_quote <string>: the string in single quotes, as Perl's shellwords reads it.
+cx_env_quote() {
+  local s="$1" sq="'" rep="'\\''"
+  printf "'%s'" "${s//"$sq"/$rep}"
+}
 
 wine_bin="${MACRDNA_WINE_BIN:-}"
 if [[ -z "$wine_bin" ]]; then
@@ -306,12 +432,44 @@ if [[ -d "$sys32" ]]; then
   export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+${WINEDLLOVERRIDES};}d3d8,d3d9,d3d10core,d3d11,d3d12,d3d12core,dxgi=n,b"
 fi
 
-# CrossOver's wine takes the bottle and the DLL overrides as options; `--` ends them.
+# CrossOver's wine takes the bottle, the DLL overrides and the environment as options; `--`
+# ends them. CrossOver applies --env after it has read the bottle's cxbottle.conf, so
+# CX_GRAPHICS_BACKEND=dxvk here wins over a bottle set to d3dmetal without editing it. The
+# caller's CX_GRAPHICS_BACKEND and CX_LIBVULKAN are kept, and a CX_ENV goes last so it
+# still overrides these.
 if (( is_crossover )); then
+  # CrossOver loads libvulkan into its wineloader, so the loader needs that architecture.
+  cx_loader_arch="x86_64"
+  cx_wineloader="$(dirname "$wine_bin")/wineloader"
+  if [[ -f "$cx_wineloader" ]] && command -v lipo >/dev/null 2>&1; then
+    cx_wineloader_archs="$(lipo -archs "$cx_wineloader" 2>/dev/null || true)"
+    case " $cx_wineloader_archs " in
+      *" x86_64 "*) ;;
+      *" arm64 "*) cx_loader_arch="arm64" ;;
+    esac
+  fi
+  cx_libvulkan="${CX_LIBVULKAN:-}"
+  [[ -n "$cx_libvulkan" ]] || cx_libvulkan="$(find_vulkan_loader "$cx_loader_arch")"
+  if [[ -z "$cx_libvulkan" ]]; then
+    warn "no $cx_loader_arch Khronos libvulkan.1.dylib found; CrossOver falls back to MoltenVK.
+    Run 'macrdna app install gaming' to build one or set CX_LIBVULKAN to one."
+  fi
+  cx_graphics_backend="${CX_GRAPHICS_BACKEND:-dxvk}"
+  export CX_GRAPHICS_BACKEND="$cx_graphics_backend"
+  [[ -z "$cx_libvulkan" ]] || export CX_LIBVULKAN="$cx_libvulkan"
+  cx_env_str="$(cx_env_quote "CX_GRAPHICS_BACKEND=$cx_graphics_backend")"
+  [[ -z "$cx_libvulkan" ]] || cx_env_str="$cx_env_str $(cx_env_quote "CX_LIBVULKAN=$cx_libvulkan")"
+  cx_env_str="$cx_env_str${CX_ENV:+ $CX_ENV}"
   cx_args=()
   [[ -z "$cx_bottle" ]] || cx_args+=(--bottle "$cx_bottle")
   [[ -z "${WINEDLLOVERRIDES:-}" ]] || cx_args+=(--dll "$WINEDLLOVERRIDES")
+  cx_args+=(--env "$cx_env_str")
   exec "$wine_bin" ${cx_args[@]+"${cx_args[@]}"} -- "$@"
+fi
+# Standard Wine finds the staged universal Khronos loader ahead of an arm64-only copy in
+# /opt/homebrew/lib.
+if [[ -f "$LIB_ROOT/libvulkan.1.dylib" ]]; then
+  export DYLD_FALLBACK_LIBRARY_PATH="$LIB_ROOT${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}"
 fi
 exec "$wine_bin" "$@"
 WEOF
@@ -321,4 +479,5 @@ mv -f "$launcher_tmp" "$DEST/macrdna-wine"
 step "Gaming recipe installed"
 note "launcher: $DEST/macrdna-wine"
 note "dlls:     $DLL_ROOT/{dxvk,vkd3d-proton}"
+if (( build_vulkan_loader )); then note "vulkan:   $LIB_ROOT/libvulkan.1.dylib (arm64 x86_64)"; fi
 note "radv arches: $arch_info"

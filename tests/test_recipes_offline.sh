@@ -20,6 +20,9 @@ LOOM_COMMIT="5fbb30ba847ffadf872e3f2fe527ad4f36f69180"
 GAMING_PIN="2.6.1"
 GAMING_DXVK_SHA256="7ee0bef415910c943d3bda47d9d6821b9c8ca7a74f1e9f6151707d268cf3ce7f"
 GAMING_VKD3D_SHA256="ac70ccfe01d610b51ca67a0a44e4f24f5da29c665facc0c2faf47e0818d23168"
+GAMING_VULKAN_VERSION="1.4.363.0"
+GAMING_VULKAN_HEADERS_SHA256="4a078be12bef21cfebc09d878b77a63cff9d68f899254a0b00d0e37ef73e7f7e"
+GAMING_VULKAN_LOADER_SHA256="941eff558fc74f248745fb7df367640cf89a8457f216dae498a74ae14b6ba6f7"
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/macrdna-recipes.XXXXXX")"
 TMP="$(cd "$TMP" && pwd)"
@@ -43,6 +46,8 @@ mkdir -p "$HOME"
 unset MACRDNA_HOME MACRDNA_APP_SRC_DIR MACRDNA_LIBDRM_MLG_DIR MACRDNA_HRX_PATCH
 unset WINEPREFIX WINEDLLOVERRIDES MACRDNA_WINE_BIN MLG_WSI_OUTPUT MLG_WSI_MODE STUB_EXEC_OUTPUT CX_BOTTLE CX_BOTTLE_PATH
 unset MACRDNA_DXVK_URL MACRDNA_DXVK_SHA256 MACRDNA_VKD3D_URL MACRDNA_VKD3D_SHA256
+unset MACRDNA_VULKAN_HEADERS_URL MACRDNA_VULKAN_HEADERS_SHA256 MACRDNA_VULKAN_LOADER_URL MACRDNA_VULKAN_LOADER_SHA256
+unset CX_LIBVULKAN CX_GRAPHICS_BACKEND CX_ENV VULKAN_SDK DYLD_FALLBACK_LIBRARY_PATH MACOS_MIN_VERSION MACOSX_DEPLOYMENT_TARGET
 
 # --- 1. Syntax, executability, --help -----------------------------------------
 for app in "${APPS[@]}"; do
@@ -59,6 +64,10 @@ for app in "${APPS[@]}"; do
   for flag in --prefix --dry-run --reconfigure; do
     if [[ "$out" == *"$flag"* ]]; then ok "$app/install.sh --help documents $flag"; else bad "$app/install.sh --help documents $flag"; fi
   done
+done
+out="$("$RECIPES/gaming/install.sh" --help)"
+for flag in --no-vulkan-loader cmake MACRDNA_VULKAN_HEADERS_URL MACRDNA_VULKAN_HEADERS_SHA256 MACRDNA_VULKAN_LOADER_URL MACRDNA_VULKAN_LOADER_SHA256; do
+  if [[ "$out" == *"$flag"* ]]; then ok "gaming/install.sh --help documents $flag"; else bad "gaming/install.sh --help documents $flag"; fi
 done
 out="$("$RECIPES/llama/install.sh" --help)"
 if [[ "$out" == *--vulkan-only* ]]; then ok "llama/install.sh --help documents --vulkan-only"; else bad "llama/install.sh --help documents --vulkan-only"; fi
@@ -99,6 +108,10 @@ grep -q 'DXVK_VERSION="2.6.1"' "$RECIPES/gaming/install.sh" && grep -q 'VKD3D_VE
   ok "gaming pins DXVK 2.6.1 and vkd3d-proton 2.14.1" || bad "gaming pins DXVK 2.6.1 and vkd3d-proton 2.14.1"
 grep -q "$GAMING_DXVK_SHA256" "$RECIPES/gaming/install.sh" && grep -q "$GAMING_VKD3D_SHA256" "$RECIPES/gaming/install.sh" &&
   ok "gaming pins the SHA-256 of both release archives" || bad "gaming pins the SHA-256 of both release archives"
+grep -q "VULKAN_LOADER_VERSION=\"$GAMING_VULKAN_VERSION\"" "$RECIPES/gaming/install.sh" &&
+  ok "gaming pins Vulkan-Headers and Vulkan-Loader $GAMING_VULKAN_VERSION" || bad "gaming pins Vulkan-Headers and Vulkan-Loader $GAMING_VULKAN_VERSION"
+grep -q "$GAMING_VULKAN_HEADERS_SHA256" "$RECIPES/gaming/install.sh" && grep -q "$GAMING_VULKAN_LOADER_SHA256" "$RECIPES/gaming/install.sh" &&
+  ok "gaming pins the SHA-256 of the Vulkan-Headers and Vulkan-Loader archives" || bad "gaming pins the SHA-256 of the Vulkan-Headers and Vulkan-Loader archives"
 check "llama bundles patches/sched-staged-inputs.patch" test -s "$RECIPES/llama/patches/sched-staged-inputs.patch"
 check "macOS arm64 hrx-system patch is available to the loom recipe" test -s "$ROOT/patches/hrx-system/macrdna-macos-arm64.patch"
 
@@ -509,7 +522,9 @@ if [[ "$out" == *"$MOCK/bin/macrdna"* && "$out" == *"$L/llama-bench"* ]]; then o
 # --- 6. gaming installer, launcher and run.sh against fixture archives -------------------
 # Archives with the layout of the pinned releases, served through file:// URLs and checked
 # against their own SHA-256, and a stub Wine: no network and no Wine needed.
-if command -v zstd >/dev/null 2>&1 && command -v shasum >/dev/null 2>&1; then
+have_vk_tools=1
+for vk_tool in cmake lipo install_name_tool codesign cc; do command -v "$vk_tool" >/dev/null 2>&1 || have_vk_tools=0; done
+if command -v zstd >/dev/null 2>&1 && command -v shasum >/dev/null 2>&1 && (( have_vk_tools )); then
   FX="$TMP/gaming-fixture"
   mkdir -p "$FX/src/dxvk-2.6.1/x64" "$FX/src/dxvk-2.6.1/x32" "$FX/src/vkd3d-proton-2.14.1/x64" "$FX/src/vkd3d-proton-2.14.1/x86"
   for dll in d3d8 d3d9 d3d10core d3d11 dxgi; do
@@ -522,18 +537,53 @@ if command -v zstd >/dev/null 2>&1 && command -v shasum >/dev/null 2>&1; then
   done
   COPYFILE_DISABLE=1 tar -czf "$FX/dxvk.tar.gz" -C "$FX/src" dxvk-2.6.1
   COPYFILE_DISABLE=1 tar -cf - -C "$FX/src" vkd3d-proton-2.14.1 | zstd -q -o "$FX/vkd3d.tar.zst"
+  # Vulkan-Headers and Vulkan-Loader stand-ins: the headers archive installs one header, the
+  # loader archive builds loader/libvulkan.1.dylib exporting the two proc-address entry
+  # points, both with the single top-level directory of a GitHub tag archive.
+  mkdir -p "$FX/src/Vulkan-Headers-stub/include/vulkan" "$FX/src/Vulkan-Loader-stub/loader"
+  printf '#define VK_HEADER_VERSION 1\n' > "$FX/src/Vulkan-Headers-stub/include/vulkan/vulkan.h"
+  cat > "$FX/src/Vulkan-Headers-stub/CMakeLists.txt" <<'EOF'
+cmake_minimum_required(VERSION 3.10)
+project(VulkanHeadersStub NONE)
+option(VULKAN_HEADERS_ENABLE_TESTS "unused" OFF)
+option(VULKAN_HEADERS_ENABLE_MODULE "unused" OFF)
+install(FILES include/vulkan/vulkan.h DESTINATION include/vulkan)
+EOF
+  cat > "$FX/src/Vulkan-Loader-stub/loader/stub.c" <<'EOF'
+#include <stddef.h>
+void *vkGetInstanceProcAddr(void *instance, const char *name) { (void)instance; (void)name; return NULL; }
+void *vkGetDeviceProcAddr(void *device, const char *name) { (void)device; (void)name; return NULL; }
+EOF
+  cat > "$FX/src/Vulkan-Loader-stub/CMakeLists.txt" <<'EOF'
+cmake_minimum_required(VERSION 3.10)
+project(VulkanLoaderStub C)
+option(BUILD_TESTS "unused" OFF)
+option(LOADER_USE_UNSAFE_FILE_SEARCH "unused" OFF)
+add_library(vulkan SHARED loader/stub.c)
+set_target_properties(vulkan PROPERTIES VERSION 1 SOVERSION 1
+  LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/loader")
+EOF
+  COPYFILE_DISABLE=1 tar -czf "$FX/vulkan-headers.tar.gz" -C "$FX/src" Vulkan-Headers-stub
+  COPYFILE_DISABLE=1 tar -czf "$FX/vulkan-loader.tar.gz" -C "$FX/src" Vulkan-Loader-stub
+  fx_vk_headers_url="file://$FX/vulkan-headers.tar.gz"
+  fx_vk_loader_url="file://$FX/vulkan-loader.tar.gz"
+  fx_vk_headers_sha="$(shasum -a 256 "$FX/vulkan-headers.tar.gz" | awk '{print $1}')"
+  fx_vk_loader_sha="$(shasum -a 256 "$FX/vulkan-loader.tar.gz" | awk '{print $1}')"
+  mkdir -p "$FX/tmp"
   fx_dxvk_url="file://$FX/dxvk.tar.gz"
   fx_vkd3d_url="file://$FX/vkd3d.tar.zst"
   fx_dxvk_sha="$(shasum -a 256 "$FX/dxvk.tar.gz" | awk '{print $1}')"
   fx_vkd3d_sha="$(shasum -a 256 "$FX/vkd3d.tar.zst" | awk '{print $1}')"
   fx_cache="$FX/cache"
   # gaming_install <prefix> [install.sh args...]: run the installer, under the stock
-  # /bin/bash, against the fixtures.
+  # /bin/bash, against the fixtures; scratch builds go to $FX/tmp.
   gaming_install() {
     local prefix="$1"; shift
-    MACRDNA_DXVK_URL="$fx_dxvk_url" MACRDNA_VKD3D_URL="$fx_vkd3d_url" \
+    TMPDIR="$FX/tmp" MACRDNA_DXVK_URL="$fx_dxvk_url" MACRDNA_VKD3D_URL="$fx_vkd3d_url" \
       MACRDNA_DXVK_SHA256="$fx_dxvk_sha" MACRDNA_VKD3D_SHA256="$fx_vkd3d_sha" \
-      MACRDNA_APP_SRC_DIR="$fx_cache" /bin/bash "$RECIPES/gaming/install.sh" --prefix "$prefix" "$@"
+      MACRDNA_VULKAN_HEADERS_URL="$fx_vk_headers_url" MACRDNA_VULKAN_HEADERS_SHA256="$fx_vk_headers_sha" \
+      MACRDNA_VULKAN_LOADER_URL="$fx_vk_loader_url" MACRDNA_VULKAN_LOADER_SHA256="$fx_vk_loader_sha" \
+      MACRDNA_APP_SRC_DIR="$fx_cache" /bin/bash "${GAMING_INSTALL_SCRIPT:-$RECIPES/gaming/install.sh}" --prefix "$prefix" "$@"
   }
   new_sdk() { mkdir -p "$1/share/vulkan/icd.d" "$1/bin"; : > "$1/share/vulkan/icd.d/radeon_icd.json"; }
 
@@ -551,6 +601,25 @@ if command -v zstd >/dev/null 2>&1 && command -v shasum >/dev/null 2>&1; then
   done
   if (( dll_ok )); then ok "gaming install.sh extracts the 64-bit and 32-bit DLLs"; else bad "gaming install.sh extracts the 64-bit and 32-bit DLLs"; fi
   if [[ -z "$(find "$fx_cache" "$FP/apps" -name '*.tmp' 2>/dev/null)" ]]; then ok "gaming install.sh leaves no .tmp files behind"; else bad "gaming install.sh leaves no .tmp files behind"; fi
+
+  # The universal Khronos loader: both slices, a relocatable install name, the dev symlink,
+  # the deployment target, and no scratch directory left behind.
+  fx_lib="$FP/apps/gaming/lib/libvulkan.1.dylib"
+  fx_lib_archs="$(lipo -archs "$fx_lib" 2>/dev/null)"
+  if [[ " $fx_lib_archs " == *" arm64 "* && " $fx_lib_archs " == *" x86_64 "* ]]; then
+    ok "gaming install.sh builds libvulkan.1.dylib as a universal arm64 + x86_64 library"
+  else
+    bad "gaming install.sh builds libvulkan.1.dylib as a universal arm64 + x86_64 library (archs: $fx_lib_archs)" "$out"
+  fi
+  vk_ids_ok=1
+  for vk_arch in arm64 x86_64; do
+    [[ "$(otool -arch "$vk_arch" -D "$fx_lib" 2>/dev/null | tail -n 1)" == "@rpath/libvulkan.1.dylib" ]] || vk_ids_ok=0
+  done
+  if (( vk_ids_ok )); then ok "gaming install.sh gives libvulkan.1.dylib the install name @rpath/libvulkan.1.dylib in both slices"; else bad "gaming install.sh gives libvulkan.1.dylib the install name @rpath/libvulkan.1.dylib in both slices"; fi
+  if [[ -L "$FP/apps/gaming/lib/libvulkan.dylib" && "$(readlink "$FP/apps/gaming/lib/libvulkan.dylib")" == libvulkan.1.dylib ]]; then ok "gaming install.sh links libvulkan.dylib to libvulkan.1.dylib"; else bad "gaming install.sh links libvulkan.dylib to libvulkan.1.dylib"; fi
+  if codesign --verify "$fx_lib" >/dev/null 2>&1 && nm -gU "$fx_lib" 2>/dev/null | grep -q 'vkGetInstanceProcAddr'; then ok "gaming install.sh signs libvulkan.1.dylib and keeps its exports"; else bad "gaming install.sh signs libvulkan.1.dylib and keeps its exports"; fi
+  if otool -l -arch arm64 "$fx_lib" 2>/dev/null | grep -q 'minos 15.0'; then ok "gaming install.sh builds the Vulkan loader for macOS 15.0 by default"; else bad "gaming install.sh builds the Vulkan loader for macOS 15.0 by default"; fi
+  if [[ -z "$(ls -A "$FX/tmp")" ]]; then ok "gaming install.sh removes its Vulkan loader build directory"; else bad "gaming install.sh removes its Vulkan loader build directory" "$(ls -A "$FX/tmp")"; fi
 
   fx_dxvk_url="file://$FX/missing.tar.gz"
   out="$(gaming_install "$FP" 2>&1)"; rc=$?
@@ -574,10 +643,55 @@ if command -v zstd >/dev/null 2>&1 && command -v shasum >/dev/null 2>&1; then
   else
     bad "gaming install.sh rejects an archive with the wrong SHA-256 before installing anything (rc=$rc)" "$out"
   fi
+
+  # The Vulkan archives are verified before <prefix>/apps is touched, too.
+  FP_BADVK="$TMP/gaming-sdk-vk-mismatch"
+  new_sdk "$FP_BADVK"
+  fx_vkd3d_sha="$good_vkd3d_sha"
+  good_vk_loader_sha="$fx_vk_loader_sha"; fx_vk_loader_sha="$(printf '0%.0s' $(seq 1 64))"; fx_cache="$FX/cache-vk-mismatch"
+  out="$(gaming_install "$FP_BADVK" 2>&1)"; rc=$?
+  if [[ $rc -eq 1 && "$out" == *"Vulkan-Loader SHA-256 mismatch"* && ! -e "$FP_BADVK/apps" && -z "$(find "$fx_cache" -name '*.tmp')" && -z "$(ls -A "$FX/tmp")" ]]; then
+    ok "gaming install.sh rejects a Vulkan-Loader archive with the wrong SHA-256 without touching <prefix>/apps"
+  else
+    bad "gaming install.sh rejects a Vulkan-Loader archive with the wrong SHA-256 without touching <prefix>/apps (rc=$rc)" "$out"
+  fi
+  fx_vk_loader_sha="$good_vk_loader_sha"; fx_cache="$FX/cache"
   fx_vkd3d_sha="$good_vkd3d_sha"; fx_cache="$FX/cache"
 
   expect_exit "gaming install.sh rejects a malformed MACRDNA_DXVK_SHA256 with exit 2" 2 \
     env MACRDNA_DXVK_SHA256=not-a-digest "$RECIPES/gaming/install.sh" --prefix "$FP" --dry-run
+  expect_exit "gaming install.sh rejects a malformed MACRDNA_VULKAN_LOADER_SHA256 with exit 2" 2 \
+    env MACRDNA_VULKAN_LOADER_SHA256=not-a-digest "$RECIPES/gaming/install.sh" --prefix "$FP" --dry-run
+  expect_exit "gaming install.sh rejects a malformed MACRDNA_VULKAN_HEADERS_SHA256 with exit 2" 2 \
+    env MACRDNA_VULKAN_HEADERS_SHA256=abc123 "$RECIPES/gaming/install.sh" --prefix "$FP" --dry-run
+  expect_exit "gaming install.sh rejects a malformed Vulkan SHA-256 even with --no-vulkan-loader" 2 \
+    env MACRDNA_VULKAN_LOADER_SHA256=not-a-digest "$RECIPES/gaming/install.sh" --prefix "$FP" --no-vulkan-loader --dry-run
+
+  # Digests in upper case are normalized before they are compared.
+  FP_UPPER="$TMP/gaming-sdk-upper"
+  new_sdk "$FP_UPPER"
+  fx_vk_headers_sha_lc="$fx_vk_headers_sha"; fx_vk_loader_sha_lc="$fx_vk_loader_sha"
+  fx_vk_headers_sha="$(printf '%s' "$fx_vk_headers_sha" | tr 'a-f' 'A-F')"; fx_vk_loader_sha="$(printf '%s' "$fx_vk_loader_sha" | tr 'a-f' 'A-F')"
+  out="$(gaming_install "$FP_UPPER" 2>&1)"; rc=$?
+  if [[ $rc -eq 0 && "$out" == *"using cached vulkan-loader-$GAMING_VULKAN_VERSION.tar.gz"* && -f "$FP_UPPER/apps/gaming/lib/libvulkan.1.dylib" ]]; then
+    ok "gaming install.sh accepts upper-case Vulkan archive digests"
+  else
+    bad "gaming install.sh accepts upper-case Vulkan archive digests (rc=$rc)" "$out"
+  fi
+  fx_vk_headers_sha="$fx_vk_headers_sha_lc"; fx_vk_loader_sha="$fx_vk_loader_sha_lc"
+
+  # --dry-run lists the Vulkan loader plan, with the pinned release and digests by default.
+  out="$("$RECIPES/gaming/install.sh" --prefix "$FP" --dry-run 2>&1)"; rc=$?
+  if [[ $rc -eq 0 && "$out" == *"vulkan-headers"*"v$GAMING_VULKAN_VERSION"*"Vulkan-Headers/archive/refs/tags/vulkan-sdk-$GAMING_VULKAN_VERSION.tar.gz"* &&
+        "$out" == *"vulkan-loader"*"v$GAMING_VULKAN_VERSION"*"Vulkan-Loader/archive/refs/tags/vulkan-sdk-$GAMING_VULKAN_VERSION.tar.gz"* &&
+        "$out" == *"sha256 $GAMING_VULKAN_HEADERS_SHA256"* && "$out" == *"sha256 $GAMING_VULKAN_LOADER_SHA256"* &&
+        "$out" == *"install lib:  $FP/apps/gaming/lib/libvulkan.1.dylib"* ]]; then
+    ok "gaming install.sh --dry-run prints the pinned Vulkan-Headers and Vulkan-Loader plan"
+  else
+    bad "gaming install.sh --dry-run prints the pinned Vulkan-Headers and Vulkan-Loader plan (rc=$rc)" "$out"
+  fi
+  out="$("$RECIPES/gaming/install.sh" --prefix "$FP" --no-vulkan-loader --dry-run 2>&1)"; rc=$?
+  if [[ $rc -eq 0 && "$out" != *vulkan-loader* && "$out" != *"install lib"* ]]; then ok "gaming install.sh --dry-run --no-vulkan-loader leaves the Vulkan loader out of the plan"; else bad "gaming install.sh --dry-run --no-vulkan-loader leaves the Vulkan loader out of the plan (rc=$rc)" "$out"; fi
 
   # zstd lives in Homebrew's directories, which install.sh appends to PATH: check the
   # missing-tool paths with a copy that leaves PATH alone and a PATH without zstd.
@@ -596,6 +710,35 @@ if command -v zstd >/dev/null 2>&1 && command -v shasum >/dev/null 2>&1; then
     if [[ $rc -eq 0 && "$out" == *"warning"*"zstd"* ]]; then ok "gaming install.sh --dry-run only warns about a missing zstd"; else bad "gaming install.sh --dry-run only warns about a missing zstd (rc=$rc)" "$out"; fi
   else
     skip "gaming install.sh without zstd (zstd is on the system PATH)"
+  fi
+
+  # --no-vulkan-loader builds nothing and fetches no Vulkan archive; a missing cmake is
+  # fatal only when the loader is built.
+  FP_NOVK="$TMP/gaming-sdk-no-vulkan"
+  new_sdk "$FP_NOVK"
+  rm -rf "$FX/cache-novk"
+  fx_cache="$FX/cache-novk"
+  out="$(gaming_install "$FP_NOVK" --no-vulkan-loader 2>&1)"; rc=$?
+  if [[ $rc -eq 0 && -x "$FP_NOVK/apps/gaming/bin/macrdna-wine" && ! -e "$FP_NOVK/apps/gaming/lib" && "$out" != *"Vulkan"* && ! -e "$fx_cache/vulkan-loader-$GAMING_VULKAN_VERSION.tar.gz" ]]; then
+    ok "gaming install.sh --no-vulkan-loader skips building and fetching the Vulkan loader"
+  else
+    bad "gaming install.sh --no-vulkan-loader skips building and fetching the Vulkan loader (rc=$rc)" "$out"
+  fi
+  fx_cache="$FX/cache"
+  if ! PATH=/usr/bin:/bin command -v cmake >/dev/null 2>&1 && ! PATH=/usr/bin:/bin command -v zstd >/dev/null 2>&1; then
+    mkdir -p "$FX/zstd-bin"; ln -sf "$(command -v zstd)" "$FX/zstd-bin/zstd"
+    FP_NOCMAKE="$TMP/gaming-sdk-no-cmake"
+    new_sdk "$FP_NOCMAKE"
+    out="$(PATH="$FX/zstd-bin:/usr/bin:/bin" GAMING_INSTALL_SCRIPT="$NO_BREW_PATH" gaming_install "$FP_NOCMAKE" 2>&1)"; rc=$?
+    if [[ $rc -eq 1 && "$out" == *"cmake"* && ! -e "$FP_NOCMAKE/apps" ]]; then
+      ok "gaming install.sh without cmake fails before touching <prefix>/apps/gaming"
+    else
+      bad "gaming install.sh without cmake fails before touching <prefix>/apps/gaming (rc=$rc)" "$out"
+    fi
+    out="$(PATH="$FX/zstd-bin:/usr/bin:/bin" GAMING_INSTALL_SCRIPT="$NO_BREW_PATH" gaming_install "$FP_NOCMAKE" --no-vulkan-loader 2>&1)"; rc=$?
+    if [[ $rc -eq 0 && -x "$FP_NOCMAKE/apps/gaming/bin/macrdna-wine" ]]; then ok "gaming install.sh --no-vulkan-loader does not need cmake"; else bad "gaming install.sh --no-vulkan-loader does not need cmake (rc=$rc)" "$out"; fi
+  else
+    skip "gaming install.sh without cmake (cmake or zstd is on the system PATH)"
   fi
 
   # Stand-ins: `macrdna exec <runtime> -- <command...>` runs the command, and Wine records
@@ -684,6 +827,7 @@ vkd3d-x86-d3d12core" ]]; then ok "macrdna-wine stages the 32-bit DLLs into syswo
   cat > "$CXB/wine" <<'EOF'
 #!/usr/bin/env bash
 { printf 'wine'; printf ' [%s]' "$@"; printf '\n'; } >> "${STUB_CX_LOG:?}"
+printf 'CX_GRAPHICS_BACKEND=%s CX_LIBVULKAN=%s\n' "${CX_GRAPHICS_BACKEND-}" "${CX_LIBVULKAN-}" >> "${STUB_CX_ENVLOG:-/dev/null}"
 EOF
   cat > "$CXB/cxbottle" <<'EOF'
 #!/usr/bin/env bash
@@ -701,6 +845,11 @@ mkdir -p "$bottle/drive_c/windows/system32" "$bottle/drive_c/windows/syswow64"
 EOF
   chmod +x "$CXB/wine" "$CXB/cxbottle"
   export STUB_CX_LOG="$FX/crossover.log"
+  export STUB_CX_ENVLOG="$FX/crossover.env"
+  # What macrdna-wine hands CrossOver with --env: the dxvk backend and the staged universal
+  # loader, each quoted for CrossOver's shellwords.
+  CX_LIB="$FP/apps/gaming/lib/libvulkan.1.dylib"
+  CX_ENV_ARG="'CX_GRAPHICS_BACKEND=dxvk' 'CX_LIBVULKAN=$CX_LIB'"
   # cx_call <tool> [args...]: the line a stand-in logs for that call.
   cx_call() { printf '%s' "$1"; shift; printf ' [%s]' "$@"; printf '\n'; }
   # cx_launch [args...]: the installed launcher under the stock /bin/bash with the CrossOver
@@ -736,18 +885,18 @@ vkd3d-x86-d3d12core"
   : > "$STUB_CX_LOG"
   out="$(WINEPREFIX="$CX_NEW" cx_launch game.exe -windowed 2>&1)"; rc=$?
   cx_check "macrdna-wine creates a new CrossOver bottle with cxbottle (never wineboot) and starts Wine with --bottle and --dll" "$rc" "$out" \
-    "$(cx_call cxbottle --bottle "$CX_NEW" --create --template win10_64; cx_call wine --bottle "$CX_NEW" --dll "$OVERRIDES" -- game.exe -windowed)"
+    "$(cx_call cxbottle --bottle "$CX_NEW" --create --template win10_64; cx_call wine --bottle "$CX_NEW" --dll "$OVERRIDES" --env "$CX_ENV_ARG" -- game.exe -windowed)"
   if [[ "$(staged_dlls "$CX_NEW")" == "$STAGED" ]]; then ok "macrdna-wine stages the 64-bit and 32-bit DLLs into a new CrossOver bottle"; else bad "macrdna-wine stages the 64-bit and 32-bit DLLs into a new CrossOver bottle"; fi
 
   : > "$STUB_CX_LOG"
   out="$(WINEPREFIX="$CX_NEW" cx_launch game.exe 2>&1)"; rc=$?
   cx_check "macrdna-wine leaves an existing CrossOver bottle alone" "$rc" "$out" \
-    "$(cx_call wine --bottle "$CX_NEW" --dll "$OVERRIDES" -- game.exe)"
+    "$(cx_call wine --bottle "$CX_NEW" --dll "$OVERRIDES" --env "$CX_ENV_ARG" -- game.exe)"
 
   : > "$STUB_CX_LOG"
   out="$(WINEDLLOVERRIDES=mscoree=d WINEPREFIX="$CX_NEW" cx_launch game.exe 2>&1)"; rc=$?
   cx_check "macrdna-wine keeps the caller's WINEDLLOVERRIDES and hands them to CrossOver with --dll" "$rc" "$out" \
-    "$(cx_call wine --bottle "$CX_NEW" --dll "mscoree=d;$OVERRIDES" -- game.exe)"
+    "$(cx_call wine --bottle "$CX_NEW" --dll "mscoree=d;$OVERRIDES" --env "$CX_ENV_ARG" -- game.exe)"
 
   # cxbottle refuses any existing directory: an empty one is replaced, one with files is not touched.
   CX_EMPTY="$TMP/Games/empty dir"
@@ -755,7 +904,7 @@ vkd3d-x86-d3d12core"
   : > "$STUB_CX_LOG"
   out="$(WINEPREFIX="$CX_EMPTY" cx_launch game.exe 2>&1)"; rc=$?
   cx_check "macrdna-wine turns an empty directory at the bottle path into a CrossOver bottle" "$rc" "$out" \
-    "$(cx_call cxbottle --bottle "$CX_EMPTY" --create --template win10_64; cx_call wine --bottle "$CX_EMPTY" --dll "$OVERRIDES" -- game.exe)"
+    "$(cx_call cxbottle --bottle "$CX_EMPTY" --create --template win10_64; cx_call wine --bottle "$CX_EMPTY" --dll "$OVERRIDES" --env "$CX_ENV_ARG" -- game.exe)"
 
   CX_FILES="$TMP/Games/not a bottle"
   mkdir -p "$CX_FILES"; echo keep > "$CX_FILES/save.dat"
@@ -784,22 +933,22 @@ $(cat "$STUB_CX_LOG")"
   : > "$STUB_CX_LOG"
   out="$(CX_BOTTLE=Steam CX_BOTTLE_PATH="$TMP/cx-no-bottles:$CX_STORE" cx_launch game.exe 2>&1)"; rc=$?
   cx_check "macrdna-wine runs the CrossOver bottle named by CX_BOTTLE, found through CX_BOTTLE_PATH" "$rc" "$out" \
-    "$(cx_call wine --bottle Steam --dll "$OVERRIDES" -- game.exe)"
+    "$(cx_call wine --bottle Steam --dll "$OVERRIDES" --env "$CX_ENV_ARG" -- game.exe)"
   if [[ "$(staged_dlls "$CX_STORE/Steam")" == "$STAGED" ]]; then ok "macrdna-wine stages the DLLs into the bottle named by CX_BOTTLE"; else bad "macrdna-wine stages the DLLs into the bottle named by CX_BOTTLE"; fi
 
   : > "$STUB_CX_LOG"
   out="$(CX_BOTTLE="$CX_STORE/Steam" cx_launch game.exe 2>&1)"; rc=$?
   cx_check "macrdna-wine takes an absolute CX_BOTTLE as the bottle path" "$rc" "$out" \
-    "$(cx_call wine --bottle "$CX_STORE/Steam" --dll "$OVERRIDES" -- game.exe)"
+    "$(cx_call wine --bottle "$CX_STORE/Steam" --dll "$OVERRIDES" --env "$CX_ENV_ARG" -- game.exe)"
 
   : > "$STUB_CX_LOG"
   out="$(WINEPREFIX="$CX_NEW" CX_BOTTLE=Steam CX_BOTTLE_PATH="$CX_STORE" cx_launch game.exe 2>&1)"; rc=$?
   cx_check "macrdna-wine prefers the --bottle path over CX_BOTTLE" "$rc" "$out" \
-    "$(cx_call wine --bottle "$CX_NEW" --dll "$OVERRIDES" -- game.exe)"
+    "$(cx_call wine --bottle "$CX_NEW" --dll "$OVERRIDES" --env "$CX_ENV_ARG" -- game.exe)"
 
   : > "$STUB_CX_LOG"
   out="$(CX_BOTTLE=Missing CX_BOTTLE_PATH="$CX_STORE" cx_launch game.exe 2>&1)"; rc=$?
-  if [[ $rc -eq 0 && "$out" == *"Missing"*"not staged"* && "$(cat "$STUB_CX_LOG")" == "$(cx_call wine --bottle Missing -- game.exe)" ]]; then
+  if [[ $rc -eq 0 && "$out" == *"Missing"*"not staged"* && "$(cat "$STUB_CX_LOG")" == "$(cx_call wine --bottle Missing --env "$CX_ENV_ARG" -- game.exe)" ]]; then
     ok "macrdna-wine warns about a CX_BOTTLE it cannot find and leaves the launch to CrossOver"
   else
     bad "macrdna-wine warns about a CX_BOTTLE it cannot find and leaves the launch to CrossOver (rc=$rc)" "$out
@@ -815,31 +964,203 @@ $(cat "$STUB_CX_LOG")"
   : > "$STUB_CX_LOG"
   out="$(cx_launch game.exe 2>&1)"; rc=$?
   cx_check "macrdna-wine runs CrossOver's default bottle without --bottle" "$rc" "$out" \
-    "$(cx_call wine --dll "$OVERRIDES" -- game.exe)"
+    "$(cx_call wine --dll "$OVERRIDES" --env "$CX_ENV_ARG" -- game.exe)"
   if [[ "$(staged_dlls "$CX_DEFAULT_TARGET")" == "$STAGED" ]]; then ok "macrdna-wine stages the DLLs into CrossOver's default bottle"; else bad "macrdna-wine stages the DLLs into CrossOver's default bottle"; fi
   : > "$STUB_CX_LOG"
   out="$(CX_BOTTLE_PATH=":" cx_launch game.exe 2>&1)"; rc=$?
   cx_check "macrdna-wine falls back to the default CrossOver bottle dir when CX_BOTTLE_PATH has only empty entries" "$rc" "$out" \
-    "$(cx_call wine --dll "$OVERRIDES" -- game.exe)"
+    "$(cx_call wine --dll "$OVERRIDES" --env "$CX_ENV_ARG" -- game.exe)"
   rm -rf "$HOME/Library"
   : > "$STUB_CX_LOG"
   out="$(cx_launch game.exe 2>&1)"; rc=$?
   cx_check "macrdna-wine creates no bottle and leaves the launch to CrossOver when there is no default bottle" "$rc" "$out" \
-    "$(cx_call wine -- game.exe)"
+    "$(cx_call wine --env "$CX_ENV_ARG" -- game.exe)"
 
   : > "$STUB_CX_LOG"
   out="$(cd "$TMP" && WINEPREFIX="Games/relative bottle" cx_launch game.exe 2>&1)"; rc=$?
   cx_check "macrdna-wine makes a relative WINEPREFIX an absolute CrossOver bottle path" "$rc" "$out" \
-    "$(cx_call cxbottle --bottle "$TMP/Games/relative bottle" --create --template win10_64; cx_call wine --bottle "$TMP/Games/relative bottle" --dll "$OVERRIDES" -- game.exe)"
+    "$(cx_call cxbottle --bottle "$TMP/Games/relative bottle" --create --template win10_64; cx_call wine --bottle "$TMP/Games/relative bottle" --dll "$OVERRIDES" --env "$CX_ENV_ARG" -- game.exe)"
 
   # The same through run.sh, whose --bottle sets WINEPREFIX.
   CX_VIA="$TMP/Games/cx via run.sh"
   : > "$STUB_CX_LOG"
   out="$(/bin/bash "$GAMING_RUN" --prefix "$FP" --wine "$CXB/wine" --bottle "$CX_VIA" game.exe 2>&1)"; rc=$?
   cx_check "gaming run --bottle --wine reaches CrossOver through macrdna-wine" "$rc" "$out" \
-    "$(cx_call cxbottle --bottle "$CX_VIA" --create --template win10_64; cx_call wine --bottle "$CX_VIA" --dll "$OVERRIDES" -- game.exe)"
+    "$(cx_call cxbottle --bottle "$CX_VIA" --create --template win10_64; cx_call wine --bottle "$CX_VIA" --dll "$OVERRIDES" --env "$CX_ENV_ARG" -- game.exe)"
+
+  # --- CX_GRAPHICS_BACKEND and CX_LIBVULKAN ------------------------------------------------
+  # cx_env_arg_of: the --env argument of the last wine call; cx_words <arg>: the words Perl's
+  # shellwords (what CrossOver applies to --env) reads from it, one per line.
+  cx_env_arg_of() { sed -n 's/.* \[--env\] \[\(.*\)\] \[--\].*/\1/p' "$STUB_CX_LOG" | tail -n 1; }
+  cx_words() { perl -MText::ParseWords=shellwords -e 'print "$_\n" for shellwords($ARGV[0])' "$1"; }
+  # cx_launch_at <launcher> <wine> [args...]
+  cx_launch_at() { local launcher="$1" wine="$2"; shift 2; MACRDNA_WINE_BIN="$wine" /bin/bash "$launcher" "$@"; }
+
+  : > "$STUB_CX_LOG"; : > "$STUB_CX_ENVLOG"
+  out="$(WINEPREFIX="$CX_NEW" cx_launch game.exe 2>&1)"; rc=$?
+  if [[ $rc -eq 0 && "$(cx_words "$(cx_env_arg_of)")" == "CX_GRAPHICS_BACKEND=dxvk
+CX_LIBVULKAN=$CX_LIB" && "$(cat "$STUB_CX_ENVLOG")" == "CX_GRAPHICS_BACKEND=dxvk CX_LIBVULKAN=$CX_LIB" && "$out" != *warning* ]]; then
+    ok "macrdna-wine passes CX_GRAPHICS_BACKEND=dxvk and the staged universal CX_LIBVULKAN to CrossOver with --env, and exports them"
+  else
+    bad "macrdna-wine passes CX_GRAPHICS_BACKEND=dxvk and the staged universal CX_LIBVULKAN to CrossOver with --env, and exports them (rc=$rc)" "$out
+$(cat "$STUB_CX_LOG" "$STUB_CX_ENVLOG")"
+  fi
+
+  # A staged loader under a prefix with spaces and quotes survives the shellwords round trip.
+  FP_ODD="$TMP/odd 'quoted' prefix"
+  mkdir -p "$FP_ODD/apps"; cp -R "$FP/apps/gaming" "$FP_ODD/apps/gaming"
+  : > "$STUB_CX_LOG"
+  out="$(WINEPREFIX="$CX_NEW" cx_launch_at "$FP_ODD/apps/gaming/bin/macrdna-wine" "$CXB/wine" game.exe 2>&1)"; rc=$?
+  if [[ $rc -eq 0 && "$(cx_words "$(cx_env_arg_of)")" == "CX_GRAPHICS_BACKEND=dxvk
+CX_LIBVULKAN=$FP_ODD/apps/gaming/lib/libvulkan.1.dylib" ]]; then
+    ok "macrdna-wine quotes a CX_LIBVULKAN path with spaces and quotes for shellwords"
+  else
+    bad "macrdna-wine quotes a CX_LIBVULKAN path with spaces and quotes for shellwords (rc=$rc)" "$out
+$(cat "$STUB_CX_LOG")"
+  fi
+
+  # The caller's settings win over the defaults.
+  : > "$STUB_CX_LOG"; : > "$STUB_CX_ENVLOG"
+  out="$(CX_GRAPHICS_BACKEND=d3dmetal WINEPREFIX="$CX_NEW" cx_launch game.exe 2>&1)"; rc=$?
+  if [[ $rc -eq 0 && "$(cx_env_arg_of)" == "'CX_GRAPHICS_BACKEND=d3dmetal' 'CX_LIBVULKAN=$CX_LIB'" &&
+        "$(cat "$STUB_CX_ENVLOG")" == "CX_GRAPHICS_BACKEND=d3dmetal CX_LIBVULKAN=$CX_LIB" ]]; then
+    ok "macrdna-wine keeps the caller's CX_GRAPHICS_BACKEND"
+  else
+    bad "macrdna-wine keeps the caller's CX_GRAPHICS_BACKEND (rc=$rc)" "$out
+$(cat "$STUB_CX_LOG" "$STUB_CX_ENVLOG")"
+  fi
+
+  CALLER_LIB="$TMP/caller lib's dir/libvulkan.1.dylib"
+  : > "$STUB_CX_LOG"; : > "$STUB_CX_ENVLOG"
+  out="$(CX_LIBVULKAN="$CALLER_LIB" WINEPREFIX="$CX_NEW" cx_launch game.exe 2>&1)"; rc=$?
+  if [[ $rc -eq 0 && "$(cx_words "$(cx_env_arg_of)")" == "CX_GRAPHICS_BACKEND=dxvk
+CX_LIBVULKAN=$CALLER_LIB" && "$(cat "$STUB_CX_ENVLOG")" == "CX_GRAPHICS_BACKEND=dxvk CX_LIBVULKAN=$CALLER_LIB" && "$out" != *warning* ]]; then
+    ok "macrdna-wine keeps the caller's CX_LIBVULKAN"
+  else
+    bad "macrdna-wine keeps the caller's CX_LIBVULKAN (rc=$rc)" "$out
+$(cat "$STUB_CX_LOG" "$STUB_CX_ENVLOG")"
+  fi
+
+  : > "$STUB_CX_LOG"
+  out="$(CX_ENV="CX_FOO=1 CX_GRAPHICS_BACKEND=d3dmetal" WINEPREFIX="$CX_NEW" cx_launch game.exe 2>&1)"; rc=$?
+  if [[ $rc -eq 0 && "$(cx_env_arg_of)" == "$CX_ENV_ARG CX_FOO=1 CX_GRAPHICS_BACKEND=d3dmetal" &&
+        "$(cx_words "$(cx_env_arg_of)")" == "CX_GRAPHICS_BACKEND=dxvk
+CX_LIBVULKAN=$CX_LIB
+CX_FOO=1
+CX_GRAPHICS_BACKEND=d3dmetal" ]]; then
+    ok "macrdna-wine appends the caller's CX_ENV last so it overrides the defaults"
+  else
+    bad "macrdna-wine appends the caller's CX_ENV last so it overrides the defaults (rc=$rc)" "$out
+$(cat "$STUB_CX_LOG")"
+  fi
+
+  # Without a staged loader (--no-vulkan-loader) the launcher looks elsewhere and warns when
+  # it finds no loader with the architecture of CrossOver's wineloader. A host loader with an
+  # x86_64 slice would be picked up, so that case is left to hosts without one.
+  host_x86_loader=0
+  for cand in /usr/local/lib/libvulkan.1.dylib /opt/homebrew/lib/libvulkan.1.dylib; do
+    if [[ -f "$cand" ]]; then
+      case " $(lipo -archs "$cand" 2>/dev/null) " in *" x86_64 "*) host_x86_loader=1 ;; esac
+    fi
+  done
+  NOVK_LAUNCHER="$FP_NOVK/apps/gaming/bin/macrdna-wine"
+  if (( host_x86_loader )); then
+    skip "macrdna-wine warns when no x86_64 Khronos loader is found (the host has an x86_64 libvulkan.1.dylib)"
+  else
+    : > "$STUB_CX_LOG"; : > "$STUB_CX_ENVLOG"
+    out="$(WINEPREFIX="$CX_NEW" cx_launch_at "$NOVK_LAUNCHER" "$CXB/wine" game.exe 2>&1)"; rc=$?
+    if [[ $rc -eq 0 && "$out" == *"no x86_64 Khronos libvulkan.1.dylib found"*"MoltenVK"*"macrdna app install gaming"*"CX_LIBVULKAN"* &&
+          "$(cx_env_arg_of)" == "'CX_GRAPHICS_BACKEND=dxvk'" && "$(cat "$STUB_CX_ENVLOG")" == "CX_GRAPHICS_BACKEND=dxvk CX_LIBVULKAN=" ]]; then
+      ok "macrdna-wine warns that CrossOver falls back to MoltenVK when no x86_64 Khronos loader is found"
+    else
+      bad "macrdna-wine warns that CrossOver falls back to MoltenVK when no x86_64 Khronos loader is found (rc=$rc)" "$out
+$(cat "$STUB_CX_LOG" "$STUB_CX_ENVLOG")"
+    fi
+  fi
+
+  # Standard Wine (no cxbottle beside it) finds the staged loader through
+  # DYLD_FALLBACK_LIBRARY_PATH. A compiled probe reports the variable it was started with:
+  # a script would go through /usr/bin/env, which drops DYLD_* variables.
+  cat > "$FX/dyld-probe.c" <<'EOF'
+#include <stdio.h>
+#include <stdlib.h>
+int main(void) {
+  const char *out = getenv("STUB_WINE_DYLD");
+  const char *value = getenv("DYLD_FALLBACK_LIBRARY_PATH");
+  FILE *f = out ? fopen(out, "w") : NULL;
+  if (!f) return 1;
+  fprintf(f, "%s\n", value ? value : "");
+  fclose(f);
+  return 0;
+}
+EOF
+  mkdir -p "$FX/probe"
+  if cc -o "$FX/probe/wine" "$FX/dyld-probe.c" 2>/dev/null; then
+    export STUB_WINE_DYLD="$FX/wine.dyld"
+    out="$(cx_launch_at "$FP/apps/gaming/bin/macrdna-wine" "$FX/probe/wine" game.exe 2>&1)"; rc=$?
+    if [[ $rc -eq 0 && "$(cat "$STUB_WINE_DYLD")" == "$FP/apps/gaming/lib" ]]; then
+      ok "macrdna-wine puts the staged lib directory in DYLD_FALLBACK_LIBRARY_PATH for standard Wine"
+    else
+      bad "macrdna-wine puts the staged lib directory in DYLD_FALLBACK_LIBRARY_PATH for standard Wine (rc=$rc)" "$out
+$(cat "$STUB_WINE_DYLD" 2>/dev/null)"
+    fi
+    out="$(cx_launch_at "$NOVK_LAUNCHER" "$FX/probe/wine" game.exe 2>&1)"; rc=$?
+    if [[ $rc -eq 0 && -z "$(cat "$STUB_WINE_DYLD")" ]]; then
+      ok "macrdna-wine leaves DYLD_FALLBACK_LIBRARY_PATH alone for standard Wine without a staged loader"
+    else
+      bad "macrdna-wine leaves DYLD_FALLBACK_LIBRARY_PATH alone for standard Wine without a staged loader (rc=$rc)" "$out
+$(cat "$STUB_WINE_DYLD" 2>/dev/null)"
+    fi
+    unset STUB_WINE_DYLD
+  else
+    skip "macrdna-wine DYLD_FALLBACK_LIBRARY_PATH for standard Wine (the probe did not compile)"
+  fi
+
+  # An arm64-only libvulkan.1.dylib in the lib directory serves an arm64 wineloader but is
+  # skipped for an x86_64 one; a universal loader serves both.
+  printf 'int main(void) { return 0; }\n' > "$FX/wineloader.c"
+  mkdir -p "$FX/CrossOverX86/bin" "$FX/CrossOverArm/bin" "$FX/NovkLib"
+  cp "$CXB/wine" "$CXB/cxbottle" "$FX/CrossOverX86/bin/"; cp "$CXB/wine" "$CXB/cxbottle" "$FX/CrossOverArm/bin/"
+  mkdir -p "$FP_NOVK/apps/gaming/lib"
+  if cc -arch x86_64 -o "$FX/CrossOverX86/bin/wineloader" "$FX/wineloader.c" 2>/dev/null &&
+     cc -arch arm64 -o "$FX/CrossOverArm/bin/wineloader" "$FX/wineloader.c" 2>/dev/null &&
+     cc -arch arm64 -dynamiclib -o "$FP_NOVK/apps/gaming/lib/libvulkan.1.dylib" "$FX/src/Vulkan-Loader-stub/loader/stub.c" 2>/dev/null; then
+    NOVK_LIB="$FP_NOVK/apps/gaming/lib/libvulkan.1.dylib"
+    if (( host_x86_loader )); then
+      skip "macrdna-wine skips an arm64-only libvulkan.1.dylib for an x86_64 wineloader (the host has an x86_64 libvulkan.1.dylib)"
+    else
+      : > "$STUB_CX_LOG"
+      out="$(WINEPREFIX="$CX_NEW" cx_launch_at "$NOVK_LAUNCHER" "$FX/CrossOverX86/bin/wine" game.exe 2>&1)"; rc=$?
+      if [[ $rc -eq 0 && "$out" == *"no x86_64 Khronos libvulkan.1.dylib found"* && "$(cx_env_arg_of)" == "'CX_GRAPHICS_BACKEND=dxvk'" ]]; then
+        ok "macrdna-wine skips an arm64-only libvulkan.1.dylib for an x86_64 wineloader"
+      else
+        bad "macrdna-wine skips an arm64-only libvulkan.1.dylib for an x86_64 wineloader (rc=$rc)" "$out
+$(cat "$STUB_CX_LOG")"
+      fi
+    fi
+    : > "$STUB_CX_LOG"
+    out="$(WINEPREFIX="$CX_NEW" cx_launch_at "$NOVK_LAUNCHER" "$FX/CrossOverArm/bin/wine" game.exe 2>&1)"; rc=$?
+    if [[ $rc -eq 0 && "$out" != *warning* && "$(cx_env_arg_of)" == "'CX_GRAPHICS_BACKEND=dxvk' 'CX_LIBVULKAN=$NOVK_LIB'" ]]; then
+      ok "macrdna-wine uses an arm64 libvulkan.1.dylib for an arm64 wineloader"
+    else
+      bad "macrdna-wine uses an arm64 libvulkan.1.dylib for an arm64 wineloader (rc=$rc)" "$out
+$(cat "$STUB_CX_LOG")"
+    fi
+    for cx_arch_dir in CrossOverX86 CrossOverArm; do
+      : > "$STUB_CX_LOG"
+      out="$(WINEPREFIX="$CX_NEW" cx_launch_at "$FP/apps/gaming/bin/macrdna-wine" "$FX/$cx_arch_dir/bin/wine" game.exe 2>&1)"; rc=$?
+      if [[ $rc -eq 0 && "$out" != *warning* && "$(cx_env_arg_of)" == "$CX_ENV_ARG" ]]; then
+        ok "macrdna-wine uses the staged universal libvulkan.1.dylib for the $cx_arch_dir wineloader"
+      else
+        bad "macrdna-wine uses the staged universal libvulkan.1.dylib for the $cx_arch_dir wineloader (rc=$rc)" "$out
+$(cat "$STUB_CX_LOG")"
+      fi
+    done
+  else
+    skip "macrdna-wine per-architecture libvulkan.1.dylib selection (the x86_64 or arm64 test binaries did not compile)"
+  fi
 else
-  skip "gaming installer fixture tests (zstd and shasum are required)"
+  skip "gaming installer fixture tests (zstd, shasum, cmake, lipo, install_name_tool, codesign and cc are required)"
 fi
 
 # --- 7. macrdna app run/serve gaming through the built CLI -----------------------------
