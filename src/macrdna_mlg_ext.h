@@ -26,6 +26,11 @@ int   macrdna_mlg_munmap(void *addr, size_t length);
 /* Like mlg_ioctl(), plus SYNC_IOC_FILE_INFO emulation on driver sync_file fds. */
 int   macrdna_mlg_ioctl(int fd, uint32_t linux_cmd, void *arg);
 
+/* Arm a non-blocking background waiter on a driver sync_file fd: writes 1 byte
+ * to wake_write_fd (taking ownership and closing wake_write_fd on completion)
+ * once the GPU fence signals so POSIX poll()/select()/kqueue() on the peer fd wakes. */
+int   macrdna_mlg_sync_file_watch(int driver_sync_fd, int wake_write_fd, uint64_t timeout_ns);
+
 /* Fetch MACRDNA_OP_LX_KFD_TOPOLOGY from macrdnad and materialize a temp sysfs
  * tree under /tmp/macrdna-sysfs-XXXXXX (written into dir_out). Returns 0 on
  * success, -1 with errno set on failure. */

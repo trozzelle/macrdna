@@ -188,6 +188,28 @@ make -s libdrm-mlg metal wsi-metal
 export PKG_CONFIG_PATH="$LIBDRM/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 echo "    libdrm $(pkg-config --modversion libdrm) from $(pkg-config --variable=prefix libdrm)"
 
+zstd_opt="-Dzstd=disabled"
+for zprefix in "${HOMEBREW_PREFIX:-/opt/homebrew}/opt/zstd" "/opt/homebrew/opt/zstd" "/usr/local/opt/zstd"; do
+  if [[ -f "$zprefix/lib/libzstd.a" && -f "$zprefix/include/zstd.h" ]]; then
+    mkdir -p "$OUT/pkgconfig"
+    zver="$(sed -n 's/^Version:[[:space:]]*//p' "$zprefix/lib/pkgconfig/libzstd.pc" 2>/dev/null | head -n 1)"
+    [[ -n "$zver" ]] || zver="1.5.0"
+    cat > "$OUT/pkgconfig/libzstd.pc" <<ZEOF
+prefix=$zprefix
+includedir=\${prefix}/include
+Name: libzstd
+Description: static zstd for relocatable RADV shader cache
+Version: $zver
+Libs: $zprefix/lib/libzstd.a
+Cflags: -I\${includedir}
+ZEOF
+    export PKG_CONFIG_PATH="$OUT/pkgconfig:$PKG_CONFIG_PATH"
+    zstd_opt="-Dzstd=enabled"
+    echo "    zstd $zver (static archive $zprefix/lib/libzstd.a)"
+    break
+  fi
+done
+
 step "Configuring Mesa RADV ($buildtype)"
 min_flag="-mmacosx-version-min=$MACOS_MIN_VERSION"
 # Disable ObjC selector stubs and link libobjc explicitly: on Xcode 16.x ld_prime,
@@ -202,7 +224,7 @@ options=(
   -Dvulkan-drivers=amd -Dgallium-drivers= -Dplatforms=macos -Dllvm=disabled
   -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dglx=disabled -Degl=disabled
   -Dgbm=disabled -Dvulkan-layers= -Dtools= -Dvideo-codecs= -Dbuild-tests=false
-  -Dvalgrind=disabled -Dlibunwind=disabled -Dzstd=disabled -Dspirv-tools=disabled
+  -Dvalgrind=disabled -Dlibunwind=disabled "$zstd_opt" -Dspirv-tools=disabled
 )
 if [[ -f "$BUILD/build.ninja" ]] && (( ! reconfigure )); then
   if ! grep -qF -- "$min_flag" "$BUILD/meson-private/cmd_line.txt" 2>/dev/null || \

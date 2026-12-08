@@ -655,6 +655,84 @@ int macrdna_mlg_ioctl(int fd, uint32_t linux_cmd, void *arg)
 	return mlg_ioctl(fd, linux_cmd, arg);
 }
 
+struct sync_watch_ctx {
+	int      driver_sync_fd;
+	int      wake_write_fd;
+	uint64_t timeout_ns;
+};
+
+static void *sync_file_watch_thread(void *arg)
+{
+	struct sync_watch_ctx *ctx = (struct sync_watch_ctx *)arg;
+	int dev = mlg_open("/dev/dri/renderD128", O_RDWR);
+	if (dev >= 0) {
+		struct drm_syncobj_create cr = { .flags = 0 };
+		if (mlg_ioctl(dev, DRM_IOCTL_SYNCOBJ_CREATE, &cr) == 0) {
+			struct drm_syncobj_handle imp = {
+				.handle = cr.handle,
+				.flags  = DRM_SYNCOBJ_FD_TO_HANDLE_FLAGS_IMPORT_SYNC_FILE,
+				.fd     = ctx->driver_sync_fd,
+			};
+			if (mlg_ioctl(dev, DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE, &imp) == 0) {
+				struct timespec ts;
+				clock_gettime(CLOCK_MONOTONIC, &ts);
+				uint64_t now = (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+				int64_t deadline = (ctx->timeout_ns >= (uint64_t)INT64_MAX - now)
+							   ? INT64_MAX
+							   : (int64_t)(now + ctx->timeout_ns);
+				struct drm_syncobj_wait w = {
+					.handles       = (uintptr_t)&cr.handle,
+					.timeout_nsec  = deadline,
+					.count_handles = 1,
+					.flags         = DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL,
+				};
+				int wr = mlg_ioctl(dev, DRM_IOCTL_SYNCOBJ_WAIT, &w);
+				if (wr == 0) {
+					(void)fcntl(ctx->wake_write_fd, F_SETNOSIGPIPE, 1);
+					uint8_t byte = 1u;
+					ssize_t n = write(ctx->wake_write_fd, &byte, 1);
+					(void)n;
+				}
+			}
+			struct drm_syncobj_destroy ds = { .handle = cr.handle };
+			(void)mlg_ioctl(dev, DRM_IOCTL_SYNCOBJ_DESTROY, &ds);
+		}
+		(void)mlg_close(dev);
+	}
+	close(ctx->wake_write_fd);
+	free(ctx);
+	return NULL;
+}
+
+int macrdna_mlg_sync_file_watch(int driver_sync_fd, int wake_write_fd, uint64_t timeout_ns)
+{
+	if (driver_sync_fd < 0 || wake_write_fd < 0) {
+		errno = EINVAL;
+		return -1;
+	}
+	struct sync_watch_ctx *ctx = (struct sync_watch_ctx *)calloc(1, sizeof(*ctx));
+	if (!ctx) {
+		errno = ENOMEM;
+		return -1;
+	}
+	ctx->driver_sync_fd = driver_sync_fd;
+	ctx->wake_write_fd  = wake_write_fd;
+	ctx->timeout_ns     = timeout_ns;
+
+	pthread_attr_t attr;
+	pthread_attr_init(&attr);
+	pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+	pthread_t th;
+	int rc = pthread_create(&th, &attr, sync_file_watch_thread, ctx);
+	pthread_attr_destroy(&attr);
+	if (rc != 0) {
+		free(ctx);
+		errno = rc;
+		return -1;
+	}
+	return 0;
+}
+
 int macrdna_mlg_materialize_kfd_sysfs(char *dir_out, size_t dir_cap, uint32_t *gpu_id_out)
 {
 	if (!dir_out || dir_cap < 32) {

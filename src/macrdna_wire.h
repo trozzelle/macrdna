@@ -36,7 +36,7 @@ extern "C" {
 #define MACRDNA_LOCK_PATH_ENV     "MACRDNA_LOCK_PATH"
 /* Last-resort lockfile location when neither MACRDNA_LOCK_PATH nor HOME is set; %u is the user id. */
 #define MACRDNA_LOCK_FALLBACK_FMT "/tmp/macrdnad-%u.lock"
-#define MACRDNA_MAX_WIRE_SLABS    16u
+#define MACRDNA_MAX_WIRE_SLABS    24u
 #define MACRDNA_MAX_MMAP_EXTENTS  4096u
 #define MACRDNA_MAX_PAYLOAD_BYTES (20u * 1024u * 1024u)
 
