@@ -184,33 +184,37 @@ if [[ -d "$ROOT/build/rocm-sysroot/opt/rocm-7.0.0" && -e "$ROOT/build/hip/libamd
     [[ -L "$ROCM_ROOT/lib/libhsa-runtime64.1.dylib" && -f "$ROCM_ROOT/lib/libhsa-runtime64.1.dylib" ]] || {
       echo "FAIL: broken $ROCM_ROOT/lib/libhsa-runtime64.1.dylib" >&2; exit 1; }
   fi
-else
-  # Offline/CI fallback: verify install-prefix.sh stages valid relative symlinks against a mock build root
-  MOCK_ROOT="$TMP/mock-root"
-  MOCK_PREFIX="$TMP/mock-prefix"
-  mkdir -p "$MOCK_ROOT/scripts" "$MOCK_ROOT/build/hip" "$MOCK_ROOT/build/hsa" \
-           "$MOCK_ROOT/build/rocm-sysroot/opt/rocm-7.0.0/include" \
-           "$MOCK_ROOT/packaging/cmake"
-  cp "$ROOT/scripts/install-prefix.sh" "$MOCK_ROOT/scripts/install-prefix.sh"
-  cp "$ROOT/packaging/cmake/macrdnaConfig.cmake.in" "$MOCK_ROOT/packaging/cmake/macrdnaConfig.cmake.in"
-  cp "$ROOT/VERSION" "$MOCK_ROOT/VERSION"
-  printf 'stub-hip\n' > "$MOCK_ROOT/build/hip/libamdhip64.dylib"
-  printf 'stub-hsa\n' > "$MOCK_ROOT/build/hsa/libhsa-runtime64.0.1.0.dylib"
-  mkdir -p "$MOCK_PREFIX/bin"
-  printf '#!/bin/sh\n' > "$MOCK_PREFIX/bin/macrdna-hipcc"
-  chmod +x "$MOCK_PREFIX/bin/macrdna-hipcc"
-  bash "$MOCK_ROOT/scripts/install-prefix.sh" --prefix "$MOCK_PREFIX" --stage-existing --no-core --no-symlink --hip --hsa --no-radv
-  ROCM_ROOT="$MOCK_PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0"
-  [[ -L "$ROCM_ROOT/bin/hipcc" && -x "$ROCM_ROOT/bin/hipcc" ]] || {
-    echo "FAIL: broken mock $ROCM_ROOT/bin/hipcc" >&2; exit 1; }
-  [[ -L "$ROCM_ROOT/lib/libamdhip64.dylib" && -f "$ROCM_ROOT/lib/libamdhip64.dylib" ]] || {
-    echo "FAIL: broken mock $ROCM_ROOT/lib/libamdhip64.dylib" >&2; exit 1; }
-  [[ -L "$ROCM_ROOT/lib/libamdhip64.7.dylib" && -f "$ROCM_ROOT/lib/libamdhip64.7.dylib" ]] || {
-    echo "FAIL: broken mock $ROCM_ROOT/lib/libamdhip64.7.dylib" >&2; exit 1; }
-  [[ -L "$ROCM_ROOT/lib/libhsa-runtime64.dylib" && -f "$ROCM_ROOT/lib/libhsa-runtime64.dylib" ]] || {
-    echo "FAIL: broken mock $ROCM_ROOT/lib/libhsa-runtime64.dylib" >&2; exit 1; }
-  [[ -L "$ROCM_ROOT/lib/libhsa-runtime64.1.dylib" && -f "$ROCM_ROOT/lib/libhsa-runtime64.1.dylib" ]] || {
-    echo "FAIL: broken mock $ROCM_ROOT/lib/libhsa-runtime64.1.dylib" >&2; exit 1; }
 fi
+
+# Always exercise the standalone mock-root path too so local runs verify the exact CI path.
+MOCK_ROOT="$TMP/mock-root"
+MOCK_PREFIX="$TMP/mock-prefix"
+mkdir -p "$MOCK_ROOT/scripts" "$MOCK_ROOT/build/hip" "$MOCK_ROOT/build/hsa" \
+         "$MOCK_ROOT/build/rocm-sysroot/opt/rocm-7.0.0/include" \
+         "$MOCK_ROOT/packaging/cmake"
+cp "$ROOT/scripts/install-prefix.sh" "$MOCK_ROOT/scripts/install-prefix.sh"
+cp "$ROOT/packaging/cmake/macrdnaConfig.cmake.in" "$MOCK_ROOT/packaging/cmake/macrdnaConfig.cmake.in"
+cc -dynamiclib -install_name @rpath/libamdhip64.dylib -x c /dev/null -o "$MOCK_ROOT/build/hip/libamdhip64.dylib"
+cc -dynamiclib -install_name @rpath/libhsa-runtime64.1.dylib -x c /dev/null -o "$MOCK_ROOT/build/hsa/libhsa-runtime64.0.1.0.dylib"
+mkdir -p "$MOCK_PREFIX/bin"
+printf '#!/bin/sh\n' > "$MOCK_PREFIX/bin/macrdna-hipcc"
+chmod +x "$MOCK_PREFIX/bin/macrdna-hipcc"
+bash "$MOCK_ROOT/scripts/install-prefix.sh" \
+  --prefix "$MOCK_PREFIX" \
+  --stage-existing \
+  --only-extra hip,hsa \
+  --no-symlink \
+  --version 0.2.0-test
+ROCM_ROOT="$MOCK_PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0"
+[[ -L "$ROCM_ROOT/bin/hipcc" && -x "$ROCM_ROOT/bin/hipcc" ]] || {
+  echo "FAIL: broken mock $ROCM_ROOT/bin/hipcc" >&2; exit 1; }
+[[ -L "$ROCM_ROOT/lib/libamdhip64.dylib" && -f "$ROCM_ROOT/lib/libamdhip64.dylib" ]] || {
+  echo "FAIL: broken mock $ROCM_ROOT/lib/libamdhip64.dylib" >&2; exit 1; }
+[[ -L "$ROCM_ROOT/lib/libamdhip64.7.dylib" && -f "$ROCM_ROOT/lib/libamdhip64.7.dylib" ]] || {
+  echo "FAIL: broken mock $ROCM_ROOT/lib/libamdhip64.7.dylib" >&2; exit 1; }
+[[ -L "$ROCM_ROOT/lib/libhsa-runtime64.dylib" && -f "$ROCM_ROOT/lib/libhsa-runtime64.dylib" ]] || {
+  echo "FAIL: broken mock $ROCM_ROOT/lib/libhsa-runtime64.dylib" >&2; exit 1; }
+[[ -L "$ROCM_ROOT/lib/libhsa-runtime64.1.dylib" && -f "$ROCM_ROOT/lib/libhsa-runtime64.1.dylib" ]] || {
+  echo "FAIL: broken mock $ROCM_ROOT/lib/libhsa-runtime64.1.dylib" >&2; exit 1; }
 
 echo "ALL SDK CONSUMER TESTS PASSED"
