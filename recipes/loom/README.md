@@ -6,8 +6,8 @@ Builds `amdf-info` and `loom-serve` from the pinned
 `patches/hrx-system/macrdna-macos-arm64.patch`) against the SDK's
 `libmlg_drm.dylib`, and installs them into `<prefix>/apps/loom/bin/`.
 
-The recipe uses only an installed MacRDNA SDK prefix (`~/.local/macrdna` by
-default, or `$MACRDNA_HOME`). It never reads a MacRDNA source or build tree.
+The recipe uses only an installed macrdna SDK prefix (`~/.local/macrdna` by
+default, or `$MACRDNA_HOME`). It never reads a macrdna source or build tree.
 
 Node.js and pnpm are needed only here, never by the core SDK build:
 `loom-serve` embeds a web dashboard built with pnpm, so the recipe installs
@@ -34,7 +34,7 @@ recipes/loom/install.sh --reconfigure     # run CMake configuration again
 |---|---|
 | `MACRDNA_APP_SRC_DIR` | hrx-system checkout (default `~/.cache/macrdna/src/loom`) |
 | `MACRDNA_LIBDRM_MLG_DIR` | prefix holding `lib/libmlg_drm.dylib` and `include/macrdna-uapi` (default: the SDK prefix) |
-| `MACRDNA_HRX_PATCH` | path to `macrdna-macos-arm64.patch` (default: `<prefix>/share/macrdna/patches/hrx-system/`, then the MacRDNA tree this recipe ships in) |
+| `MACRDNA_HRX_PATCH` | path to `macrdna-macos-arm64.patch` (default: `<prefix>/share/macrdna/patches/hrx-system/`, then the macrdna tree this recipe ships in) |
 
 Needs `git`, `cmake`, `ninja`, `python3` and Node.js with npm
 (`brew install cmake ninja node`). Build flags: `-DLOOM_BUILD=ON` with the AMD

@@ -141,7 +141,7 @@ Never kill the `TinyGPU.app` DriverKit process directly. Restarting `macrdnad` i
 The SDK prefix is relocatable and consumed through `pkg-config`, CMake, or plain flags.
 
 ```sh
-eval "$(macrdna sdk env)"      # MACRDNA_HOME, PKG_CONFIG_PATH, CMAKE_PREFIX_PATH, VK_ICD_FILENAMES, ROCM_PATH, MACRDNA_SOCKET
+eval "$(macrdna sdk env)"      # MACRDNA_HOME, MACRDNA_SOCKET, PKG_CONFIG_PATH, CMAKE_PREFIX_PATH, VK_ICD_FILENAMES, ROCM_PATH, MACRDNA_HIP_LIB
 cc demo.c $(pkg-config --cflags --libs macrdna-metal macrdna-drm) -o demo
 ```
 

@@ -1,6 +1,6 @@
 # SDK Guide
 
-The macrdna SDK is the installed prefix (default `~/.local/macrdna`, override with `MACRDNA_HOME`). It is relocatable: every Mach-O in it resolves its libraries through `@rpath`, `@loader_path`, or `@executable_path`, and the generated `pkg-config` and CMake files locate themselves instead of embedding paths. Move or copy the directory and it keeps working.
+The macrdna SDK is the installed prefix (`~/.local/macrdna` for `install.sh`, `/opt/macrdna` for `.pkg`, or Homebrew's `libexec`; override with `MACRDNA_HOME`). It is relocatable: every Mach-O in it resolves its libraries through `@rpath`, `@loader_path`, or `@executable_path`, and the generated `pkg-config` and CMake files locate themselves instead of embedding paths. Move or copy the directory and it keeps working.
 
 ## Prefix layout
 
@@ -17,16 +17,19 @@ The macrdna SDK is the installed prefix (default `~/.local/macrdna`, override wi
 │   ├── libvulkan_radeon.dylib  Mesa RADV Vulkan ICD            (when radv is installed)
 │   ├── pkgconfig/              macrdna-metal.pc · macrdna-drm.pc · macrdna-hip.pc · macrdna-hsa.pc
 │   └── cmake/macrdna/macrdnaConfig.cmake
-├── include/macrdna/            wire.h · metal.h · metal_ring.h · metal_hip.h · metal_hsa.h · mlg_ext.h
-├── apps/<app>/bin/            opt-in recipe binaries (llama, sd, loom)
+├── include/
+│   ├── macrdna/                wire.h · metal.h · metal_ring.h · metal_hip.h · metal_hsa.h · mlg_ext.h
+│   ├── libdrm/                 libdrm and libdrm_amdgpu headers
+│   └── macrdna-uapi/           Linux DRM/KFD UAPI headers
+├── apps/<app>/bin/             opt-in recipe binaries (llama, sd, loom)
 └── share/
     ├── vulkan/icd.d/radeon_icd.json
-    └── macrdna/                VERSION · install.json · licenses/ · firmware/amdgpu/ · rocm-sysroot/
+    └── macrdna/                VERSION · install.json · licenses/ · patches/ · firmware/amdgpu/ · rocm-sysroot/
 ```
 
 Prebuilt releases and default `./install.sh` source builds stage RADV, HIP 7, and HSA (`--no-radv`, `--no-hip`, `--no-hsa` skip individual runtimes). The `.pc` files for runtimes that are not installed are not generated.
 
-Every SDK consumer except `macrdna-stat`, `macrdna-hipcc`, and the static helpers needs a running `macrdnad`: start it with `macrdna daemon` or `macrdna service install`.
+Every SDK consumer except `macrdna-stat`, `macrdna-hipcc`, and the static helpers needs a running `macrdnad`: start it with `macrdna setup`, `macrdna daemon`, or `macrdna service install`.
 
 ## Environment
 
@@ -34,7 +37,7 @@ Every SDK consumer except `macrdna-stat`, `macrdna-hipcc`, and the static helper
 eval "$(macrdna sdk env)"
 ```
 
-exports `MACRDNA_HOME`, `PKG_CONFIG_PATH`, `CMAKE_PREFIX_PATH`, `VK_ICD_FILENAMES`, `ROCM_PATH`, and `MACRDNA_SOCKET` for the current prefix. `macrdna sdk prefix` prints just the prefix. Values you already exported for the same variables are the ones to keep in mind when mixing prefixes.
+exports `MACRDNA_HOME`, `MACRDNA_SOCKET`, `PKG_CONFIG_PATH`, `CMAKE_PREFIX_PATH`, and (when installed) `VK_ICD_FILENAMES`, `ROCM_PATH`, and `MACRDNA_HIP_LIB` for the current prefix. `macrdna sdk prefix` prints just the prefix. Values you already exported for the same variables are the ones to keep in mind when mixing prefixes.
 
 ## pkg-config
 

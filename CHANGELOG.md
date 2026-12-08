@@ -4,6 +4,12 @@ All notable changes to macrdna are documented here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Changed
+- **Documentation & licensing notices:** updated `README.md` install examples to `v0.2.0`, clarified Developer ID signing and Apple notarization status, updated `THIRD_PARTY_LICENSES.md` to cover `.pkg` installers and include a GPL-2.0 §3(b) corresponding-source offer, and synced Markdown documentation with the current CLI and SDK.
+
+### Fixed
+- **Offline wire test synchronization:** replaced fixed sleeps in delayed wire reply tests with a condvar gate and monotonic sequence counters.
+
 ## [0.2.0] - 2026-12-07
 
 ### Added
@@ -20,7 +26,7 @@ All notable changes to macrdna are documented here. The format follows [Keep a C
 
 ## [0.1.0] - 2026-12-07
 
-Initial public release.
+Initial release.
 
 ### Added
 - **`macrdnad` userspace driver daemon:** upstream Linux `amdgpu` and `amdkfd` (unmodified `mac_linuxgpu`) on the stock Apple-signed `TinyGPU.app` with SIP enabled. Wire v2 over a `0600` Unix socket with same-UID peer checks, single-GPU lockfile, growable DART slab pool, ARM64 BAR fault trap, userspace interrupt-ring poller, SMU power cap and OverDrive fan/acoustic control with persistent `power.json`.
