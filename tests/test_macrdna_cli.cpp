@@ -105,6 +105,7 @@ static void test_app_lifecycle_isolation()
 	fs::create_directories(root / "bin");
 	fs::create_directories(root / "lib");
 	fs::create_directories(root / "libexec/macrdna/recipes/llama");
+	fs::create_directories(root / "libexec/macrdna/recipes/gaming");
 	fs::create_directories(root / "apps/llama/bin");
 
 	/* Sentinel SDK file that app remove must never touch */
@@ -117,10 +118,12 @@ static void test_app_lifecycle_isolation()
 	CHECK(is_known_app_recipe("llama"), "llama known");
 	CHECK(is_known_app_recipe("sd"), "sd known");
 	CHECK(is_known_app_recipe("loom"), "loom known");
+	CHECK(is_known_app_recipe("gaming"), "gaming known");
 	CHECK(!is_known_app_recipe("unknown"), "unknown rejected");
 
 	CHECK(!is_app_installed(p, "llama"), "llama not installed before sentinel bin");
 	CHECK(cmd_app(p, {"run", "llama"}) == 1, "missing app run should fail fast with exit 1");
+	CHECK(cmd_app(p, {"serve", "gaming"}) == 2, "gaming has no serve subcommand: exit 2");
 
 	/* Create fake executable llama-bench */
 	fs::path bench = root / "apps/llama/bin/llama-bench";

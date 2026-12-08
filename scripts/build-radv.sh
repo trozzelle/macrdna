@@ -46,8 +46,8 @@ done
 step() { printf '\n==> %s\n' "$*"; }
 die() { printf '\nbuild-radv: error: %s\n' "$*" >&2; exit 1; }
 
-# Mach-O load-command helpers. Paths may contain spaces, so only the trailing
-# " (offset N)" / " (compatibility version ...)" annotations are stripped.
+# Mach-O load-command helper. Paths may contain spaces, so only the trailing
+# " (offset N)" annotation is stripped.
 macho_rpaths() {
   otool -l "$1" | awk '
     /cmd LC_RPATH/ { f = 1; next }
@@ -57,12 +57,6 @@ macho_rpaths() {
       print
       f = 0
     }'
-}
-
-# Print each linked library of a Mach-O, one per line (the first otool -L line
-# is the file name; for dylibs the second is its own install name).
-macho_deps() {
-  otool -L "$1" | sed -n '2,$p' | sed -E 's/^[[:space:]]+//; s/ \(compatibility version .*$//'
 }
 
 OUT="$ROOT/build/radv"
@@ -302,7 +296,7 @@ strip_and_set_rpath() {
     [[ -n "$rpath" ]] || continue
     install_name_tool -delete_rpath "$rpath" "$target" 2>/dev/null || true
   done < <(macho_rpaths "$target")
-  install_name_tool -add_rpath @loader_path "$target" 2>/dev/null || true
+  install_name_tool -add_rpath @loader_path "$target"
 }
 
 if (( universal )); then
@@ -313,6 +307,7 @@ if (( universal )); then
   strip_and_set_rpath "$OUT/libvulkan_radeon.x86_64.dylib"
   lipo -create "$OUT/libvulkan_radeon.arm64.dylib" "$OUT/libvulkan_radeon.x86_64.dylib" \
     -output "$PREFIX/lib/libvulkan_radeon.dylib"
+  rm -f "$OUT/libvulkan_radeon.arm64.dylib" "$OUT/libvulkan_radeon.x86_64.dylib"
   lipo -create "$LIBDRM/lib/libdrm_mlg.dylib" "$LIBDRM_X86/lib/libdrm_mlg.dylib" \
     -output "$PREFIX/lib/libdrm_mlg.dylib"
   lipo -create "$LIBDRM/lib/libmlg_drm.dylib" "$LIBDRM_X86/lib/libmlg_drm.dylib" \

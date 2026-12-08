@@ -181,13 +181,13 @@ int cmd_app(const InstallPaths &paths, const std::vector<std::string> &args)
 	}
 
 	if (args.size() < 2u) {
-		std::fprintf(stderr, "macrdna app %s: missing <app> name (expected llama, sd, or loom)\n",
+		std::fprintf(stderr, "macrdna app %s: missing <app> name (expected llama, sd, loom, or gaming)\n",
 			     sub.c_str());
 		return 2;
 	}
 	const std::string &app = args[1];
 	if (!is_known_app_recipe(app)) {
-		std::fprintf(stderr, "macrdna app: unknown app '%s' (expected llama, sd, or loom)\n",
+		std::fprintf(stderr, "macrdna app: unknown app '%s' (expected llama, sd, loom, or gaming)\n",
 			     app.c_str());
 		return 2;
 	}
@@ -222,6 +222,11 @@ int cmd_app(const InstallPaths &paths, const std::vector<std::string> &args)
 	if (sub == "bench" && app != "llama") {
 		std::fprintf(stderr, "macrdna app bench: '%s' does not provide a bench subcommand (supported: llama)\n",
 			     app.c_str());
+		return 2;
+	}
+	if (sub == "serve" && app == "gaming") {
+		std::fprintf(stderr,
+			     "macrdna app serve: 'gaming' does not provide a serve subcommand (use: macrdna app run gaming)\n");
 		return 2;
 	}
 	if (sub == "run" || sub == "serve" || sub == "bench") {
