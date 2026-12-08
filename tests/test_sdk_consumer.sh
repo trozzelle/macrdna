@@ -190,19 +190,24 @@ fi
 MOCK_ROOT="$TMP/mock-root"
 MOCK_PREFIX="$TMP/mock-prefix"
 mkdir -p "$MOCK_ROOT/scripts" "$MOCK_ROOT/build/hip" "$MOCK_ROOT/build/hsa" \
+         "$MOCK_ROOT/build/radv/install/lib" \
          "$MOCK_ROOT/build/rocm-sysroot/opt/rocm-7.0.0/include" \
          "$MOCK_ROOT/packaging/cmake"
 cp "$ROOT/scripts/install-prefix.sh" "$MOCK_ROOT/scripts/install-prefix.sh"
 cp "$ROOT/packaging/cmake/macrdnaConfig.cmake.in" "$MOCK_ROOT/packaging/cmake/macrdnaConfig.cmake.in"
 cc -dynamiclib -install_name @rpath/libamdhip64.dylib -x c /dev/null -o "$MOCK_ROOT/build/hip/libamdhip64.dylib"
 cc -dynamiclib -install_name @rpath/libhsa-runtime64.1.dylib -x c /dev/null -o "$MOCK_ROOT/build/hsa/libhsa-runtime64.0.1.0.dylib"
+# Universal (arm64 + x86_64) stub verifies fat Mach-O otool -L parsing in install-prefix.sh
+cc -arch arm64 -dynamiclib -install_name @rpath/libvulkan_radeon.dylib -x c /dev/null -o "$TMP/vk_arm64.dylib"
+cc -arch x86_64 -dynamiclib -install_name @rpath/libvulkan_radeon.dylib -x c /dev/null -o "$TMP/vk_x86_64.dylib"
+lipo -create "$TMP/vk_arm64.dylib" "$TMP/vk_x86_64.dylib" -output "$MOCK_ROOT/build/radv/install/lib/libvulkan_radeon.dylib"
 mkdir -p "$MOCK_PREFIX/bin"
 printf '#!/bin/sh\n' > "$MOCK_PREFIX/bin/macrdna-hipcc"
 chmod +x "$MOCK_PREFIX/bin/macrdna-hipcc"
 bash "$MOCK_ROOT/scripts/install-prefix.sh" \
   --prefix "$MOCK_PREFIX" \
   --stage-existing \
-  --only-extra hip,hsa \
+  --only-extra hip,hsa,radv \
   --no-symlink \
   --version 0.2.0-test
 ROCM_ROOT="$MOCK_PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0"

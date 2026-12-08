@@ -222,13 +222,23 @@ macho_rpaths() {
     f && /^[[:space:]]*path / {
       sub(/^[[:space:]]*path /, "")
       sub(/ \(offset [0-9]+\)$/, "")
-      print
+      if (!seen[$0]++) print
       f = 0
     }'
 }
 
 macho_deps() {
-  otool -L "$1" | sed -n "${2:-2},\$p" | sed -E 's/^[[:space:]]+//; s/ \(compatibility version .*$//'
+  local target="$1" kind="${2:-exe}" skip_id=0
+  [[ "$kind" == "dylib" ]] && skip_id=1
+  otool -L "$target" | awk -v skip_id="$skip_id" '
+    /^[^[:space:]]/ { slice_line = 0; next }
+    {
+      slice_line++
+      if (skip_id && slice_line == 1) next
+      sub(/^[[:space:]]+/, "")
+      sub(/ \(compatibility version .*$/, "")
+      if (length($0) > 0 && !seen[$0]++) print
+    }'
 }
 
 relocate_macho() {
@@ -248,8 +258,7 @@ relocate_macho() {
   if ! macho_rpaths "$target" | grep -qxF "$rel_rpath"; then
     install_name_tool -add_rpath "$rel_rpath" "$target" 2>/dev/null || true
   fi
-  local dep base start_line=2
-  [[ "$kind" == "dylib" ]] && start_line=3
+  local dep base
   while IFS= read -r dep; do
     [[ -n "$dep" ]] || continue
     case "$dep" in
@@ -261,14 +270,12 @@ relocate_macho() {
         fi
         ;;
     esac
-  done < <(macho_deps "$target" "$start_line")
+  done < <(macho_deps "$target" "$kind")
   codesign --force --sign - "$target" 2>/dev/null || true
 }
 
 verify_macho_relocation() {
   local target="$1" kind="$2"
-  local start_line=2
-  [[ "$kind" == "dylib" ]] && start_line=3
   local bad=0 dep rp
   while IFS= read -r dep; do
     [[ -n "$dep" ]] || continue
@@ -288,7 +295,7 @@ verify_macho_relocation() {
         bad=1
         ;;
     esac
-  done < <(macho_deps "$target" "$start_line")
+  done < <(macho_deps "$target" "$kind")
   while IFS= read -r rp; do
     [[ -n "$rp" ]] || continue
     case "$rp" in
