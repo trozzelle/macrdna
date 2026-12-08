@@ -228,6 +228,9 @@ DoctorProbes make_default_doctor_probes()
 	};
 	p.file_exists  = default_file_exists;
 	p.is_arm64     = default_is_arm64;
+	p.inspect_discovery = [](const InstallPaths &paths) {
+		return inspect_sdk_discovery(paths, make_default_sdk_registration_env());
+	};
 	return p;
 }
 
@@ -478,6 +481,55 @@ std::vector<DoctorCheck> run_doctor_checks(const InstallPaths &paths,
 			    << (has_radv ? " + RADV" : "")
 			    << (has_hsa ? " + HSA" : "") << ")";
 			c.detail = oss.str();
+		}
+		checks.push_back(std::move(c));
+	}
+
+	/* 7. Vulkan & SDK auto-discovery registration */
+	if (probes.inspect_discovery) {
+		DoctorCheck c;
+		c.name = "vulkan_discovery";
+		const SdkDiscoveryStatus ds = probes.inspect_discovery(paths);
+		std::string vk_icd = find_vulkan_icd(paths);
+		const std::string vk_lib = (paths.mode == LayoutMode::Installed)
+						   ? (paths.lib_dir + "/libvulkan_radeon.dylib")
+						   : (paths.bin_dir + "/radv/lib/libvulkan_radeon.dylib");
+		const bool has_radv = probes.file_exists &&
+				      ((!vk_icd.empty() && probes.file_exists(vk_icd)) ||
+				       probes.file_exists(vk_lib));
+		const std::string active_icd = ds.system_icd_matches_prefix ? ds.system_icd
+					       : (ds.user_icd_matches_prefix ? ds.user_icd : std::string{});
+		const std::string active_sdk = !ds.user_sdk_json.empty() ? ds.user_sdk_json : ds.system_sdk_json;
+
+		if (ds.duplicate_icd) {
+			c.status = CheckStatus::Warn;
+			c.detail = "Duplicate Vulkan ICD manifests point to the same library (" +
+				   ds.user_icd + " and " + ds.system_icd + ")";
+			c.fix    = "Run 'macrdna sdk register' to remove the redundant user ICD manifest";
+		} else if (has_radv && active_icd.empty()) {
+			c.status = CheckStatus::Warn;
+			c.detail = (paths.mode == LayoutMode::Installed)
+					   ? "RADV is installed but no Vulkan ICD manifest registers this prefix"
+					   : "In-tree RADV build is not registered for system Vulkan auto-discovery";
+			c.fix    = "Run 'macrdna sdk register' to enable automatic Vulkan & SDK discovery";
+		} else if (paths.mode == LayoutMode::Installed && !ds.sdk_json_matches_prefix) {
+			c.status = CheckStatus::Warn;
+			c.detail = active_icd.empty()
+					   ? "sdk.json does not point to this prefix (RADV not installed)"
+					   : ("Vulkan ICD registered (" + active_icd +
+					      "), but sdk.json does not point to this prefix");
+			c.fix    = "Run 'macrdna sdk register' to update ~/.config/macrdna/sdk.json";
+		} else {
+			c.status = CheckStatus::Pass;
+			if (!active_icd.empty()) {
+				c.detail = "Vulkan ICD registered (" + active_icd + ")";
+				if (!active_sdk.empty())
+					c.detail += ", sdk.json (" + active_sdk + ")";
+			} else if (!active_sdk.empty()) {
+				c.detail = "SDK pointer registered (" + active_sdk + "; RADV not installed)";
+			} else {
+				c.detail = "In-tree build (RADV not installed)";
+			}
 		}
 		checks.push_back(std::move(c));
 	}

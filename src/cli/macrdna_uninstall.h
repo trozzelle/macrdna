@@ -9,6 +9,7 @@
 #define MACRDNA_CLI_UNINSTALL_H
 
 #include "cli/macrdna_paths.h"
+#include "cli/macrdna_sdk.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -46,6 +47,8 @@ struct UninstallHooks {
 	std::function<std::string()> home_dir;
 	std::function<uint32_t()> effective_uid;
 	std::function<bool()> is_under_sudo;
+	std::function<SdkRegistrationEnv()> sdk_env;
+	std::function<std::vector<std::string>(const std::string &prefix)> collect_pkg_registrations;
 	FILE *out = stdout;
 	FILE *err = stderr;
 };
@@ -57,6 +60,7 @@ struct UninstallResult {
 	bool          prefix_removed    = false;
 	bool          pkg_forgotten     = false;
 	bool          user_data_purged  = false;
+	bool          registrations_removed = false;
 };
 
 /* Parse CLI flags for `macrdna uninstall`. Returns 0 on success or -EINVAL on bad args. */
@@ -70,6 +74,10 @@ InstallOrigin detect_install_origin(const InstallPaths &paths,
 
 /* Returns true iff `prefix` is a safe dedicated macrdna prefix (never /, /opt, /usr, $HOME, etc.). */
 bool is_safe_uninstall_prefix(const std::string &prefix, const std::string &home);
+/* Collect owned .pkg system discovery registrations (Vulkan ICD, pkg-config, CMake, sdk.json). */
+std::vector<std::string> collect_owned_pkg_registrations(const std::string &prefix,
+							 const std::string &sys_root = {});
+
 
 UninstallHooks make_default_uninstall_hooks();
 

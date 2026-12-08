@@ -4,6 +4,9 @@
 
 #include "cli/macrdna_uninstall.h"
 #include "cli/macrdna_service.h"
+#include "cli/json.h"
+#include <algorithm>
+#include <sstream>
 
 #include <cctype>
 #include <cerrno>
@@ -420,6 +423,172 @@ bool is_safe_uninstall_prefix(const std::string &prefix, const std::string &home
 	return true;
 }
 
+namespace {
+
+int read_small_nofollow_file(const std::string &path, std::string &out)
+{
+	out.clear();
+	int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+	if (fd < 0)
+		return -errno;
+	struct stat st{};
+	if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 || st.st_size > 65536) {
+		::close(fd);
+		return -EINVAL;
+	}
+	out.reserve(static_cast<size_t>(st.st_size));
+	char buf[4096];
+	for (;;) {
+		ssize_t n = ::read(fd, buf, sizeof(buf));
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			::close(fd);
+			out.clear();
+			return -errno;
+		}
+		if (n == 0)
+			break;
+		if (out.size() + static_cast<size_t>(n) > 65536u) {
+			::close(fd);
+			out.clear();
+			return -EFBIG;
+		}
+		out.append(buf, static_cast<size_t>(n));
+	}
+	::close(fd);
+	return 0;
+}
+
+bool dir_contains_only_entry(const std::string &dir_path, const std::string &entry_name)
+{
+	DIR *dp = ::opendir(dir_path.c_str());
+	if (!dp)
+		return false;
+	bool saw_target = false;
+	bool saw_other  = false;
+	while (struct dirent *ent = ::readdir(dp)) {
+		const char *n = ent->d_name;
+		if (std::strcmp(n, ".") == 0 || std::strcmp(n, "..") == 0)
+			continue;
+		if (entry_name == n)
+			saw_target = true;
+		else
+			saw_other = true;
+	}
+	::closedir(dp);
+	return saw_target && !saw_other;
+}
+
+bool pc_file_matches_prefix(const std::string &content, const std::string &prefix)
+{
+	const std::string want = "prefix=" + strip_trailing_slashes(prefix);
+	std::istringstream iss(content);
+	std::string line;
+	while (std::getline(iss, line)) {
+		if (!line.empty() && line.back() == '\r')
+			line.pop_back();
+		if (line == want)
+			return true;
+	}
+	return false;
+}
+
+} /* namespace */
+
+std::vector<std::string> collect_owned_pkg_registrations(const std::string &prefix,
+							 const std::string &sys_root)
+{
+	std::vector<std::string> out;
+	const std::string pref = strip_trailing_slashes(prefix);
+	if (pref.empty() || pref[0] != '/')
+		return out;
+
+	const std::string base = sys_root.empty() ? std::string{} : strip_trailing_slashes(sys_root);
+	auto on_disk = [&](const std::string &logical) {
+		return base.empty() ? logical : (base + logical);
+	};
+
+	/* 1. /usr/local/share/vulkan/icd.d/macrdna_radeon_icd.json */
+	{
+		const std::string logical = "/usr/local/share/vulkan/icd.d/macrdna_radeon_icd.json";
+		std::string raw;
+		JsonValue root;
+		if (read_small_nofollow_file(on_disk(logical), raw) == 0 &&
+		    json_parse(raw, root) == 0 && root.is_object()) {
+			const JsonValue *icd = root.find("ICD");
+			const JsonValue *lp  = (icd && icd->is_object()) ? icd->find("library_path") : nullptr;
+			if (lp && lp->is_string() && path_starts_with_prefix(lp->as_string(), pref))
+				out.push_back(logical);
+		}
+	}
+
+	/* 2. /usr/local/lib/pkgconfig/macrdna-*.pc */
+	{
+		const std::string pc_dir_logical = "/usr/local/lib/pkgconfig";
+		DIR *dp = ::opendir(on_disk(pc_dir_logical).c_str());
+		if (dp) {
+			std::vector<std::string> names;
+			while (struct dirent *ent = ::readdir(dp)) {
+				std::string n = ent->d_name;
+				if (n.size() > 11u &&
+				    n.compare(0u, 8u, "macrdna-") == 0 &&
+				    n.compare(n.size() - 3u, 3u, ".pc") == 0) {
+					names.push_back(std::move(n));
+				}
+			}
+			::closedir(dp);
+			std::sort(names.begin(), names.end());
+			for (const auto &n : names) {
+				const std::string logical = pc_dir_logical + "/" + n;
+				std::string raw;
+				if (read_small_nofollow_file(on_disk(logical), raw) == 0 &&
+				    pc_file_matches_prefix(raw, pref)) {
+					out.push_back(logical);
+				}
+			}
+		}
+	}
+
+	/* 3. /usr/local/lib/cmake/macrdna/macrdnaConfig.cmake */
+	{
+		const std::string dir_logical  = "/usr/local/lib/cmake/macrdna";
+		const std::string link_logical = dir_logical + "/macrdnaConfig.cmake";
+		const std::string link_disk    = on_disk(link_logical);
+		struct stat st{};
+		if (::lstat(link_disk.c_str(), &st) == 0 && S_ISLNK(st.st_mode)) {
+			const std::string target   = default_read_symlink(link_disk);
+			const std::string resolved = resolve_symlink_target(link_logical, target);
+			if (!resolved.empty() && path_starts_with_prefix(resolved, pref)) {
+				if (dir_contains_only_entry(on_disk(dir_logical), "macrdnaConfig.cmake"))
+					out.push_back(dir_logical);
+				else
+					out.push_back(link_logical);
+			}
+		}
+	}
+
+	/* 4. /Library/Application Support/macrdna/sdk.json */
+	{
+		const std::string dir_logical = "/Library/Application Support/macrdna";
+		const std::string sdk_logical = dir_logical + "/sdk.json";
+		std::string raw;
+		JsonValue root;
+		if (read_small_nofollow_file(on_disk(sdk_logical), raw) == 0 &&
+		    json_parse(raw, root) == 0 && root.is_object()) {
+			const JsonValue *p = root.find("prefix");
+			if (p && p->is_string() && strip_trailing_slashes(p->as_string()) == pref) {
+				if (dir_contains_only_entry(on_disk(dir_logical), "sdk.json"))
+					out.push_back(dir_logical);
+				else
+					out.push_back(sdk_logical);
+			}
+		}
+	}
+
+	return out;
+}
+
 UninstallHooks make_default_uninstall_hooks()
 {
 	UninstallHooks h;
@@ -440,6 +609,10 @@ UninstallHooks make_default_uninstall_hooks()
 	h.is_under_sudo      = []() {
 		const char *suid = std::getenv("SUDO_UID");
 		return suid != nullptr && suid[0] != '\0';
+	};
+	h.sdk_env            = make_default_sdk_registration_env;
+	h.collect_pkg_registrations = [](const std::string &prefix) {
+		return collect_owned_pkg_registrations(prefix, {});
 	};
 	h.out                = stdout;
 	h.err                = stderr;
@@ -531,6 +704,19 @@ UninstallResult run_uninstall(const InstallPaths &paths,
 	}
 
 	const std::vector<std::string> purge_dirs = opts.purge ? user_purge_dirs(home) : std::vector<std::string>{};
+	SdkRegistrationEnv senv;
+	if (hooks.sdk_env) {
+		senv = hooks.sdk_env();
+	} else if (!home.empty()) {
+		senv.home_dir = home;
+	}
+	const SdkDiscoveryStatus disc_before =
+		!senv.home_dir.empty() ? inspect_sdk_discovery(paths, senv) : SdkDiscoveryStatus{};
+	const std::vector<std::string> pkg_regs =
+		(res.origin == InstallOrigin::MacosPkg && hooks.collect_pkg_registrations)
+			? hooks.collect_pkg_registrations(kMacosPkgPrefix)
+			: std::vector<std::string>{};
+
 
 	const bool needs_sudo =
 		(euid != 0u) &&
@@ -540,9 +726,13 @@ UninstallResult run_uninstall(const InstallPaths &paths,
 	std::fprintf(out, "macrdna uninstall (%s):\n",
 		     res.origin == InstallOrigin::MacosPkg ? "macOS .pkg" : "prefix install");
 	std::fprintf(out, "  1. Stop and remove com.macrdna.macrdnad LaunchAgent (if installed)\n");
+	if (disc_before.user_icd_matches_prefix || (!disc_before.user_sdk_json.empty() && disc_before.sdk_json_matches_prefix))
+		std::fprintf(out, "  - Unregister user SDK/Vulkan discovery files for %s\n", root.c_str());
 	if (res.origin == InstallOrigin::MacosPkg) {
 		std::fprintf(out, "  2. Remove %s and %s%s\n", kMacosPkgPrefix, kMacosPathsFile,
 			     needs_sudo ? " (sudo required)" : "");
+		for (const auto &reg : pkg_regs)
+			std::fprintf(out, "  - Remove .pkg registration %s\n", reg.c_str());
 		std::fprintf(out, "  3. Forget macOS installer receipt (%s)\n", kMacosPkgId);
 	} else {
 		for (const auto &link : symlinks_to_remove)
@@ -591,6 +781,13 @@ UninstallResult run_uninstall(const InstallPaths &paths,
 		}
 	}
 
+	/* Step 1b: Remove user SDK/Vulkan registrations before removing prefix. */
+	if (!senv.home_dir.empty()) {
+		SdkRegisterResult ures = unregister_sdk(paths, SdkRegisterOptions{}, senv);
+		if (ures.sdk_json_removed || ures.user_icd_removed)
+			res.registrations_removed = true;
+	}
+
 	/* Step 2: Remove prefix (and .pkg paths.d / receipt, or ~/.local/bin symlinks). */
 	if (res.origin == InstallOrigin::MacosPkg) {
 		if (!hooks.run_cmd) {
@@ -602,6 +799,8 @@ UninstallResult run_uninstall(const InstallPaths &paths,
 		if (needs_sudo)
 			rm_argv.push_back("/usr/bin/sudo");
 		rm_argv.insert(rm_argv.end(), {"/bin/rm", "-rf", "--", kMacosPkgPrefix, kMacosPathsFile});
+		for (const auto &reg : pkg_regs)
+			rm_argv.push_back(reg);
 		int rm_rc = hooks.run_cmd(rm_argv);
 		if (rm_rc != 0) {
 			std::fprintf(err, "macrdna uninstall: failed to remove %s / %s (exit %d).\n",
@@ -610,6 +809,8 @@ UninstallResult run_uninstall(const InstallPaths &paths,
 			return res;
 		}
 		res.prefix_removed = true;
+		if (!pkg_regs.empty())
+			res.registrations_removed = true;
 
 		std::vector<std::string> fg_argv;
 		if (needs_sudo)
