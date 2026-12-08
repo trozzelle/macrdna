@@ -3,11 +3,11 @@
 Builds [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)
 **master-1203-da1c031** (`da1c031c0b1b0d3c4ee1a8fdfaa124be8eb8c723`) with its
 Vulkan backend and installs `sd-cli` (and `sd-server` when the pinned commit
-builds it) into `<prefix>/apps/sd/bin/`. Execution goes through the MacRDNA RADV
+builds it) into `<prefix>/apps/sd/bin/`. Execution goes through the macrdna RADV
 ICD.
 
-The recipe uses only an installed MacRDNA SDK prefix (`~/.local/macrdna` by
-default, or `$MACRDNA_HOME`). It never reads a MacRDNA source or build tree.
+The recipe uses only an installed macrdna SDK prefix (`~/.local/macrdna` by
+default, or `$MACRDNA_HOME`). It never reads a macrdna source or build tree.
 
 ## Install
 

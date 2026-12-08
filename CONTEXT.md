@@ -17,7 +17,7 @@ Canonical vocabulary for macrdna. Use these terms in code, docs, and reviews.
 | **Slab pool** | Growable set of slabs (`8 x 64 MiB` to `16 x 64 MiB`) from which all GTT/coherent memory is suballocated. |
 | **BAR fault trap** | ARM64 `SIGSEGV` handler that decodes and forwards direct loads and stores to `PROT_NONE` BAR mappings. |
 | **IH poller** | The userspace interrupt-ring poller (`50 us`) that replaces MSI-X. |
-| **SDK prefix** | The relocatable install tree (default `~/.local/macrdna`). |
+| **SDK prefix** | The relocatable install tree (`~/.local/macrdna` for `install.sh`, `/opt/macrdna` for `.pkg`, or Homebrew `libexec`). |
 | **Runtime** | An optional SDK component: `hip`, `radv`, `hsa`, `firmware-all`, or `tinygpu`. |
 | **Recipe / app** | An opt-in third-party build (`llama`, `sd`, `loom`) installed under `<prefix>/apps/<app>/`. |
 | **Metal fabric** | `libmacrdna_metal`: zero-copy `MTLBuffer` wrapping of slabs plus the cross-GPU ring. |
@@ -33,7 +33,7 @@ Canonical vocabulary for macrdna. Use these terms in code, docs, and reviews.
 
 ## Environment variables
 
-`MACRDNA_HOME`, `MACRDNA_SOCKET` (`/tmp/macrdnad.sock`), `MACRDNA_LOCK_PATH`, `MACRDNA_DEVICE`, `MACRDNA_FW_DIR`, `MACRDNA_POWER_CONFIG`, `MACRDNA_GPU_STATE_DIR`, `MACRDNA_TINYGPU_APP`, `MACRDNA_HIP_LIB`, `MACRDNA_ROCM_PATH`, `MACRDNA_OFFLOAD_ARCH`, `MACRDNA_APP_SRC_DIR`. Defaults are in [docs/CLI.md](docs/CLI.md).
+`MACRDNA_HOME`, `MACRDNA_SOCKET` (`/tmp/macrdnad.sock`), `MACRDNA_LOCK_PATH`, `MACRDNA_DEVICE`, `MACRDNA_FW_DIR`, `MACRDNA_POWER_CONFIG`, `MACRDNA_GPU_STATE_DIR`, `MACRDNA_TINYGPU_APP`, `MACRDNA_HIP_LIB`, `MACRDNA_HSA_LIB`, `MACRDNA_ROCM_PATH`, `MACRDNA_OFFLOAD_ARCH`, `MACRDNA_APP_SRC_DIR`. Defaults are in [docs/CLI.md](docs/CLI.md).
 
 ## Non-goals
 

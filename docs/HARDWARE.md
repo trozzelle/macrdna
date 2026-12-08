@@ -66,7 +66,7 @@ Any Thunderbolt enclosure that exposes the GPU's PCIe function through `TinyGPU.
 
 macrdna uses the unmodified, Apple-signed, notarized `TinyGPU.app` PCIDriverKit extension (`org.tinygrad.tinygpu.driver2`, `TeamIdentifier=9YG3G8543N`). It matches PCI class `0x03000000` and registers the IOService `tinygpu`.
 
-Install it with `macrdna runtime install tinygpu` (pinned download, SHA-256 check, `codesign --verify --deep --strict`, `TeamIdentifier` check, install to `/Applications/TinyGPU.app` or `$MACRDNA_TINYGPU_APP`). Approve it under System Settings > General > Login Items & Extensions > Driver Extensions > TinyGPU if macOS asks, then run `macrdna doctor`.
+Install it with `macrdna setup` (guided) or `macrdna runtime install tinygpu` (pinned download, SHA-256 check, `codesign --verify --deep --strict`, `TeamIdentifier` check, install to `/Applications/TinyGPU.app` or `$MACRDNA_TINYGPU_APP`). Approve it under System Settings > General > Login Items & Extensions > Driver Extensions > TinyGPU if macOS asks, then run `macrdna doctor`.
 
 Other processes cannot open the IOService directly (`kIOReturnNotPermitted`, `0xe00002e2`), because the entitlement belongs to `TinyGPU.app`'s own bundle. `macrdnad` instead launches `TinyGPU.app/Contents/MacOS/TinyGPU server <socket>` on a private `0700` socket and speaks its protocol: probe, BAR mapping, system-memory mapping by file descriptor, config read and write, reset, and MMIO.
 

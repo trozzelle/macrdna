@@ -2,11 +2,11 @@
 
 Builds the pinned [llama.cpp](https://github.com/ggml-org/llama.cpp) **b11379**
 (`1537a0a8b2f8711d840878b0a0677ab2213c882c`) with its Vulkan backend (running on
-the AMD GPU through the MacRDNA RADV ICD) and its Metal backend, and installs the
+the AMD GPU through the macrdna RADV ICD) and its Metal backend, and installs the
 tools into `<prefix>/apps/llama/bin/`.
 
-The recipe uses only an installed MacRDNA SDK prefix (`~/.local/macrdna` by
-default, or `$MACRDNA_HOME`). It never reads a MacRDNA source or build tree, and
+The recipe uses only an installed macrdna SDK prefix (`~/.local/macrdna` by
+default, or `$MACRDNA_HOME`). It never reads a macrdna source or build tree, and
 nothing outside `<prefix>/apps/llama/` and the source checkout is written.
 
 ## Patch
