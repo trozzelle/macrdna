@@ -2011,6 +2011,102 @@ static void test_telemetry_gfx_target_format(void)
 	CHECK(macrdna_format_gfx_target(120001u, buf, 4) < 0, "tiny buffer must fail");
 }
 
+/* ------------------------------------------------------------------------- */
+/* Test 15: Deterministic wakeup on close/shutdown with open silent peer     */
+/* ------------------------------------------------------------------------- */
+
+static void *one_shot_echo_open_peer_thread(void *varg)
+{
+	int fd = (int)(intptr_t)varg;
+	struct macrdna_msg_hdr req;
+	if (recv(fd, &req, sizeof(req), MSG_WAITALL) != (ssize_t)sizeof(req))
+		return NULL;
+	uint32_t val = 0;
+	if (req.payload_len == sizeof(val)) {
+		if (recv(fd, &val, sizeof(val), MSG_WAITALL) != (ssize_t)sizeof(val))
+			return NULL;
+	}
+	struct macrdna_msg_hdr rep = {
+		.magic       = MACRDNA_WIRE_MAGIC,
+		.version     = MACRDNA_WIRE_VERSION,
+		.op          = req.op,
+		.req_id      = req.req_id,
+		.payload_len = sizeof(val),
+	};
+	(void)send(fd, &rep, sizeof(rep), 0);
+	(void)send(fd, &val, sizeof(val), 0);
+	/* Deliberately leave fd open so client close races reader's next recvmsg. */
+	return NULL;
+}
+
+static void test_close_wakeup_with_open_silent_peer(void)
+{
+	uint8_t fds_before[512];
+	snapshot_open_fds(fds_before, 512);
+
+	/* 15a. Rapid async call + close while peer fd stays open (Darwin shutdown/recvmsg race) */
+	for (int iter = 0; iter < 64; iter++) {
+		int sv[2];
+		CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "socketpair 15a.%d", iter);
+		pthread_t st;
+		CHECK(pthread_create(&st, NULL, one_shot_echo_open_peer_thread,
+				     (void *)(intptr_t)sv[0]) == 0,
+		      "spawn 15a.%d", iter);
+		struct macrdna_client *cli = NULL;
+		struct macrdna_client_opts opts = {
+			.adopted_fd = sv[1],
+			.flags      = MACRDNA_CLIENT_ADOPT_FD,
+			.timeout_ms = 2000,
+		};
+		CHECK(macrdna_client_open(&opts, &cli) == 0, "open 15a.%d", iter);
+		uint32_t in = 0xA5000000u | (uint32_t)iter, out = 0;
+		CHECK(macrdna_client_call(cli, TEST_OP_ECHO, &in, sizeof(in), &out, sizeof(out)) == 0,
+		      "call 15a.%d", iter);
+		CHECK(out == in, "payload 15a.%d", iter);
+		macrdna_client_close(cli);
+		pthread_join(st, NULL);
+		close(sv[0]);
+	}
+
+	/* 15b. Sync-only blocked caller woken by close() while peer fd remains open & silent */
+	int sv[2];
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "socketpair 15b");
+	struct macrdna_client *cli = NULL;
+	struct macrdna_client_opts sopts = {
+		.adopted_fd = sv[1],
+		.flags      = MACRDNA_CLIENT_SYNC_ONLY | MACRDNA_CLIENT_ADOPT_FD,
+	};
+	CHECK(macrdna_client_open(&sopts, &cli) == 0, "open 15b");
+	struct stall_waiter_arg sw = { .cli = cli, .rc = 0 };
+	pthread_t swt;
+	CHECK(pthread_create(&swt, NULL, stall_waiter_thread, &sw) == 0, "spawn sync waiter 15b");
+	struct macrdna_msg_hdr sink_req;
+	CHECK(recv(sv[0], &sink_req, sizeof(sink_req), MSG_WAITALL) == (ssize_t)sizeof(sink_req),
+	      "drain req 15b");
+	macrdna_client_close(cli);
+	pthread_join(swt, NULL);
+	CHECK(sw.rc < 0, "sync caller woke on close with open silent peer (rc=%d)", sw.rc);
+	close(sv[0]);
+
+	/* 15c. macrdna_peer_shutdown() wakes peer loop while client fd remains open & silent */
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "socketpair 15c");
+	struct mock_server_ctx srv;
+	mock_server_init(&srv, sv[0], NULL);
+	pthread_t pst;
+	CHECK(pthread_create(&pst, NULL, mock_server_thread, &srv) == 0, "spawn peer 15c");
+	struct macrdna_peer *peer = mock_server_wait_peer(&srv);
+	macrdna_peer_shutdown(peer);
+	pthread_join(pst, NULL);
+	CHECK(atomic_load(&srv.disconnect_seen), "peer exited cleanly on shutdown with silent client");
+	mock_server_destroy(&srv);
+	close(sv[1]);
+
+	uint8_t fds_after[512];
+	snapshot_open_fds(fds_after, 512);
+	CHECK(count_new_fds(fds_before, fds_after, 512) == 0,
+	      "wake-pipe teardown leaked 0 fds");
+}
+
 int main(void)
 {
 	test_errno_and_strerror();
@@ -2027,9 +2123,10 @@ int main(void)
 	test_power_wire_contracts();
 	test_listen_unix_hardening();
 	test_telemetry_gfx_target_format();
+	test_close_wakeup_with_open_silent_peer();
 
 	if (g_failures == 0) {
-		printf("ALL MACRDNA WIRE v2 OFFLINE TESTS PASSED (14/14 suites)\n");
+		printf("ALL MACRDNA WIRE v2 OFFLINE TESTS PASSED (15/15 suites)\n");
 		return 0;
 	}
 	fprintf(stderr, "MACRDNA WIRE v2 TESTS FAILED (%d failures)\n", g_failures);
