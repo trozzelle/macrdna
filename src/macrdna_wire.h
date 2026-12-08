@@ -133,6 +133,9 @@ enum macrdna_op {
 	/* Display & scanout control (Milestone 1) */
 	MACRDNA_OP_LX_SCANOUT        = 0x20,
 	MACRDNA_OP_DISPLAY_CTRL      = 0x21,
+	MACRDNA_OP_DISPLAY_SURFACE_ALLOC = 0x22,
+	MACRDNA_OP_DISPLAY_SURFACE_FREE  = 0x23,
+	MACRDNA_OP_DISPLAY_PRESENT       = 0x24,
 	/* Path 2: Native Compute / HSA (rt/kfd_session.h / libhsa-runtime64) */
 	MACRDNA_OP_HSA_INFO          = 0x100,
 	MACRDNA_OP_HSA_SET_WINDOW    = 0x101,
@@ -851,6 +854,62 @@ MACRDNA_STATIC_ASSERT(sizeof(struct macrdna_display_monitor_wire) == 32,
 		     "macrdna_display_monitor_wire must be 32 bytes");
 MACRDNA_STATIC_ASSERT(sizeof(struct macrdna_display_stats_wire) == 144,
 		     "macrdna_display_stats_wire must be 144 bytes");
+
+#define MACRDNA_DISPLAY_MAX_RECTS 64u
+#define MACRDNA_DISPLAY_MAX_MOVES 32u
+
+struct macrdna_display_surface_alloc_req {
+	uint32_t width;
+	uint32_t height;
+	uint32_t stride;   /* 0 = auto 256-byte aligned (width * 4) */
+	uint32_t reserved;
+};
+
+/* Followed immediately by struct macrdna_mmap_extent[nextents] (plus Slab Bundle FD) */
+struct macrdna_display_surface_alloc_resp {
+	uint32_t surface_id;
+	uint32_t stride;
+	uint64_t size;
+	uint32_t nextents;
+	uint32_t reserved;
+};
+
+struct macrdna_display_surface_free_req {
+	uint32_t surface_id;
+	uint32_t reserved;
+};
+
+struct macrdna_display_rect_wire {
+	uint32_t x, y, width, height;
+};
+
+struct macrdna_display_move_wire {
+	uint32_t x, y, width, height;
+	uint32_t src_y;
+	uint32_t reserved;
+};
+
+/* Followed by rect[rect_count] then move[move_count] */
+struct macrdna_display_present_req {
+	uint32_t surface_id;
+	uint32_t rect_count;
+	uint32_t move_count;
+	uint32_t reserved;
+	uint64_t capture_ns;
+};
+
+MACRDNA_STATIC_ASSERT(sizeof(struct macrdna_display_surface_alloc_req) == 16,
+		     "macrdna_display_surface_alloc_req must be 16 bytes");
+MACRDNA_STATIC_ASSERT(sizeof(struct macrdna_display_surface_alloc_resp) == 24,
+		     "macrdna_display_surface_alloc_resp must be 24 bytes");
+MACRDNA_STATIC_ASSERT(sizeof(struct macrdna_display_surface_free_req) == 8,
+		     "macrdna_display_surface_free_req must be 8 bytes");
+MACRDNA_STATIC_ASSERT(sizeof(struct macrdna_display_rect_wire) == 16,
+		     "macrdna_display_rect_wire must be 16 bytes");
+MACRDNA_STATIC_ASSERT(sizeof(struct macrdna_display_move_wire) == 24,
+		     "macrdna_display_move_wire must be 24 bytes");
+MACRDNA_STATIC_ASSERT(sizeof(struct macrdna_display_present_req) == 24,
+		     "macrdna_display_present_req must be 24 bytes");
 
 /* ------------------------------------------------------------------------- */
 /* macrdna Wire Module Interface: Codec & Inline-16 Extent Coalescer (5)      */

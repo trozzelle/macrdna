@@ -10,6 +10,9 @@
 #include <rt/display.h>
 #include <rt/lx_abi.h>
 #include <rt/lx_files.h>
+#include "tinygpu_bridge.h"
+#include <rt/surface.h>
+#include <stdlib.h>
 
 #include <string.h>
 
@@ -209,6 +212,139 @@ static int rt_ops_stats(void *hw_ctx, struct macrdna_display_stats_wire *out)
 	return 0;
 }
 
+struct slab_surface_provider_ctx {
+	void *cpu_addr;
+	void (*backing_released)(void *release_ctx);
+	void *release_ctx;
+};
+
+/* Runs once the driver has destroyed the surface's buffer, possibly on a TTM worker. */
+static void slab_surface_provider_release(void *ctx)
+{
+	struct slab_surface_provider_ctx *p = (struct slab_surface_provider_ctx *)ctx;
+	if (!p)
+		return;
+	if (p->cpu_addr)
+		(void)macrdna_bridge_free_slab(p->cpu_addr);
+	/* The slab is back in the pool: only now do its bytes count as free again. */
+	if (p->backing_released)
+		p->backing_released(p->release_ctx);
+	free(p);
+}
+
+static int rt_ops_surface_alloc(void *hw_ctx, uint32_t width, uint32_t height, uint32_t stride,
+				uint64_t aligned_size,
+				void (*backing_released)(void *release_ctx), void *release_ctx,
+				void **cpu_out, void **hw_surface_out)
+{
+	struct pci_dev *pdev = (struct pci_dev *)hw_ctx;
+	void *cpu_addr = NULL;
+	uint64_t iova = 0;
+	int r = macrdna_bridge_alloc_slab((size_t)aligned_size, &cpu_addr, &iova);
+	/* The slab pool reports failure as -1, not as a Linux errno. */
+	if (r != 0 || !cpu_addr)
+		return -MACRDNA_LX_ENOMEM;
+
+	struct slab_surface_provider_ctx *pctx =
+		(struct slab_surface_provider_ctx *)calloc(1, sizeof(*pctx));
+	if (!pctx) {
+		(void)macrdna_bridge_free_slab(cpu_addr);
+		return -MACRDNA_LX_ENOMEM;
+	}
+	pctx->cpu_addr         = cpu_addr;
+	pctx->backing_released = backing_released;
+	pctx->release_ctx      = release_ctx;
+
+	struct rt_surface_segment seg = {
+		.dma_address = iova,
+		.length      = aligned_size,
+	};
+	struct rt_surface_provider prov = {
+		.release = slab_surface_provider_release,
+		.context = pctx,
+	};
+	struct rt_surface *surf = NULL;
+	r = rt_surface_import(pdev, &seg, 1u, aligned_size, width, height, stride, &prov, &surf);
+	if (r != 0 || !surf) {
+		(void)macrdna_bridge_free_slab(cpu_addr);
+		free(pctx);
+		return r != 0 ? r : -MACRDNA_LX_EIO;
+	}
+
+	*cpu_out        = cpu_addr;
+	*hw_surface_out = surf;
+	return 0;
+}
+
+static void rt_ops_surface_release(void *hw_ctx, void *hw_surface)
+{
+	(void)hw_ctx;
+	if (hw_surface)
+		rt_surface_release((struct rt_surface *)hw_surface);
+}
+
+static int rt_ops_surface_present(void *hw_ctx, void *hw_surface,
+				  const struct macrdna_display_rect_wire *rects, uint32_t rect_count,
+				  const struct macrdna_display_move_wire *moves, uint32_t move_count,
+				  uint64_t capture_ns,
+				  struct macrdna_display_stats_wire *stats_out)
+{
+	struct pci_dev *pdev = (struct pci_dev *)hw_ctx;
+	struct rt_surface *surf = (struct rt_surface *)hw_surface;
+	if (!pdev || !surf)
+		return -MACRDNA_LX_EINVAL;
+
+	struct rt_surface_rect rt_rects[MACRDNA_DISPLAY_MAX_RECTS];
+	struct rt_display_move rt_moves[MACRDNA_DISPLAY_MAX_MOVES];
+	for (uint32_t i = 0; i < rect_count; i++) {
+		rt_rects[i].x      = rects[i].x;
+		rt_rects[i].y      = rects[i].y;
+		rt_rects[i].width  = rects[i].width;
+		rt_rects[i].height = rects[i].height;
+	}
+	for (uint32_t i = 0; i < move_count; i++) {
+		rt_moves[i].x        = moves[i].x;
+		rt_moves[i].y        = moves[i].y;
+		rt_moves[i].width    = moves[i].width;
+		rt_moves[i].height   = moves[i].height;
+		rt_moves[i].src_y    = moves[i].src_y;
+		rt_moves[i].reserved = 0u;
+	}
+
+	struct rt_display_present_stats st;
+	memset(&st, 0, sizeof(st));
+	/* rt_display_present takes over one hold on surf (released even on failure). */
+	rt_surface_hold(surf);
+	int r = rt_display_present(pdev, surf,
+				   rect_count ? rt_rects : NULL, rect_count,
+				   move_count ? rt_moves : NULL, move_count,
+				   capture_ns, &st);
+	if (r == 0 && stats_out) {
+		memset(stats_out, 0, sizeof(*stats_out));
+		stats_out->version          = st.version;
+		stats_out->engines          = st.engines;
+		stats_out->frames_received  = st.frames_received;
+		stats_out->frames_flipped   = st.frames_flipped;
+		stats_out->frames_replaced  = st.frames_replaced;
+		stats_out->copy_jobs        = st.copy_jobs;
+		stats_out->bytes            = st.bytes;
+		stats_out->copy_submit_ns   = st.copy_submit_ns;
+		stats_out->copy_gpu_ns      = st.copy_gpu_ns;
+		stats_out->latency_ns       = st.latency_ns;
+		stats_out->latency_max_ns   = st.latency_max_ns;
+		stats_out->last_bytes       = st.last_bytes;
+		stats_out->last_copy_gpu_ns = st.last_copy_gpu_ns;
+		stats_out->last_latency_ns  = st.last_latency_ns;
+		stats_out->error            = st.error;
+		stats_out->full_frames      = st.full_frames;
+		stats_out->aperture_ops     = st.aperture_ops;
+		stats_out->vram_bytes       = st.vram_bytes;
+		stats_out->moved_rows       = st.moved_rows;
+		stats_out->moves_dropped    = st.moves_dropped;
+	}
+	return r;
+}
+
 static void rt_ops_stop(void *hw_ctx)
 {
 	(void)hw_ctx;
@@ -245,6 +381,9 @@ static const struct macrdnad_display_ops g_rt_display_ops = {
 	.show_pattern  = rt_ops_show_pattern,
 	.stats         = rt_ops_stats,
 	.stop          = rt_ops_stop,
+	.surface_alloc   = rt_ops_surface_alloc,
+	.surface_release = rt_ops_surface_release,
+	.surface_present = rt_ops_surface_present,
 	.attach_client = rt_ops_attach_client,
 	.scanout       = rt_ops_scanout,
 };
