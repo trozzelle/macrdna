@@ -556,7 +556,7 @@ $(ASAN_WSI_METAL_DYLIB): $(ASAN_DIR)/macrdna_wsi_metal.o $(ASAN_METAL_DYLIB)
 $(ASAN_DIR)/test_macrdna_wsi_metal: tests/test_macrdna_wsi_metal.mm $(ASAN_WSI_METAL_DYLIB) $(WSI_METAL_SRC_DIR)/macrdna_wsi_metal.h
 	@mkdir -p $(ASAN_DIR)
 	$(CXX) $(ASAN_CXXFLAGS) -ObjC++ -fno-objc-arc -I$(WSI_METAL_SRC_DIR) tests/test_macrdna_wsi_metal.mm \
-		-L$(ASAN_DIR) -lmacrdna_wsi_metal \
+		-L$(ASAN_DIR) -lmacrdna_wsi_metal -Wl,-rpath,@executable_path \
 		-framework Metal -framework QuartzCore -framework Foundation -lpthread -o $@
 
 # Slim native C++20 macrdna CLI

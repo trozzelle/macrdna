@@ -36,6 +36,9 @@ namespace {
 
 constexpr uint64_t kFenceTimeoutNs = 2000000000ull;
 
+/* Largest 2D texture edge every supported GPU is guaranteed to accept; larger images are refused. */
+constexpr uint32_t kMaxTextureDim = 16384u;
+
 const char *const kQuadMsl =
 	"#include <metal_stdlib>\n"
 	"using namespace metal;\n"
@@ -86,11 +89,11 @@ bool lookup_format(uint32_t vk_format, format_info *out)
 	}
 }
 
-bool is_metal_layer(void *p)
+bool is_metal_layer(const void *p)
 {
 	if (!p)
 		return false;
-	return [static_cast<id>(p) isKindOfClass:[CAMetalLayer class]];
+	return [static_cast<id>(const_cast<void *>(p)) isKindOfClass:[CAMetalLayer class]];
 }
 
 struct image_slot {
@@ -134,10 +137,12 @@ struct macrdna_wsi_metal {
 	frame           ring[MACRDNA_WSI_METAL_MAX_IMAGES];
 	uint32_t        head;
 	uint32_t        count;
+	uint32_t        present_waiters = 0; /* producers inside present(); guarded by mu */
 	bool            stopping;
 	bool            sync_inited;
 	bool            worker_started;
 	pthread_t       worker;
+	macrdna_wsi_metal *next_active; /* registry link of presenters bound to a layer (g_active_mu) */
 
 	std::atomic<uint32_t> inflight;
 	std::atomic<uint64_t> frames_enqueued;
@@ -304,10 +309,74 @@ id<MTLRenderPipelineState> build_quad_pipeline(id<MTLDevice> device, MTLPixelFor
 	return pso;
 }
 
-/* Strict reverse teardown; also used to unwind a partially built presenter. */
-void teardown(macrdna_wsi_metal *wsi)
+/*
+ * Presenters that currently drive a CAMetalLayer. A layer serves one presenter
+ * at a time, so create() retires whichever presenter it finds bound to the
+ * layer before reconfiguring it. The list is intrusive (next_active), so
+ * registering cannot fail. Callers serialize create() for one layer and the
+ * destruction of the presenter it retires, as swapchain re-creation requires.
+ */
+pthread_mutex_t g_active_mu = PTHREAD_MUTEX_INITIALIZER;
+macrdna_wsi_metal *g_active_head = nullptr;
+
+void registry_add(macrdna_wsi_metal *wsi)
 {
-	/* 1. Discard unstarted frames and stop the worker. */
+	pthread_mutex_lock(&g_active_mu);
+	wsi->next_active = g_active_head;
+	g_active_head = wsi;
+	pthread_mutex_unlock(&g_active_mu);
+}
+
+/* No-op when wsi is not registered. */
+void registry_remove(macrdna_wsi_metal *wsi)
+{
+	pthread_mutex_lock(&g_active_mu);
+	for (macrdna_wsi_metal **pp = &g_active_head; *pp; pp = &(*pp)->next_active) {
+		if (*pp == wsi) {
+			*pp = wsi->next_active;
+			wsi->next_active = nullptr;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&g_active_mu);
+}
+
+macrdna_wsi_metal *registry_find(CAMetalLayer *layer)
+{
+	macrdna_wsi_metal *found = nullptr;
+
+	pthread_mutex_lock(&g_active_mu);
+	for (macrdna_wsi_metal *p = g_active_head; p; p = p->next_active) {
+		if (p->layer == layer) {
+			found = p;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&g_active_mu);
+	return found;
+}
+
+/*
+ * Block until every producer that entered present() has left it. The last
+ * producer to leave a stopping presenter broadcasts cv_work.
+ */
+void drain_present_waiters(macrdna_wsi_metal *wsi)
+{
+	pthread_mutex_lock(&wsi->mu);
+	while (wsi->present_waiters > 0u)
+		pthread_cond_wait(&wsi->cv_work, &wsi->mu);
+	pthread_mutex_unlock(&wsi->mu);
+}
+
+/*
+ * Retire a presenter without freeing it: reject new frames, release the
+ * unstarted ones, join the worker, wait for every producer still inside
+ * present() and for all in-flight GPU work, then unregister it. Idempotent.
+ * Afterwards present() returns -ESHUTDOWN and get_stats() and destroy() keep
+ * working until teardown() frees the presenter.
+ */
+void quiesce(macrdna_wsi_metal *wsi)
+{
 	if (wsi->sync_inited) {
 		frame dropped[MACRDNA_WSI_METAL_MAX_IMAGES];
 		uint32_t n = 0;
@@ -326,17 +395,36 @@ void teardown(macrdna_wsi_metal *wsi)
 		for (uint32_t i = 0; i < n; i++)
 			release_frame(wsi, dropped[i].idx);
 
-		if (wsi->worker_started)
+		if (wsi->worker_started) {
 			pthread_join(wsi->worker, nullptr);
+			wsi->worker_started = false;
+		}
+		drain_present_waiters(wsi);
 	}
 
-	/* 2. Wait for the Metal queue and every completion handler. */
+	/* The Metal queue and every completion handler must be done with wsi. */
 	if (wsi->ctx)
 		(void)macrdna_metal_queue_wait_idle(wsi->ctx);
 	while (wsi->inflight.load(std::memory_order_acquire) != 0u)
 		usleep(200);
 
-	/* 3. Release textures, pipeline and layer inside an autorelease pool. */
+	registry_remove(wsi);
+}
+
+/* Retire every presenter still bound to layer (normally at most one). */
+void quiesce_layer_presenters(CAMetalLayer *layer)
+{
+	while (macrdna_wsi_metal *old = registry_find(layer))
+		quiesce(old);
+}
+
+/* Strict reverse teardown; also used to unwind a partially built presenter. */
+void teardown(macrdna_wsi_metal *wsi)
+{
+	/* 1. Stop the worker, drain producers, wait for the Metal queue and completion handlers. */
+	quiesce(wsi);
+
+	/* 2. Release textures, pipeline and layer inside an autorelease pool. */
 	@autoreleasepool {
 		for (uint32_t i = 0; i < wsi->image_count; i++) {
 			[wsi->slots[i].tex release];
@@ -348,7 +436,7 @@ void teardown(macrdna_wsi_metal *wsi)
 		wsi->layer = nil;
 	}
 
-	/* 4. Buffers, then the context. */
+	/* 3. Buffers, then the context. */
 	for (uint32_t i = 0; i < wsi->image_count; i++) {
 		if (wsi->slots[i].buf) {
 			(void)macrdna_metal_buf_destroy(wsi->slots[i].buf);
@@ -358,7 +446,10 @@ void teardown(macrdna_wsi_metal *wsi)
 	if (wsi->ctx)
 		macrdna_metal_ctx_destroy(wsi->ctx);
 
+	/* 4. Synchronization objects last: a producer that entered present() while the resources
+	 * were being released has to be gone before they are destroyed. */
 	if (wsi->sync_inited) {
+		drain_present_waiters(wsi);
 		pthread_cond_destroy(&wsi->cv_space);
 		pthread_cond_destroy(&wsi->cv_work);
 		pthread_mutex_destroy(&wsi->mu);
@@ -379,6 +470,8 @@ int validate_images(const struct macrdna_wsi_image_desc *images, uint32_t image_
 		const struct macrdna_wsi_image_desc &img = images[i];
 
 		if (img.width == 0u || img.height == 0u || img.bytes_per_row == 0u)
+			return -EINVAL;
+		if (img.width > kMaxTextureDim || img.height > kMaxTextureDim)
 			return -EINVAL;
 		if (img.vk_format != images[0].vk_format ||
 		    img.width != images[0].width || img.height != images[0].height)
@@ -406,14 +499,15 @@ uint32_t macrdna_wsi_metal_abi_version(void)
 	return MACRDNA_WSI_METAL_ABI_VERSION;
 }
 
-int macrdna_wsi_metal_query_layer_extent(void *ca_metal_layer, uint32_t *width_out,
+int macrdna_wsi_metal_query_layer_extent(const void *ca_metal_layer, uint32_t *width_out,
 					 uint32_t *height_out, float *scale_out)
 {
 	if (!width_out || !height_out || !is_metal_layer(ca_metal_layer))
 		return -EINVAL;
 
 	@autoreleasepool {
-		CAMetalLayer *layer = static_cast<CAMetalLayer *>(ca_metal_layer);
+		CAMetalLayer *layer =
+			static_cast<CAMetalLayer *>(const_cast<void *>(ca_metal_layer));
 		const CGFloat scale = [layer contentsScale];
 		CGSize size = [layer drawableSize];
 		if (size.width < 1.0 || size.height < 1.0) {
@@ -428,7 +522,7 @@ int macrdna_wsi_metal_query_layer_extent(void *ca_metal_layer, uint32_t *width_o
 	return 0;
 }
 
-int macrdna_wsi_metal_create(void *ca_metal_layer,
+int macrdna_wsi_metal_create(const void *ca_metal_layer,
 			     const struct macrdna_wsi_image_desc *images,
 			     uint32_t image_count,
 			     uint32_t present_mode,
@@ -444,6 +538,9 @@ int macrdna_wsi_metal_create(void *ca_metal_layer,
 	if (!release_fn || present_mode > MACRDNA_WSI_PRESENT_IMMEDIATE ||
 	    !is_metal_layer(ca_metal_layer))
 		return -EINVAL;
+
+	CAMetalLayer *const layer =
+		static_cast<CAMetalLayer *>(const_cast<void *>(ca_metal_layer));
 
 	format_info fmt;
 	int rc = validate_images(images, image_count, &fmt);
@@ -540,16 +637,6 @@ int macrdna_wsi_metal_create(void *ca_metal_layer,
 			goto fail;
 	}
 
-	@autoreleasepool {
-		CAMetalLayer *layer = static_cast<CAMetalLayer *>(ca_metal_layer);
-		[layer retain];
-		wsi->layer = layer;
-		layer.device = device;
-		layer.pixelFormat = fmt.layer_fmt;
-		layer.framebufferOnly = NO;
-		layer.displaySyncEnabled = (present_mode == MACRDNA_WSI_PRESENT_FIFO) ? YES : NO;
-	}
-
 	wsi->quad_pso = build_quad_pipeline(device, fmt.layer_fmt);
 	if (wsi->quad_pso == nil) {
 		rc = -EIO;
@@ -573,12 +660,31 @@ int macrdna_wsi_metal_create(void *ca_metal_layer,
 	}
 	wsi->sync_inited = true;
 
+	/* Only retain the layer here: its properties stay as the caller left them until nothing
+	 * below can fail. */
+	[layer retain];
+	wsi->layer = layer;
+
 	if (pthread_create(&wsi->worker, nullptr, worker_main, wsi) != 0) {
 		rc = -EAGAIN;
 		goto fail;
 	}
 	wsi->worker_started = true;
 
+	/* Creation succeeds from here on. The new worker idles until the first present(), so any
+	 * presenter still driving this layer is retired before the layer is reconfigured. */
+	quiesce_layer_presenters(layer);
+
+	@autoreleasepool {
+		if (layer.device != device)
+			layer.device = device;
+		layer.pixelFormat = fmt.layer_fmt;
+		layer.framebufferOnly = NO;
+		layer.displaySyncEnabled = (present_mode == MACRDNA_WSI_PRESENT_FIFO) ? YES : NO;
+		layer.allowsNextDrawableTimeout = YES;
+	}
+
+	registry_add(wsi);
 	*out_wsi = wsi;
 	return 0;
 
@@ -605,14 +711,22 @@ int macrdna_wsi_metal_present(struct macrdna_wsi_metal *wsi, uint32_t image_inde
 		if (wsi->count == 1u) {
 			dropped = true;
 			dropped_idx = wsi->ring[wsi->head].idx;
+			/* release_fn runs after the unlock; teardown waits for this producer. */
+			wsi->present_waiters++;
 		} else {
 			wsi->count = 1u;
 		}
 		wsi->ring[wsi->head] = { image_index, fence_token };
 	} else {
+		/* teardown frees wsi only once every producer has left this wait. */
+		wsi->present_waiters++;
 		while (!wsi->stopping && wsi->count == wsi->image_count)
 			pthread_cond_wait(&wsi->cv_space, &wsi->mu);
+		wsi->present_waiters--;
 		if (wsi->stopping) {
+			/* The last producer out wakes the teardown waiting for the drain. */
+			if (wsi->present_waiters == 0u)
+				pthread_cond_broadcast(&wsi->cv_work);
 			pthread_mutex_unlock(&wsi->mu);
 			return -ESHUTDOWN;
 		}
@@ -626,8 +740,15 @@ int macrdna_wsi_metal_present(struct macrdna_wsi_metal *wsi, uint32_t image_inde
 	pthread_cond_signal(&wsi->cv_work);
 	pthread_mutex_unlock(&wsi->mu);
 
-	if (dropped)
+	if (dropped) {
 		release_frame(wsi, dropped_idx);
+
+		pthread_mutex_lock(&wsi->mu);
+		wsi->present_waiters--;
+		if (wsi->stopping && wsi->present_waiters == 0u)
+			pthread_cond_broadcast(&wsi->cv_work);
+		pthread_mutex_unlock(&wsi->mu);
+	}
 	return 0;
 }
 
