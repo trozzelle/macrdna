@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # tests/test_recipes_offline.sh — offline contract tests for the isolated app
-# recipes (recipes/{llama,sd,loom}). No network, no GPU, no compilation: the
+# recipes (recipes/{llama,sd,loom,gaming}). No network, no GPU, no compilation: the
 # recipes run in --dry-run mode against a mock SDK prefix, and run.sh runs
 # against a stub `macrdna` that records its arguments.
 
@@ -9,11 +9,12 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RECIPES="$ROOT/recipes"
-APPS=(llama sd loom)
+APPS=(llama sd loom gaming)
 
 LLAMA_COMMIT="1537a0a8b2f8711d840878b0a0677ab2213c882c"
 SD_COMMIT="da1c031c0b1b0d3c4ee1a8fdfaa124be8eb8c723"
 LOOM_COMMIT="5fbb30ba847ffadf872e3f2fe527ad4f36f69180"
+GAMING_PIN="2.6.1"
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/macrdna-recipes.XXXXXX")"
 TMP="$(cd "$TMP" && pwd)"
@@ -86,6 +87,8 @@ grep -q "$LLAMA_COMMIT" "$RECIPES/llama/install.sh" && grep -q 'UPSTREAM_TAG="b1
 grep -q "$SD_COMMIT" "$RECIPES/sd/install.sh" && ok "sd pins $SD_COMMIT" || bad "sd pins $SD_COMMIT"
 grep -q "$LOOM_COMMIT" "$RECIPES/loom/install.sh" && grep -q 'PNPM_VERSION="10.30.3"' "$RECIPES/loom/install.sh" &&
   ok "loom pins hrx-system $LOOM_COMMIT and pnpm@10.30.3" || bad "loom pins hrx-system $LOOM_COMMIT and pnpm@10.30.3"
+grep -q 'DXVK_VERSION="2.6.1"' "$RECIPES/gaming/install.sh" && grep -q 'VKD3D_VERSION="2.14.1"' "$RECIPES/gaming/install.sh" &&
+  ok "gaming pins DXVK 2.6.1 and vkd3d-proton 2.14.1" || bad "gaming pins DXVK 2.6.1 and vkd3d-proton 2.14.1"
 check "llama bundles patches/sched-staged-inputs.patch" test -s "$RECIPES/llama/patches/sched-staged-inputs.patch"
 check "macOS arm64 hrx-system patch is available to the loom recipe" test -s "$ROOT/patches/hrx-system/macrdna-macos-arm64.patch"
 
@@ -101,13 +104,14 @@ mkdir -p "$MOCK/share/vulkan/icd.d" "$MOCK/lib" "$MOCK/include/macrdna-uapi/linu
 export MACRDNA_APP_SRC_DIR="$TMP/src-checkout"
 
 expect_commit() { # app
-  case "$1" in llama) echo "$LLAMA_COMMIT" ;; sd) echo "$SD_COMMIT" ;; loom) echo "$LOOM_COMMIT" ;; esac
+  case "$1" in llama) echo "$LLAMA_COMMIT" ;; sd) echo "$SD_COMMIT" ;; loom) echo "$LOOM_COMMIT" ;; gaming) echo "$GAMING_PIN" ;; esac
 }
 expect_binaries() { # app
   case "$1" in
     llama) echo "llama-server llama-cli llama-completion llama-bench test-backend-ops test-backend-sched-inputs" ;;
     sd) echo "sd-cli sd-server" ;;
     loom) echo "amdf-info loom-serve" ;;
+    gaming) echo "macrdna-wine" ;;
   esac
 }
 missing_artifact() { case "$1" in loom) echo "libmlg_drm.dylib" ;; *) echo "radeon_icd.json" ;; esac; }
@@ -173,7 +177,7 @@ cat > "$STUB" <<'EOF'
 printf '%s\n' "$@" > "${STUB_ARGS_FILE:?}"
 EOF
 chmod +x "$STUB"
-for app_bins in "llama:llama-cli llama-server llama-bench test-backend-ops test-backend-sched-inputs" "sd:sd-cli sd-server" "loom:amdf-info loom-serve"; do
+for app_bins in "llama:llama-cli llama-server llama-bench test-backend-ops test-backend-sched-inputs" "sd:sd-cli sd-server" "loom:amdf-info loom-serve" "gaming:macrdna-wine"; do
   app="${app_bins%%:*}"
   mkdir -p "$MOCK/apps/$app/bin"
   for bin in ${app_bins#*:}; do printf '#!/bin/sh\nexit 0\n' > "$MOCK/apps/$app/bin/$bin"; chmod +x "$MOCK/apps/$app/bin/$bin"; done
@@ -336,6 +340,26 @@ $MOCK/apps/loom/bin/amdf-info
 
 "$RECIPES/loom/run.sh" --prefix "$MOCK" run ../evil >/dev/null 2>&1; rc=$?
 if [[ $rc -eq 2 ]]; then ok "loom run rejects tools outside the installed set"; else bad "loom run rejects tools outside the installed set (rc=$rc)"; fi
+
+run_case "gaming run: game.exe through macrdna exec vulkan" \
+"exec
+vulkan
+--
+$MOCK/apps/gaming/bin/macrdna-wine
+game.exe" \
+  "$RECIPES/gaming/run.sh" --prefix "$MOCK" game.exe
+
+run_case "gaming run with --output/--mode forwards scanout flags" \
+"exec
+vulkan
+--output
+DP-1
+--mode
+fullscreen
+--
+$MOCK/apps/gaming/bin/macrdna-wine
+game.exe" \
+  "$RECIPES/gaming/run.sh" --prefix "$MOCK" --output DP-1 --mode fullscreen game.exe
 
 # run.sh installed at <prefix>/libexec/macrdna/recipes/<app>/ finds its own prefix.
 mkdir -p "$MOCK/libexec/macrdna/recipes"

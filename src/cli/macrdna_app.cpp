@@ -41,7 +41,7 @@ void print_app_usage()
 		"  bench   <app> [args...]      Run recipe benchmark (llama)\n"
 		"  remove  <app>                Remove <prefix>/apps/<app>/ without touching SDK\n"
 		"\n"
-		"Known apps: llama, sd, loom\n");
+		"Known apps: llama, sd, loom, gaming\n");
 }
 
 int exec_script(const std::string &script, const std::vector<std::string> &argv_args)
@@ -71,6 +71,7 @@ const std::vector<AppRecipeInfo> &known_app_recipes()
 		{ "llama", "llama.cpp over Mesa RADV Vulkan (with optional Vulkan0,MTL0 split)", "llama-bench" },
 		{ "sd",    "stable-diffusion.cpp over Mesa RADV Vulkan",                         "sd-cli"      },
 		{ "loom",  "ROCm/hrx-system loom-serve & amdf-info over libmlg_drm",             "amdf-info"   },
+		{ "gaming", "DXVK + vkd3d-proton launcher for CrossOver/Wine (Rosetta 2 & arm64 WoW64)", "macrdna-wine" },
 	};
 	return kApps;
 }

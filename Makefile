@@ -148,7 +148,7 @@ ASAN_METAL_DYLIB := $(ASAN_DIR)/libmacrdna_metal.dylib
 ASAN_WSI_METAL_DYLIB := $(ASAN_DIR)/libmacrdna_wsi_metal.dylib
 
 .PHONY: FORCE all lib-macrdna macrdna macrdnad macrdna-probe macrdna-stat libmlg-drm libdrm-mlg hsa metal wsi-metal \
-	libdrm-mlg-x86_64 metal-x86_64 wsi-metal-x86_64 test-wire-abi-cross-arch test-client-x86_64 hip rocm-sysroot radv firmware \
+	libdrm-mlg-x86_64 metal-x86_64 wsi-metal-x86_64 test-wire-abi-cross-arch test-client-x86_64 hip rocm-sysroot radv radv-universal firmware \
 	install dist test-drm test-kfd-lx test-hsa test-hip test-metal-dual test-macrdna-install test test-asan clean
 
 all: macrdna macrdnad macrdna-probe macrdna-stat libdrm-mlg metal
@@ -208,6 +208,9 @@ hip: libdrm-mlg
 
 radv: libdrm-mlg metal wsi-metal
 	@bash scripts/build-radv.sh
+
+radv-universal: libdrm-mlg metal wsi-metal libdrm-mlg-x86_64 metal-x86_64 wsi-metal-x86_64
+	@bash scripts/build-radv.sh --universal
 
 firmware:
 	@bash scripts/fetch-firmware.sh --locked
