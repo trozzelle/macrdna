@@ -66,7 +66,7 @@ void print_usage()
 		"  sdk     <prefix|env>           Print SDK prefix or pkg-config/CMake/Vulkan/ROCm shell exports\n"
 		"\n"
 		"Opt-In App Recipes:\n"
-		"  app     <list|install|run|serve|bench|remove> <llama|sd|loom> [args...]\n"
+		"  app     <list|install|run|serve|bench|remove> <llama|sd|loom|gaming> [args...]\n"
 		"                                 Install and run isolated apps on top of the SDK prefix\n"
 		"\n"
 		"Info:\n"

@@ -1,19 +1,25 @@
 #!/usr/bin/env bash
 #
 # tests/test_recipes_offline.sh — offline contract tests for the isolated app
-# recipes (recipes/{llama,sd,loom}). No network, no GPU, no compilation: the
-# recipes run in --dry-run mode against a mock SDK prefix, and run.sh runs
-# against a stub `macrdna` that records its arguments.
+# recipes (recipes/{llama,sd,loom,gaming}) and for the universal RADV staging the gaming
+# recipe relies on. No network, no GPU, and macrdna itself is not built: the recipes run
+# in --dry-run mode against a mock SDK prefix, run.sh runs against a stub `macrdna` that
+# records its arguments, the gaming installer runs against local fixture archives and a
+# stub Wine, and install-prefix.sh stages throwaway universal dylibs built with the
+# system toolchain.
 
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RECIPES="$ROOT/recipes"
-APPS=(llama sd loom)
+APPS=(llama sd loom gaming)
 
 LLAMA_COMMIT="1537a0a8b2f8711d840878b0a0677ab2213c882c"
 SD_COMMIT="da1c031c0b1b0d3c4ee1a8fdfaa124be8eb8c723"
 LOOM_COMMIT="5fbb30ba847ffadf872e3f2fe527ad4f36f69180"
+GAMING_PIN="2.6.1"
+GAMING_DXVK_SHA256="7ee0bef415910c943d3bda47d9d6821b9c8ca7a74f1e9f6151707d268cf3ce7f"
+GAMING_VKD3D_SHA256="ac70ccfe01d610b51ca67a0a44e4f24f5da29c665facc0c2faf47e0818d23168"
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/macrdna-recipes.XXXXXX")"
 TMP="$(cd "$TMP" && pwd)"
@@ -23,6 +29,7 @@ pass=0
 fail=0
 ok() { pass=$((pass + 1)); printf 'ok   - %s\n' "$1"; }
 bad() { fail=$((fail + 1)); printf 'FAIL - %s\n' "$1"; [[ -z "${2:-}" ]] || printf '%s\n' "$2" | sed 's/^/       /'; }
+skip() { printf 'skip - %s\n' "$1"; }
 
 # check <description> <condition...>: pass when the command succeeds.
 check() {
@@ -34,6 +41,8 @@ check() {
 export HOME="$TMP/home"
 mkdir -p "$HOME"
 unset MACRDNA_HOME MACRDNA_APP_SRC_DIR MACRDNA_LIBDRM_MLG_DIR MACRDNA_HRX_PATCH
+unset WINEPREFIX WINEDLLOVERRIDES MACRDNA_WINE_BIN MLG_WSI_OUTPUT MLG_WSI_MODE STUB_EXEC_OUTPUT
+unset MACRDNA_DXVK_URL MACRDNA_DXVK_SHA256 MACRDNA_VKD3D_URL MACRDNA_VKD3D_SHA256
 
 # --- 1. Syntax, executability, --help -----------------------------------------
 for app in "${APPS[@]}"; do
@@ -86,6 +95,10 @@ grep -q "$LLAMA_COMMIT" "$RECIPES/llama/install.sh" && grep -q 'UPSTREAM_TAG="b1
 grep -q "$SD_COMMIT" "$RECIPES/sd/install.sh" && ok "sd pins $SD_COMMIT" || bad "sd pins $SD_COMMIT"
 grep -q "$LOOM_COMMIT" "$RECIPES/loom/install.sh" && grep -q 'PNPM_VERSION="10.30.3"' "$RECIPES/loom/install.sh" &&
   ok "loom pins hrx-system $LOOM_COMMIT and pnpm@10.30.3" || bad "loom pins hrx-system $LOOM_COMMIT and pnpm@10.30.3"
+grep -q 'DXVK_VERSION="2.6.1"' "$RECIPES/gaming/install.sh" && grep -q 'VKD3D_VERSION="2.14.1"' "$RECIPES/gaming/install.sh" &&
+  ok "gaming pins DXVK 2.6.1 and vkd3d-proton 2.14.1" || bad "gaming pins DXVK 2.6.1 and vkd3d-proton 2.14.1"
+grep -q "$GAMING_DXVK_SHA256" "$RECIPES/gaming/install.sh" && grep -q "$GAMING_VKD3D_SHA256" "$RECIPES/gaming/install.sh" &&
+  ok "gaming pins the SHA-256 of both release archives" || bad "gaming pins the SHA-256 of both release archives"
 check "llama bundles patches/sched-staged-inputs.patch" test -s "$RECIPES/llama/patches/sched-staged-inputs.patch"
 check "macOS arm64 hrx-system patch is available to the loom recipe" test -s "$ROOT/patches/hrx-system/macrdna-macos-arm64.patch"
 
@@ -101,13 +114,14 @@ mkdir -p "$MOCK/share/vulkan/icd.d" "$MOCK/lib" "$MOCK/include/macrdna-uapi/linu
 export MACRDNA_APP_SRC_DIR="$TMP/src-checkout"
 
 expect_commit() { # app
-  case "$1" in llama) echo "$LLAMA_COMMIT" ;; sd) echo "$SD_COMMIT" ;; loom) echo "$LOOM_COMMIT" ;; esac
+  case "$1" in llama) echo "$LLAMA_COMMIT" ;; sd) echo "$SD_COMMIT" ;; loom) echo "$LOOM_COMMIT" ;; gaming) echo "$GAMING_PIN" ;; esac
 }
 expect_binaries() { # app
   case "$1" in
     llama) echo "llama-server llama-cli llama-completion llama-bench test-backend-ops test-backend-sched-inputs" ;;
     sd) echo "sd-cli sd-server" ;;
     loom) echo "amdf-info loom-serve" ;;
+    gaming) echo "macrdna-wine" ;;
   esac
 }
 missing_artifact() { case "$1" in loom) echo "libmlg_drm.dylib" ;; *) echo "radeon_icd.json" ;; esac; }
@@ -170,15 +184,24 @@ if [[ $rc -eq 0 && "$out" == *"$MOCK/apps/sd/bin/sd-cli"* ]]; then ok "relative 
 STUB="$MOCK/bin/macrdna"
 cat > "$STUB" <<'EOF'
 #!/usr/bin/env bash
+# run.sh probes `exec --help` for --output: answer like a build with (or without) it.
+if [[ "${1:-}" == exec && "${2:-}" == --help ]]; then
+  echo "Usage: macrdna exec <vulkan|hip|hsa|drm> -- <command> [args...]"
+  [[ -z "${STUB_EXEC_OUTPUT:-}" ]] || echo "  --output <DP-1|auto>   Present directly on a display connector"
+  exit 0
+fi
 printf '%s\n' "$@" > "${STUB_ARGS_FILE:?}"
+printf '%s\n' "WINEPREFIX=${WINEPREFIX-}" "MACRDNA_WINE_BIN=${MACRDNA_WINE_BIN-}" \
+  "MLG_WSI_OUTPUT=${MLG_WSI_OUTPUT-}" "MLG_WSI_MODE=${MLG_WSI_MODE-}" > "${STUB_ENV_FILE:-/dev/null}"
 EOF
 chmod +x "$STUB"
-for app_bins in "llama:llama-cli llama-server llama-bench test-backend-ops test-backend-sched-inputs" "sd:sd-cli sd-server" "loom:amdf-info loom-serve"; do
+for app_bins in "llama:llama-cli llama-server llama-bench test-backend-ops test-backend-sched-inputs" "sd:sd-cli sd-server" "loom:amdf-info loom-serve" "gaming:macrdna-wine"; do
   app="${app_bins%%:*}"
   mkdir -p "$MOCK/apps/$app/bin"
   for bin in ${app_bins#*:}; do printf '#!/bin/sh\nexit 0\n' > "$MOCK/apps/$app/bin/$bin"; chmod +x "$MOCK/apps/$app/bin/$bin"; done
 done
 export STUB_ARGS_FILE="$TMP/stub-args"
+export STUB_ENV_FILE="$TMP/stub-env"
 
 # run_case <description> <expected args, one per line> <run.sh args...>
 run_case() {
@@ -193,6 +216,39 @@ actual:
 $actual
 $out"; fi
 }
+
+# run_env_case <description> <expected args> <expected environment> <command...>: like
+# run_case, and also compares the environment the stub saw (see stub_env).
+run_env_case() {
+  local desc="$1" expected="$2" expected_env="$3"; shift 3
+  rm -f "$STUB_ARGS_FILE" "$STUB_ENV_FILE"
+  local out rc actual actual_env
+  out="$("$@" 2>&1)"; rc=$?
+  actual="$(cat "$STUB_ARGS_FILE" 2>/dev/null || true)"
+  actual_env="$(cat "$STUB_ENV_FILE" 2>/dev/null || true)"
+  if [[ $rc -eq 0 && "$actual" == "$expected" && "$actual_env" == "$expected_env" ]]; then ok "$desc"; else bad "$desc (rc=$rc)" "expected:
+$expected
+$expected_env
+actual:
+$actual
+$actual_env
+$out"; fi
+}
+
+# stub_env [WINEPREFIX [MACRDNA_WINE_BIN [MLG_WSI_OUTPUT [MLG_WSI_MODE]]]]: the environment
+# lines the stub records.
+stub_env() { printf 'WINEPREFIX=%s\nMACRDNA_WINE_BIN=%s\nMLG_WSI_OUTPUT=%s\nMLG_WSI_MODE=%s' "${1-}" "${2-}" "${3-}" "${4-}"; }
+
+# expect_exit <description> <exit code> <command...>: pass when the command exits with that code.
+expect_exit() {
+  local desc="$1" want="$2"; shift 2
+  local out rc
+  out="$("$@" 2>&1)"; rc=$?
+  if [[ $rc -eq $want ]]; then ok "$desc"; else bad "$desc (rc=$rc, expected $want)" "$out"; fi
+}
+
+# in_dir <dir> <command...>: run the command from <dir>.
+in_dir() { local dir="$1"; shift; (cd "$dir" && "$@"); }
 
 L="$MOCK/apps/llama/bin"
 run_case "llama bench: Vulkan0 preset through macrdna exec vulkan" \
@@ -337,11 +393,395 @@ $MOCK/apps/loom/bin/amdf-info
 "$RECIPES/loom/run.sh" --prefix "$MOCK" run ../evil >/dev/null 2>&1; rc=$?
 if [[ $rc -eq 2 ]]; then ok "loom run rejects tools outside the installed set"; else bad "loom run rejects tools outside the installed set (rc=$rc)"; fi
 
+G="$MOCK/apps/gaming/bin/macrdna-wine"
+GAMING_RUN="$RECIPES/gaming/run.sh"
+
+run_case "gaming run: game.exe through macrdna exec vulkan" \
+"exec
+vulkan
+--
+$G
+game.exe" \
+  "$GAMING_RUN" --prefix "$MOCK" game.exe
+
+# `macrdna app run gaming -- <args>` hands run.sh the mode word `run` ahead of <args>.
+run_case "gaming run: the run mode word is not passed on to Wine" \
+"exec
+vulkan
+--
+$G
+game.exe
+-windowed" \
+  "$GAMING_RUN" --prefix "$MOCK" run -- game.exe -windowed
+
+run_case "gaming run: only the first run is the mode word" \
+"exec
+vulkan
+--
+$G
+run" \
+  "$GAMING_RUN" --prefix "$MOCK" run run
+
+# /bin/bash is 3.2 on macOS: empty arrays must not trip `set -u`.
+run_case "gaming run: works under /bin/bash" \
+"exec
+vulkan
+--
+$G
+game.exe" \
+  /bin/bash "$GAMING_RUN" --prefix "$MOCK" run game.exe
+
+export STUB_EXEC_OUTPUT=1
+run_env_case "gaming run: --output/--mode go to macrdna exec when it advertises --output" \
+"exec
+vulkan
+--output
+DP-1
+--mode
+fullscreen
+--
+$G
+game.exe" \
+"$(stub_env)" \
+  "$GAMING_RUN" --prefix "$MOCK" --output DP-1 --mode fullscreen game.exe
+unset STUB_EXEC_OUTPUT
+
+run_env_case "gaming run: --output/--mode become MLG_WSI_* when macrdna exec lacks --output" \
+"exec
+vulkan
+--
+$G
+game.exe" \
+"$(stub_env "" "" auto windowed)" \
+  "$GAMING_RUN" --prefix "$MOCK" --output auto --mode windowed game.exe
+
+run_env_case "gaming run: --bottle and --wine are exported, a relative bottle made absolute" \
+"exec
+vulkan
+--
+$G
+game.exe" \
+"$(stub_env "$TMP/games/prefix" /opt/wine/bin/wine)" \
+  in_dir "$TMP" "$GAMING_RUN" --prefix "$MOCK" run --bottle games/prefix --wine /opt/wine/bin/wine -- game.exe
+
+run_env_case "gaming run: --bottle keeps an absolute path with spaces intact" \
+"exec
+vulkan
+--
+$G
+game.exe" \
+"$(stub_env "$TMP/Application Support/bottle")" \
+  "$GAMING_RUN" --prefix "$MOCK" --bottle "$TMP/Application Support/bottle" game.exe
+
+expect_exit "gaming run rejects the serve mode with exit 2" 2 "$GAMING_RUN" --prefix "$MOCK" serve game.exe
+expect_exit "gaming run rejects the bench mode with exit 2" 2 "$GAMING_RUN" --prefix "$MOCK" bench
+expect_exit "gaming run rejects an unknown --mode with exit 2" 2 "$GAMING_RUN" --prefix "$MOCK" --mode borderless game.exe
+expect_exit "gaming run needs a value after --output" 2 "$GAMING_RUN" --prefix "$MOCK" --output
+expect_exit "gaming run without a game exits with 2" 2 "$GAMING_RUN" --prefix "$MOCK" run
+out="$("$GAMING_RUN" run --help 2>&1)"; rc=$?
+if [[ $rc -eq 0 && "$out" == *Usage:* ]]; then ok "gaming run.sh run --help prints usage"; else bad "gaming run.sh run --help prints usage (rc=$rc)" "$out"; fi
+
+# --dry-run needs neither the macrdna CLI nor the installed recipe.
+out="$("$GAMING_RUN" --prefix "$EMPTY" --dry-run run --bottle "$TMP/b" --output DP-1 game.exe 2>&1)"; rc=$?
+if [[ $rc -eq 0 && "$out" == "WINEPREFIX=$TMP/b $EMPTY/bin/macrdna exec vulkan --output DP-1 -- $EMPTY/apps/gaming/bin/macrdna-wine game.exe"* ]]; then
+  ok "gaming run --dry-run prints the command without an installed SDK"
+else
+  bad "gaming run --dry-run prints the command without an installed SDK (rc=$rc)" "$out"
+fi
+out="$("$GAMING_RUN" --prefix "$MOCK" --dry-run --output DP-1 game.exe 2>&1)"; rc=$?
+if [[ $rc -eq 0 && "$out" == "MLG_WSI_OUTPUT=DP-1 $MOCK/bin/macrdna exec vulkan -- $G game.exe"* ]]; then
+  ok "gaming run --dry-run shows the MLG_WSI_* form when macrdna exec lacks --output"
+else
+  bad "gaming run --dry-run shows the MLG_WSI_* form when macrdna exec lacks --output (rc=$rc)" "$out"
+fi
+out="$("$GAMING_RUN" --prefix "$EMPTY" game.exe 2>&1)"; rc=$?
+if [[ $rc -eq 1 && "$out" == *"not found"* ]]; then ok "gaming run.sh fails cleanly without an installed SDK"; else bad "gaming run.sh fails cleanly without an installed SDK (rc=$rc)" "$out"; fi
+mkdir -p "$TMP/no-gaming/bin"; cp "$STUB" "$TMP/no-gaming/bin/macrdna"
+out="$("$GAMING_RUN" --prefix "$TMP/no-gaming" game.exe 2>&1)"; rc=$?
+if [[ $rc -eq 1 && "$out" == *"app install gaming"* ]]; then ok "gaming run.sh points at 'macrdna app install' when the recipe is missing"; else bad "gaming run.sh points at 'macrdna app install' when the recipe is missing (rc=$rc)" "$out"; fi
+
 # run.sh installed at <prefix>/libexec/macrdna/recipes/<app>/ finds its own prefix.
 mkdir -p "$MOCK/libexec/macrdna/recipes"
 cp -R "$RECIPES/llama" "$MOCK/libexec/macrdna/recipes/llama"
 out="$("$MOCK/libexec/macrdna/recipes/llama/run.sh" --dry-run bench -m m.gguf 2>&1)"
 if [[ "$out" == *"$MOCK/bin/macrdna"* && "$out" == *"$L/llama-bench"* ]]; then ok "installed run.sh resolves its prefix from its own location"; else bad "installed run.sh resolves its prefix from its own location" "$out"; fi
+
+# --- 6. gaming installer, launcher and run.sh against fixture archives -------------------
+# Archives with the layout of the pinned releases, served through file:// URLs and checked
+# against their own SHA-256, and a stub Wine: no network and no Wine needed.
+if command -v zstd >/dev/null 2>&1 && command -v shasum >/dev/null 2>&1; then
+  FX="$TMP/gaming-fixture"
+  mkdir -p "$FX/src/dxvk-2.6.1/x64" "$FX/src/dxvk-2.6.1/x32" "$FX/src/vkd3d-proton-2.14.1/x64" "$FX/src/vkd3d-proton-2.14.1/x86"
+  for dll in d3d8 d3d9 d3d10core d3d11 dxgi; do
+    printf 'dxvk-x64-%s\n' "$dll" > "$FX/src/dxvk-2.6.1/x64/$dll.dll"
+    printf 'dxvk-x32-%s\n' "$dll" > "$FX/src/dxvk-2.6.1/x32/$dll.dll"
+  done
+  for dll in d3d12 d3d12core; do
+    printf 'vkd3d-x64-%s\n' "$dll" > "$FX/src/vkd3d-proton-2.14.1/x64/$dll.dll"
+    printf 'vkd3d-x86-%s\n' "$dll" > "$FX/src/vkd3d-proton-2.14.1/x86/$dll.dll"
+  done
+  COPYFILE_DISABLE=1 tar -czf "$FX/dxvk.tar.gz" -C "$FX/src" dxvk-2.6.1
+  COPYFILE_DISABLE=1 tar -cf - -C "$FX/src" vkd3d-proton-2.14.1 | zstd -q -o "$FX/vkd3d.tar.zst"
+  fx_dxvk_url="file://$FX/dxvk.tar.gz"
+  fx_vkd3d_url="file://$FX/vkd3d.tar.zst"
+  fx_dxvk_sha="$(shasum -a 256 "$FX/dxvk.tar.gz" | awk '{print $1}')"
+  fx_vkd3d_sha="$(shasum -a 256 "$FX/vkd3d.tar.zst" | awk '{print $1}')"
+  fx_cache="$FX/cache"
+  # gaming_install <prefix> [install.sh args...]: run the installer, under the stock
+  # /bin/bash, against the fixtures.
+  gaming_install() {
+    local prefix="$1"; shift
+    MACRDNA_DXVK_URL="$fx_dxvk_url" MACRDNA_VKD3D_URL="$fx_vkd3d_url" \
+      MACRDNA_DXVK_SHA256="$fx_dxvk_sha" MACRDNA_VKD3D_SHA256="$fx_vkd3d_sha" \
+      MACRDNA_APP_SRC_DIR="$fx_cache" /bin/bash "$RECIPES/gaming/install.sh" --prefix "$prefix" "$@"
+  }
+  new_sdk() { mkdir -p "$1/share/vulkan/icd.d" "$1/bin"; : > "$1/share/vulkan/icd.d/radeon_icd.json"; }
+
+  FP="$TMP/gaming-sdk"
+  new_sdk "$FP"
+  out="$(gaming_install "$FP" 2>&1)"; rc=$?
+  if [[ $rc -eq 0 && -x "$FP/apps/gaming/bin/macrdna-wine" && "$out" == *"dxvk-2.6.1.tar.gz (SHA-256 verified)"* ]]; then
+    ok "gaming install.sh installs the launcher from SHA-256 verified archives"
+  else
+    bad "gaming install.sh installs the launcher from SHA-256 verified archives (rc=$rc)" "$out"
+  fi
+  dll_ok=1
+  for entry in dxvk/x64/d3d11:dxvk-x64-d3d11 dxvk/x32/dxgi:dxvk-x32-dxgi vkd3d-proton/x64/d3d12:vkd3d-x64-d3d12 vkd3d-proton/x86/d3d12core:vkd3d-x86-d3d12core; do
+    [[ "$(cat "$FP/apps/gaming/dlls/${entry%%:*}.dll" 2>/dev/null)" == "${entry#*:}" ]] || dll_ok=0
+  done
+  if (( dll_ok )); then ok "gaming install.sh extracts the 64-bit and 32-bit DLLs"; else bad "gaming install.sh extracts the 64-bit and 32-bit DLLs"; fi
+  if [[ -z "$(find "$fx_cache" "$FP/apps" -name '*.tmp' 2>/dev/null)" ]]; then ok "gaming install.sh leaves no .tmp files behind"; else bad "gaming install.sh leaves no .tmp files behind"; fi
+
+  fx_dxvk_url="file://$FX/missing.tar.gz"
+  out="$(gaming_install "$FP" 2>&1)"; rc=$?
+  if [[ $rc -eq 0 && "$out" == *"using cached dxvk-2.6.1.tar.gz"* ]]; then ok "gaming install.sh reuses a cached archive that still matches its SHA-256"; else bad "gaming install.sh reuses a cached archive that still matches its SHA-256 (rc=$rc)" "$out"; fi
+  fx_dxvk_url="file://$FX/dxvk.tar.gz"
+
+  printf 'junk' >> "$fx_cache/dxvk-2.6.1.tar.gz"
+  out="$(gaming_install "$FP" 2>&1)"; rc=$?
+  if [[ $rc -eq 0 && "$out" == *"downloading it again"* && "$(shasum -a 256 "$fx_cache/dxvk-2.6.1.tar.gz" | awk '{print $1}')" == "$fx_dxvk_sha" ]]; then
+    ok "gaming install.sh replaces a cached archive that fails its SHA-256"
+  else
+    bad "gaming install.sh replaces a cached archive that fails its SHA-256 (rc=$rc)" "$out"
+  fi
+
+  FP_BAD="$TMP/gaming-sdk-mismatch"
+  new_sdk "$FP_BAD"
+  good_vkd3d_sha="$fx_vkd3d_sha"; fx_vkd3d_sha="$(printf '0%.0s' $(seq 1 64))"; fx_cache="$FX/cache-mismatch"
+  out="$(gaming_install "$FP_BAD" 2>&1)"; rc=$?
+  if [[ $rc -eq 1 && "$out" == *"SHA-256 mismatch"* && ! -e "$FP_BAD/apps" && ! -e "$fx_cache/vkd3d-proton-2.14.1.tar.zst" && -z "$(find "$fx_cache" -name '*.tmp')" ]]; then
+    ok "gaming install.sh rejects an archive with the wrong SHA-256 before installing anything"
+  else
+    bad "gaming install.sh rejects an archive with the wrong SHA-256 before installing anything (rc=$rc)" "$out"
+  fi
+  fx_vkd3d_sha="$good_vkd3d_sha"; fx_cache="$FX/cache"
+
+  expect_exit "gaming install.sh rejects a malformed MACRDNA_DXVK_SHA256 with exit 2" 2 \
+    env MACRDNA_DXVK_SHA256=not-a-digest "$RECIPES/gaming/install.sh" --prefix "$FP" --dry-run
+
+  # zstd lives in Homebrew's directories, which install.sh appends to PATH: check the
+  # missing-tool paths with a copy that leaves PATH alone and a PATH without zstd.
+  NO_BREW_PATH="$TMP/gaming-install-no-brew-path.sh"
+  sed '/^export PATH=/d' "$RECIPES/gaming/install.sh" > "$NO_BREW_PATH"
+  if ! PATH=/usr/bin:/bin command -v zstd >/dev/null 2>&1; then
+    FP_NOZSTD="$TMP/gaming-sdk-no-zstd"
+    new_sdk "$FP_NOZSTD"
+    out="$(PATH=/usr/bin:/bin "$BASH" "$NO_BREW_PATH" --prefix "$FP_NOZSTD" 2>&1)"; rc=$?
+    if [[ $rc -eq 1 && "$out" == *"zstd"* && ! -e "$FP_NOZSTD/apps" ]]; then
+      ok "gaming install.sh without zstd fails before touching <prefix>/apps/gaming"
+    else
+      bad "gaming install.sh without zstd fails before touching <prefix>/apps/gaming (rc=$rc)" "$out"
+    fi
+    out="$(PATH=/usr/bin:/bin "$BASH" "$NO_BREW_PATH" --prefix "$FP_NOZSTD" --dry-run 2>&1)"; rc=$?
+    if [[ $rc -eq 0 && "$out" == *"warning"*"zstd"* ]]; then ok "gaming install.sh --dry-run only warns about a missing zstd"; else bad "gaming install.sh --dry-run only warns about a missing zstd (rc=$rc)" "$out"; fi
+  else
+    skip "gaming install.sh without zstd (zstd is on the system PATH)"
+  fi
+
+  # Stand-ins: `macrdna exec <runtime> -- <command...>` runs the command, and Wine records
+  # how it was started (wineboot -u creates the prefix skeleton).
+  cat > "$FP/bin/macrdna" <<'EOF'
+#!/usr/bin/env bash
+[[ "${1:-}" == exec ]] || exit 64
+shift 3   # exec <runtime> --
+exec "$@"
+EOF
+  cat > "$FX/wine" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == wineboot ]]; then
+  echo "$*" >> "${STUB_WINE_LOG:?}"
+  mkdir -p "$WINEPREFIX/drive_c/windows/system32" "$WINEPREFIX/drive_c/windows/syswow64"
+  exit 0
+fi
+printf '%s\n' "$@" > "${STUB_WINE_ARGS:?}"
+printf 'WINEPREFIX=%s\nWINEDLLOVERRIDES=%s\n' "${WINEPREFIX-}" "${WINEDLLOVERRIDES-}" >> "$STUB_WINE_ARGS"
+EOF
+  chmod +x "$FP/bin/macrdna" "$FX/wine"
+  export STUB_WINE_LOG="$FX/wine.log" STUB_WINE_ARGS="$FX/wine.args"
+  OVERRIDES="d3d8,d3d9,d3d10core,d3d11,d3d12,d3d12core,dxgi=n,b"
+  # wine_run <run.sh args...>: run.sh under /bin/bash against the installed fixture SDK.
+  wine_run() { /bin/bash "$GAMING_RUN" --prefix "$FP" --wine "$FX/wine" "$@"; }
+
+  BOTTLE="$TMP/Games/new bottle"
+  rm -f "$STUB_WINE_LOG" "$STUB_WINE_ARGS"
+  out="$(wine_run --bottle "$BOTTLE" game.exe -windowed 2>&1)"; rc=$?
+  expected="game.exe
+-windowed
+WINEPREFIX=$BOTTLE
+WINEDLLOVERRIDES=$OVERRIDES"
+  if [[ $rc -eq 0 && "$(cat "$STUB_WINE_ARGS" 2>/dev/null)" == "$expected" ]]; then
+    ok "gaming run.sh starts Wine through macrdna-wine with the bottle and the DLL overrides"
+  else
+    bad "gaming run.sh starts Wine through macrdna-wine with the bottle and the DLL overrides (rc=$rc)" "$out
+$(cat "$STUB_WINE_ARGS" 2>/dev/null)"
+  fi
+  if [[ "$(cat "$STUB_WINE_LOG" 2>/dev/null)" == "wineboot -u" ]]; then ok "macrdna-wine initializes a new --bottle prefix with wineboot -u"; else bad "macrdna-wine initializes a new --bottle prefix with wineboot -u" "$(cat "$STUB_WINE_LOG" 2>/dev/null)"; fi
+  sys32="$BOTTLE/drive_c/windows/system32"; syswow64="$BOTTLE/drive_c/windows/syswow64"
+  if [[ "$(cat "$sys32/d3d11.dll" "$sys32/dxgi.dll" "$sys32/d3d12.dll" "$sys32/d3d12core.dll" 2>/dev/null)" == "dxvk-x64-d3d11
+dxvk-x64-dxgi
+vkd3d-x64-d3d12
+vkd3d-x64-d3d12core" ]]; then ok "macrdna-wine stages the 64-bit DLLs into system32"; else bad "macrdna-wine stages the 64-bit DLLs into system32"; fi
+  if [[ "$(cat "$syswow64/d3d11.dll" "$syswow64/dxgi.dll" "$syswow64/d3d12.dll" "$syswow64/d3d12core.dll" 2>/dev/null)" == "dxvk-x32-d3d11
+dxvk-x32-dxgi
+vkd3d-x86-d3d12
+vkd3d-x86-d3d12core" ]]; then ok "macrdna-wine stages the 32-bit DLLs into syswow64"; else bad "macrdna-wine stages the 32-bit DLLs into syswow64"; fi
+
+  out="$(wine_run --bottle "$BOTTLE" game.exe 2>&1)"; rc=$?
+  if [[ $rc -eq 0 && "$(grep -c . "$STUB_WINE_LOG")" -eq 1 ]]; then ok "macrdna-wine leaves an existing prefix alone"; else bad "macrdna-wine leaves an existing prefix alone (rc=$rc)" "$out"; fi
+
+  out="$(WINEDLLOVERRIDES=mscoree=d wine_run --bottle "$BOTTLE" game.exe 2>&1)"; rc=$?
+  if [[ $rc -eq 0 && "$(sed -n 's/^WINEDLLOVERRIDES=//p' "$STUB_WINE_ARGS")" == "mscoree=d;$OVERRIDES" ]]; then ok "macrdna-wine keeps the caller's WINEDLLOVERRIDES"; else bad "macrdna-wine keeps the caller's WINEDLLOVERRIDES (rc=$rc)" "$out"; fi
+
+  BOTTLE_64="$TMP/Games/system32-only"
+  mkdir -p "$BOTTLE_64/drive_c/windows/system32"
+  out="$(wine_run --bottle "$BOTTLE_64" game.exe 2>&1)"; rc=$?
+  if [[ $rc -eq 0 && -f "$BOTTLE_64/drive_c/windows/system32/d3d11.dll" && ! -e "$BOTTLE_64/drive_c/windows/syswow64" ]]; then ok "macrdna-wine skips syswow64 when the prefix has none"; else bad "macrdna-wine skips syswow64 when the prefix has none (rc=$rc)" "$out"; fi
+
+  rm -f "$STUB_WINE_LOG" "$STUB_WINE_ARGS"
+  out="$(wine_run game.exe 2>&1)"; rc=$?
+  if [[ $rc -eq 0 && ! -e "$HOME/.wine" && ! -e "$STUB_WINE_LOG" && -f "$STUB_WINE_ARGS" ]]; then ok "macrdna-wine does not create the default ~/.wine prefix"; else bad "macrdna-wine does not create the default ~/.wine prefix (rc=$rc)" "$out"; fi
+  mkdir -p "$HOME/.wine/drive_c/windows/system32"
+  out="$(wine_run game.exe 2>&1)"; rc=$?
+  if [[ $rc -eq 0 && -f "$HOME/.wine/drive_c/windows/system32/d3d11.dll" ]]; then ok "macrdna-wine stages DLLs into an existing default prefix"; else bad "macrdna-wine stages DLLs into an existing default prefix (rc=$rc)" "$out"; fi
+  rm -rf "$HOME/.wine"
+
+  mkdir -p "$FX/pathbin"; cp "$FX/wine" "$FX/pathbin/wine64"
+  rm -f "$STUB_WINE_ARGS"
+  out="$(PATH="$FX/pathbin:$PATH" /bin/bash "$GAMING_RUN" --prefix "$FP" --wine wine64 game.exe 2>&1)"; rc=$?
+  if [[ $rc -eq 0 && -f "$STUB_WINE_ARGS" ]]; then ok "macrdna-wine resolves a bare Wine name through PATH"; else bad "macrdna-wine resolves a bare Wine name through PATH (rc=$rc)" "$out"; fi
+  out="$(/bin/bash "$GAMING_RUN" --prefix "$FP" --wine "$FX/no-such-wine" game.exe 2>&1)"; rc=$?
+  if [[ $rc -eq 1 && "$out" == *"not found or not executable"* ]]; then ok "macrdna-wine fails cleanly when Wine is not executable"; else bad "macrdna-wine fails cleanly when Wine is not executable (rc=$rc)" "$out"; fi
+  rm -f "$STUB_WINE_ARGS"
+  out="$(MACRDNA_WINE_BIN="$FX/wine" /bin/bash "$FP/apps/gaming/bin/macrdna-wine" game.exe 2>&1)"; rc=$?
+  if [[ $rc -eq 0 && "$(head -n 1 "$STUB_WINE_ARGS" 2>/dev/null)" == "game.exe" ]]; then ok "macrdna-wine runs under /bin/bash"; else bad "macrdna-wine runs under /bin/bash (rc=$rc)" "$out"; fi
+else
+  skip "gaming installer fixture tests (zstd and shasum are required)"
+fi
+
+# --- 7. macrdna app run/serve gaming through the built CLI -----------------------------
+if [[ -x "$ROOT/build/macrdna" ]]; then
+  CLI_SDK="$TMP/cli-sdk"
+  mkdir -p "$CLI_SDK/bin" "$CLI_SDK/libexec/macrdna/recipes" "$CLI_SDK/apps/gaming/bin"
+  CLI_SDK="$(cd "$CLI_SDK" && pwd -P)"   # the CLI reports canonical paths (/var is /private/var on macOS)
+  cp "$ROOT/build/macrdna" "$CLI_SDK/bin/macrdna"
+  cp -R "$RECIPES/gaming" "$CLI_SDK/libexec/macrdna/recipes/gaming"
+  printf '#!/bin/sh\nexit 0\n' > "$CLI_SDK/apps/gaming/bin/macrdna-wine"; chmod +x "$CLI_SDK/apps/gaming/bin/macrdna-wine"
+  out="$(in_dir "$TMP" "$CLI_SDK/bin/macrdna" app run gaming -- --dry-run --bottle games/prefix -- game.exe 2>&1)"; rc=$?
+  if [[ $rc -eq 0 && "$out" == "WINEPREFIX=$TMP/games/prefix $CLI_SDK/bin/macrdna exec vulkan -- $CLI_SDK/apps/gaming/bin/macrdna-wine game.exe"* ]]; then
+    ok "macrdna app run gaming reaches the recipe's run.sh with its options intact"
+  else
+    bad "macrdna app run gaming reaches the recipe's run.sh with its options intact (rc=$rc)" "$out"
+  fi
+  expect_exit "macrdna app serve gaming exits with 2" 2 "$CLI_SDK/bin/macrdna" app serve gaming
+else
+  skip "macrdna app run gaming through build/macrdna (build/macrdna is not built)"
+fi
+
+# --- 8. install-prefix.sh stages universal RADV libraries --------------------------------
+# Throwaway dylibs with arm64 and x86_64 slices, absolute install names, one absolute
+# dependency and one absolute rpath stand in for the RADV build output: every slice of
+# the staged copies must come out relocated and verified.
+if command -v clang >/dev/null 2>&1 && command -v lipo >/dev/null 2>&1 &&
+   command -v otool >/dev/null 2>&1 && command -v install_name_tool >/dev/null 2>&1; then
+  UX="$TMP/universal"
+  UROOT="$UX/universal-root"            # stands in for the macrdna checkout (stages from <root>/build)
+  TROOT="$UX/thin-root"                 # the same checkout after a plain arm64 `make radv`
+  ULIB="$UROOT/build/radv/install/lib"
+  mkdir -p "$UX/src" "$ULIB" "$UROOT/scripts" "$UROOT/packaging/cmake" \
+           "$TROOT/build/radv/install/lib" "$TROOT/scripts" "$TROOT/packaging/cmake"
+  echo 'int fixture_drm(void) { return 1; }' > "$UX/src/drm.c"
+  echo 'extern int fixture_drm(void); int fixture_vk(void) { return fixture_drm(); }' > "$UX/src/vk.c"
+  echo 'int fixture_plain(void) { return 2; }' > "$UX/src/plain.c"
+  # fat_dylib <out> <source> [clang args...]: a dylib with arm64 and x86_64 slices.
+  fat_dylib() {
+    local out="$1" src="$2" arch; shift 2
+    for arch in arm64 x86_64; do
+      clang -arch "$arch" -dynamiclib -mmacosx-version-min=15.0 "$src" -o "$out.$arch" "$@" || return 1
+    done
+    lipo -create "$out.arm64" "$out.x86_64" -output "$out" && rm -f "$out.arm64" "$out.x86_64"
+  }
+  build_radv_fixture() {
+    local name
+    fat_dylib "$ULIB/libdrm_mlg.dylib" "$UX/src/drm.c" -install_name "$ULIB/libdrm_mlg.dylib" || return 1
+    fat_dylib "$ULIB/libvulkan_radeon.dylib" "$UX/src/vk.c" "$ULIB/libdrm_mlg.dylib" \
+      -Wl,-rpath,"$ULIB" -install_name "$ULIB/libvulkan_radeon.dylib" || return 1
+    for name in libmlg_drm libmacrdna_metal libmacrdna_wsi_metal; do
+      fat_dylib "$ULIB/$name.dylib" "$UX/src/plain.c" -install_name "$ULIB/$name.dylib" || return 1
+    done
+    for name in libvulkan_radeon libmacrdna_wsi_metal libdrm_mlg libmlg_drm libmacrdna_metal; do
+      lipo -thin arm64 "$ULIB/libmlg_drm.dylib" -output "$TROOT/build/radv/install/lib/$name.dylib" || return 1
+    done
+    for root in "$UROOT" "$TROOT"; do
+      cp "$ROOT/scripts/install-prefix.sh" "$root/scripts/"
+      cp "$ROOT/packaging/cmake/macrdnaConfig.cmake.in" "$root/packaging/cmake/"
+    done
+  }
+  # stage_fixture <root> <prefix> [install-prefix.sh args...]
+  stage_fixture() {
+    local root="$1" prefix="$2"; shift 2
+    bash "$root/scripts/install-prefix.sh" --prefix "$prefix" --stage-existing --no-deps --no-symlink --version 0.0.0-test "$@"
+  }
+  # slices_of <dylib>: its architectures, sorted.
+  slices_of() { lipo -archs "$1" 2>/dev/null | tr ' ' '\n' | sort | tr '\n' ' '; }
+
+  if build_radv_fixture 2>"$UX/build.log"; then
+    UP="$UX/prefix"
+    out="$(stage_fixture "$UROOT" "$UP" --only-extra radv 2>&1)"; rc=$?
+    all_universal=1
+    for name in libvulkan_radeon libmacrdna_wsi_metal libdrm_mlg libmlg_drm libmacrdna_metal; do
+      [[ "$(slices_of "$UP/lib/$name.dylib")" == "arm64 x86_64 " ]] || all_universal=0
+    done
+    if [[ $rc -eq 0 ]] && (( all_universal )); then
+      ok "install-prefix.sh --only-extra radv stages all five universal RADV libraries"
+    else
+      bad "install-prefix.sh --only-extra radv stages all five universal RADV libraries (rc=$rc)" "$out"
+    fi
+    relocated=1
+    for arch in arm64 x86_64; do
+      deps="$(otool -arch "$arch" -L "$UP/lib/libvulkan_radeon.dylib" 2>&1)"
+      rpaths="$(otool -arch "$arch" -l "$UP/lib/libvulkan_radeon.dylib" 2>&1 | sed -n 's/^ *path \(.*\) (offset [0-9]*)$/\1/p')"
+      [[ "$deps" == *"@rpath/libdrm_mlg.dylib"* && "$deps" != *"$ULIB"* && "$rpaths" == "@loader_path" ]] || relocated=0
+    done
+    if (( relocated )); then ok "install-prefix.sh relocates the arm64 and the x86_64 slice of a universal dylib"; else bad "install-prefix.sh relocates the arm64 and the x86_64 slice of a universal dylib" "$deps
+$rpaths"; fi
+
+    out="$(stage_fixture "$UROOT" "$UX/prefix-flag" --only-extra radv --radv-universal 2>&1)"; rc=$?
+    if [[ $rc -eq 0 && "$(slices_of "$UX/prefix-flag/lib/libdrm_mlg.dylib")" == "arm64 x86_64 " ]]; then ok "install-prefix.sh --radv-universal accepts a universal build"; else bad "install-prefix.sh --radv-universal accepts a universal build (rc=$rc)" "$out"; fi
+
+    out="$(stage_fixture "$TROOT" "$UX/prefix-thin-flag" --only-extra radv --radv-universal 2>&1)"; rc=$?
+    if [[ $rc -eq 1 && "$out" == *"make radv-universal"* && ! -e "$UX/prefix-thin-flag" ]]; then ok "install-prefix.sh --radv-universal rejects an arm64-only build before staging"; else bad "install-prefix.sh --radv-universal rejects an arm64-only build before staging (rc=$rc)" "$out"; fi
+
+    out="$(stage_fixture "$TROOT" "$UX/prefix-thin" --only-extra radv 2>&1)"; rc=$?
+    if [[ $rc -eq 0 && "$(slices_of "$UX/prefix-thin/lib/libvulkan_radeon.dylib")" == "arm64 " && "$(slices_of "$UX/prefix-thin/lib/libdrm_mlg.dylib")" == "arm64 " ]]; then ok "install-prefix.sh keeps staging an arm64-only RADV build"; else bad "install-prefix.sh keeps staging an arm64-only RADV build (rc=$rc)" "$out"; fi
+
+    expect_exit "install-prefix.sh rejects --radv-universal together with --no-radv" 1 \
+      stage_fixture "$UROOT" "$UX/prefix-no-radv" --no-radv --radv-universal
+  else
+    skip "install-prefix.sh universal staging (fixture dylibs could not be built: $(tr '\n' ' ' < "$UX/build.log"))"
+  fi
+else
+  skip "install-prefix.sh universal staging (clang, lipo, otool and install_name_tool are required)"
+fi
 
 # --- Summary ----------------------------------------------------------------------
 printf '\n%d passed, %d failed\n' "$pass" "$fail"

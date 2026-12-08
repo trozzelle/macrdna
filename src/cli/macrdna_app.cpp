@@ -41,7 +41,7 @@ void print_app_usage()
 		"  bench   <app> [args...]      Run recipe benchmark (llama)\n"
 		"  remove  <app>                Remove <prefix>/apps/<app>/ without touching SDK\n"
 		"\n"
-		"Known apps: llama, sd, loom\n");
+		"Known apps: llama, sd, loom, gaming\n");
 }
 
 int exec_script(const std::string &script, const std::vector<std::string> &argv_args)
@@ -71,6 +71,7 @@ const std::vector<AppRecipeInfo> &known_app_recipes()
 		{ "llama", "llama.cpp over Mesa RADV Vulkan (with optional Vulkan0,MTL0 split)", "llama-bench" },
 		{ "sd",    "stable-diffusion.cpp over Mesa RADV Vulkan",                         "sd-cli"      },
 		{ "loom",  "ROCm/hrx-system loom-serve & amdf-info over libmlg_drm",             "amdf-info"   },
+		{ "gaming", "DXVK + vkd3d-proton launcher for CrossOver/Wine (Rosetta 2 & arm64 WoW64)", "macrdna-wine" },
 	};
 	return kApps;
 }
@@ -180,13 +181,13 @@ int cmd_app(const InstallPaths &paths, const std::vector<std::string> &args)
 	}
 
 	if (args.size() < 2u) {
-		std::fprintf(stderr, "macrdna app %s: missing <app> name (expected llama, sd, or loom)\n",
+		std::fprintf(stderr, "macrdna app %s: missing <app> name (expected llama, sd, loom, or gaming)\n",
 			     sub.c_str());
 		return 2;
 	}
 	const std::string &app = args[1];
 	if (!is_known_app_recipe(app)) {
-		std::fprintf(stderr, "macrdna app: unknown app '%s' (expected llama, sd, or loom)\n",
+		std::fprintf(stderr, "macrdna app: unknown app '%s' (expected llama, sd, loom, or gaming)\n",
 			     app.c_str());
 		return 2;
 	}
@@ -221,6 +222,11 @@ int cmd_app(const InstallPaths &paths, const std::vector<std::string> &args)
 	if (sub == "bench" && app != "llama") {
 		std::fprintf(stderr, "macrdna app bench: '%s' does not provide a bench subcommand (supported: llama)\n",
 			     app.c_str());
+		return 2;
+	}
+	if (sub == "serve" && app == "gaming") {
+		std::fprintf(stderr,
+			     "macrdna app serve: 'gaming' does not provide a serve subcommand (use: macrdna app run gaming)\n");
 		return 2;
 	}
 	if (sub == "run" || sub == "serve" || sub == "bench") {
