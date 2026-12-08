@@ -20,7 +20,7 @@ extern "C" {
 #endif
 
 #define MACRDNA_SLAB_PAGE_SIZE     16384ULL
-#define MACRDNA_SLAB_MAX_SLABS     16u
+#define MACRDNA_SLAB_MAX_SLABS     24u
 #define MACRDNA_SLAB_MAX_SEGMENTS  32u
 
 struct macrdna_slab_segment {

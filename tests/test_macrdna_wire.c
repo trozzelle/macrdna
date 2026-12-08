@@ -41,6 +41,10 @@ static int g_failures = 0;
 #define FAKE_SLAB_COUNT 4u
 #define FAKE_SLAB_BYTES (64u * 1024u) /* 4 x 16 KiB pages */
 
+/* More descriptors in one reply than MACRDNA_MAX_WIRE_SLABS allows, yet still inside the
+ * receiver's control buffer: the excess is refused as a protocol error, not by the kernel. */
+#define EXCESS_WIRE_FDS (MACRDNA_MAX_WIRE_SLABS + 4u)
+
 struct fake_slab_pool {
 	int      fds[FAKE_SLAB_COUNT];
 	uint8_t *vas[FAKE_SLAB_COUNT];
@@ -1427,9 +1431,9 @@ static void test_adversarial_scm_rights_and_cloexec(void)
 	macrdna_client_close(cli);
 	close(sv[0]);
 
-	/* 8g. MSG_CTRUNC: > MACRDNA_MAX_WIRE_SLABS (20) fds -> -EPROTO and 0 leaked fds */
-	int many_fds[20];
-	for (unsigned int i = 0; i < 20u; i++)
+	/* 8g. More than MACRDNA_MAX_WIRE_SLABS fds in one reply -> -EPROTO and 0 leaked fds */
+	int many_fds[EXCESS_WIRE_FDS];
+	for (unsigned int i = 0; i < EXCESS_WIRE_FDS; i++)
 		many_fds[i] = pool.fds[i % FAKE_SLAB_COUNT];
 
 	uint8_t fds_ctrunc_before[512];
@@ -1443,17 +1447,17 @@ static void test_adversarial_scm_rights_and_cloexec(void)
 	rep_hdr.op          = MACRDNA_OP_PING;
 	rep_hdr.flags       = MACRDNA_FLAG_HAS_SLAB_FDS;
 	rep_hdr.payload_len = 0;
-	CHECK(send_raw_hdr_with_fds(sv[0], &rep_hdr, many_fds, 20u) == 0,
-	      "send 20 fds (> MACRDNA_MAX_WIRE_SLABS) to trigger MSG_CTRUNC");
+	CHECK(send_raw_hdr_with_fds(sv[0], &rep_hdr, many_fds, EXCESS_WIRE_FDS) == 0,
+	      "send %u fds (> MACRDNA_MAX_WIRE_SLABS) in one reply", EXCESS_WIRE_FDS);
 	CHECK(macrdna_client_call(cli, MACRDNA_OP_PING, NULL, 0, NULL, 0) == -MACRDNA_LX_EPROTO,
-	      "MSG_CTRUNC (20 fds) rejected with -EPROTO");
-	CHECK(macrdna_client_is_gone(cli), "MSG_CTRUNC marks client gone");
+	      "%u fds in one reply rejected with -EPROTO", EXCESS_WIRE_FDS);
+	CHECK(macrdna_client_is_gone(cli), "excess fds mark client gone");
 	macrdna_client_close(cli);
 	close(sv[0]);
 
 	snapshot_open_fds(fds_ctrunc_after, 512);
 	CHECK(count_new_fds(fds_ctrunc_before, fds_ctrunc_after, 512) == 0,
-	      "excess fds (20) leaked 0 fds");
+	      "excess fds (%u) leaked 0 fds", EXCESS_WIRE_FDS);
 
 	/* 8h. Kernel MSG_CTRUNC (70 fds > 64-fd recv cmsg buffer): must reject with -EPROTO
 	 *     and NOT stack-buffer-overflow under ASan when Darwin leaves cm->cmsg_len untruncated. */
@@ -1514,9 +1518,9 @@ static void test_async_protocol_errors(void)
 	struct fake_slab_pool pool;
 	CHECK(fake_pool_init(&pool) == 0, "fake_pool_init async proto");
 
-	/* Async MSG_CTRUNC (20 fds) -> -EPROTO and 0 leaked fds */
-	int many_fds[20];
-	for (unsigned int i = 0; i < 20u; i++)
+	/* Async: more than MACRDNA_MAX_WIRE_SLABS fds -> -EPROTO and 0 leaked fds */
+	int many_fds[EXCESS_WIRE_FDS];
+	for (unsigned int i = 0; i < EXCESS_WIRE_FDS; i++)
 		many_fds[i] = pool.fds[i % FAKE_SLAB_COUNT];
 
 	uint8_t fds_before[512], fds_after[512];
@@ -1525,7 +1529,7 @@ static void test_async_protocol_errors(void)
 	int sv[2];
 	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "socketpair async ctrunc");
 	struct bad_reply_srv_arg barg = {
-		.fd = sv[0], .override_op = 0, .fds = many_fds, .nfds = 20u,
+		.fd = sv[0], .override_op = 0, .fds = many_fds, .nfds = EXCESS_WIRE_FDS,
 	};
 	pthread_t st;
 	CHECK(pthread_create(&st, NULL, bad_reply_server_thread, &barg) == 0, "spawn ctrunc srv");

@@ -17,6 +17,7 @@
 #include "macrdnad_hsa.h"
 #include "macrdnad_power.h"
 #include "macrdnad_display.h"
+#include "macrdnad_gaming.h"
 #include "tinygpu_bridge.h"
 
 #include <errno.h>
@@ -66,6 +67,7 @@ static struct rt_drm_info *g_drm_info = NULL;
 static pthread_mutex_t     g_drm_info_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct macrdnad_power *g_power = NULL;
 static struct macrdnad_display *g_display = NULL;
+static uint64_t            g_dart_ceiling_bytes = 0;
 static uint64_t            g_start_ns = 0;
 static int                 g_listen_fd = -1;
 static int                 g_lock_fd = -1;
@@ -209,6 +211,7 @@ struct async_op_ctx {
 	uint32_t             req_id;
 	uint64_t             mmap_offset;
 	uint64_t             mmap_length;
+	struct macrdnad_gaming_info_target gaming_info; /* AMDGPU_INFO result to clamp; query 0 when none */
 };
 
 static void on_lx_open_done(void *vctx, uint64_t token, int64_t result,
@@ -271,6 +274,25 @@ static void on_lx_ioctl_done(void *vctx, uint64_t token, int64_t result,
 					       -MACRDNA_LX_E2BIG, NULL, 0);
 		free(ctx);
 		return;
+	}
+
+	if (result == 0 && ctx->gaming_info.query != 0 && out_ptr && out_len > 0) {
+		/* The transport owns rbuf: clamp a private copy. */
+		if (!kept_buf) {
+			kept_buf = (uint8_t *)malloc(out_len);
+			if (!kept_buf) {
+				(void)macrdna_peer_reply_simple(ctx->peer, ctx->op, ctx->req_id,
+							       -MACRDNA_LX_ENOMEM, NULL, 0);
+				free(ctx);
+				return;
+			}
+			memcpy(kept_buf, out_ptr, out_len);
+			out_ptr = kept_buf;
+		}
+		struct macrdna_bridge_stats bst;
+		macrdna_bridge_get_stats(&bst);
+		(void)macrdnad_gaming_clamp_info_reply(&ctx->gaming_info, kept_buf, out_len,
+						       g_dart_ceiling_bytes, bst.dart_used_bytes);
 	}
 
 	struct macrdna_lx_ioctl_resp resp = { .result = result };
@@ -732,6 +754,13 @@ static void handle_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 								       -MACRDNA_LX_E2BIG, NULL, 0);
 					return;
 				}
+				if (result == 0 && req.cmd == MACRDNA_DRM_IOCTL_AMDGPU_INFO && rbuf && reply_bytes > 0) {
+					struct macrdna_bridge_stats bst;
+					macrdna_bridge_get_stats(&bst);
+					(void)macrdnad_gaming_clamp_ioctl_reply(
+						req.cmd, frame, frame_bytes, rbuf, reply_bytes,
+						g_dart_ceiling_bytes, bst.dart_used_bytes);
+				}
 				struct macrdna_lx_ioctl_resp resp = { .result = result };
 				struct macrdna_reply_spec rs = {
 					.op        = hdr->op,
@@ -765,6 +794,7 @@ static void handle_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 		ctx->lx = lx;
 		ctx->op = hdr->op;
 		ctx->req_id = hdr->req_id;
+		(void)macrdnad_gaming_find_info_target(req.cmd, frame, frame_bytes, &ctx->gaming_info);
 		uint64_t token = 0;
 		int r = rt_lx_ioctl_async(lx, req.fd, req.cmd, frame, frame_bytes,
 					  on_lx_ioctl_done, ctx, &token);
@@ -1259,6 +1289,7 @@ static void usage(const char *argv0)
 		"  --slabs N            initial DART slabs\n"
 		"  --max-slabs M        maximum DART slabs\n"
 		"  --slab-mib S         slab size in MiB\n"
+		"  --gaming             preset for Vulkan/DXVK gaming (--slabs 4 --max-slabs 12 --slab-mib 128 = 1536 MiB)\n"
 		"  --irq-poll-us U      IRQ poll interval in microseconds\n"
 		"  --firmware-dir PATH  external amdgpu firmware directory (default: $MACRDNA_FW_DIR or prefix)\n"
 		"  --power-limit W      boot-time power cap override, 1..2000 W (not persisted)\n"
@@ -1312,7 +1343,15 @@ int main(int argc, char **argv)
 		} else if (strcmp(argv[i], "--max-slabs") == 0 && i + 1 < argc) {
 			hcfg.bridge.max_slab_count = (size_t)strtoull(argv[++i], NULL, 0);
 		} else if (strcmp(argv[i], "--slab-mib") == 0 && i + 1 < argc) {
-			hcfg.bridge.slab_size_bytes = (size_t)strtoull(argv[++i], NULL, 0) << 20;
+			if (!macrdnad_gaming_parse_mib(argv[++i], &hcfg.bridge.slab_size_bytes)) {
+				fprintf(stderr, "[macrdnad] invalid --slab-mib '%s' (expected a size in MiB that fits in memory)\n",
+					argv[i]);
+				return 2;
+			}
+		} else if (strcmp(argv[i], "--gaming") == 0) {
+			hcfg.bridge.slab_count      = MACRDNA_GAMING_SLAB_COUNT;
+			hcfg.bridge.max_slab_count  = MACRDNA_GAMING_MAX_SLAB_COUNT;
+			hcfg.bridge.slab_size_bytes = MACRDNA_GAMING_SLAB_SIZE_BYTES;
 		} else if (strcmp(argv[i], "--irq-poll-us") == 0 && i + 1 < argc) {
 			hcfg.bridge.irq_poll_us = (unsigned int)strtoul(argv[++i], NULL, 0);
 		} else if (strcmp(argv[i], "--firmware-dir") == 0 && i + 1 < argc) {
@@ -1367,6 +1406,30 @@ int main(int argc, char **argv)
 			usage(argv[0]);
 			return 2;
 		}
+	}
+	/* Resolve the pool the way macrdna_bridge_open() and the slab pool do, so the GTT ceiling
+	 * advertised to clients is the memory the pool can really hand out. */
+	struct macrdnad_gaming_pool_geometry pool;
+	if (!macrdnad_gaming_resolve_pool(hcfg.bridge.slab_count, hcfg.bridge.max_slab_count,
+					  hcfg.bridge.slab_size_bytes, &pool)) {
+		fprintf(stderr, "[macrdnad] invalid DART slab configuration: slab size or pool ceiling overflows\n");
+		return 2;
+	}
+	if (hcfg.bridge.slab_count > MACRDNA_SLAB_MAX_SLABS ||
+	    hcfg.bridge.max_slab_count > MACRDNA_SLAB_MAX_SLABS) {
+		fprintf(stderr, "[macrdnad] Warning: DART slab counts are capped at %u\n",
+			(unsigned)MACRDNA_SLAB_MAX_SLABS);
+	}
+	hcfg.bridge.slab_count      = pool.initial_slabs;
+	hcfg.bridge.max_slab_count  = pool.max_slabs;
+	hcfg.bridge.slab_size_bytes = pool.slab_size_bytes;
+	g_dart_ceiling_bytes        = pool.ceiling_bytes;
+	if (g_dart_ceiling_bytes > MACRDNA_DART_SAFE_CEILING_BYTES) {
+		fprintf(stderr,
+			"[macrdnad] Warning: configured DART slab ceiling (%llu MiB) exceeds safe headroom "
+			"(%llu MiB) inside Apple's ~2047 MiB DART IOVA window\n",
+			(unsigned long long)(g_dart_ceiling_bytes >> 20),
+			(unsigned long long)(MACRDNA_DART_SAFE_CEILING_BYTES >> 20));
 	}
 
 	if (!g_sock_path[0] ||

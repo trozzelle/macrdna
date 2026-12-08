@@ -1,0 +1,41 @@
+--- a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.c
++++ b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.c
+@@ -355,6 +355,12 @@ radv_amdgpu_winsys_query_info(int fd, uint64_t debug_flags, bool is_virtio, stru
+    info->base.all_vram_visible = false;
+ #endif
+ 
++#if defined(__APPLE__)
++   /* macrdna runs amdgpu in a separate daemon process and cannot import arbitrary
++    * client virtual pages (userptr returns ENOSYS). Do not advertise it. */
++   info->base.has_userptr = false;
++#endif
++
+    /*
+     * Override the max submits on video queues.
+     * If you submit multiple session contexts in the same IB sequence the
+--- a/src/amd/vulkan/radv_physical_device.c
++++ b/src/amd/vulkan/radv_physical_device.c
+@@ -894,7 +894,11 @@ radv_physical_device_get_supported_extensions(const struct radv_physical_device
+       .EXT_legacy_vertex_attributes = !pdev->use_llvm,
+       .EXT_line_rasterization = true,
+       .EXT_load_store_op_none = true,
++#ifdef __APPLE__
++      .EXT_map_memory_placed = false,
++#else
+       .EXT_map_memory_placed = true,
++#endif
+       .EXT_memory_budget = true,
+       .EXT_memory_priority = true,
+       .EXT_mesh_shader = radv_taskmesh_enabled(pdev),
+@@ -1291,9 +1295,9 @@ radv_physical_device_get_features(const struct radv_physical_device *pdev, struc
+       .shaderSubgroupUniformControlFlow = true,
+ 
+       /* VK_EXT_map_memory_placed */
+-      .memoryMapPlaced = true,
++      .memoryMapPlaced = pdev->vk.supported_extensions.EXT_map_memory_placed,
+       .memoryMapRangePlaced = false,
+-      .memoryUnmapReserve = true,
++      .memoryUnmapReserve = pdev->vk.supported_extensions.EXT_map_memory_placed,
+ 
+       /* VK_EXT_multi_draw */
+       .multiDraw = true,

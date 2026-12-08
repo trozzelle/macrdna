@@ -188,6 +188,34 @@ make -s libdrm-mlg metal wsi-metal
 export PKG_CONFIG_PATH="$LIBDRM/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 echo "    libdrm $(pkg-config --modversion libdrm) from $(pkg-config --variable=prefix libdrm)"
 
+zstd_opt="-Dzstd=disabled"
+# Never reuse the pkg-config file of an earlier run: it describes whichever archive was found then.
+rm -f "$OUT/pkgconfig/libzstd.pc"
+for zprefix in "${HOMEBREW_PREFIX:-/opt/homebrew}/opt/zstd" "/opt/homebrew/opt/zstd" "/usr/local/opt/zstd"; do
+  # The ICD is arm64, so an archive without an arm64 slice (an Intel Homebrew prefix) cannot be linked.
+  if [[ -f "$zprefix/lib/libzstd.a" && -f "$zprefix/include/zstd.h" ]] &&
+     lipo -archs "$zprefix/lib/libzstd.a" 2>/dev/null | grep -qw arm64; then
+    mkdir -p "$OUT/pkgconfig"
+    zver="$(sed -n 's/^Version:[[:space:]]*//p' "$zprefix/lib/pkgconfig/libzstd.pc" 2>/dev/null | head -n 1)"
+    [[ -n "$zver" ]] || zver="1.5.0"
+    # -load_hidden links the archive but keeps its symbols private to libvulkan_radeon.dylib, so
+    # the ICD cannot interpose or collide with another zstd in the host process.
+    cat > "$OUT/pkgconfig/libzstd.pc" <<ZEOF
+prefix=$zprefix
+includedir=\${prefix}/include
+Name: libzstd
+Description: static zstd for relocatable RADV shader cache
+Version: $zver
+Libs: -Wl,-load_hidden,$zprefix/lib/libzstd.a
+Cflags: -I\${includedir}
+ZEOF
+    export PKG_CONFIG_PATH="$OUT/pkgconfig:$PKG_CONFIG_PATH"
+    zstd_opt="-Dzstd=enabled"
+    echo "    zstd $zver (static archive $zprefix/lib/libzstd.a)"
+    break
+  fi
+done
+
 step "Configuring Mesa RADV ($buildtype)"
 min_flag="-mmacosx-version-min=$MACOS_MIN_VERSION"
 # Disable ObjC selector stubs and link libobjc explicitly: on Xcode 16.x ld_prime,
@@ -202,12 +230,13 @@ options=(
   -Dvulkan-drivers=amd -Dgallium-drivers= -Dplatforms=macos -Dllvm=disabled
   -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dglx=disabled -Degl=disabled
   -Dgbm=disabled -Dvulkan-layers= -Dtools= -Dvideo-codecs= -Dbuild-tests=false
-  -Dvalgrind=disabled -Dlibunwind=disabled -Dzstd=disabled -Dspirv-tools=disabled
+  -Dvalgrind=disabled -Dlibunwind=disabled "$zstd_opt" -Dspirv-tools=disabled
 )
 if [[ -f "$BUILD/build.ninja" ]] && (( ! reconfigure )); then
   if ! grep -qF -- "$min_flag" "$BUILD/meson-private/cmd_line.txt" 2>/dev/null || \
      ! grep -qF -- "-lobjc" "$BUILD/meson-private/cmd_line.txt" 2>/dev/null || \
-     ! grep -qF -- "-fno-objc-msgsend-selector-stubs" "$BUILD/meson-private/cmd_line.txt" 2>/dev/null; then
+     ! grep -qF -- "-fno-objc-msgsend-selector-stubs" "$BUILD/meson-private/cmd_line.txt" 2>/dev/null || \
+     ! grep -qF -- "zstd = ${zstd_opt#-Dzstd=}" "$BUILD/meson-private/cmd_line.txt" 2>/dev/null; then
     reconfigure=1
   fi
 fi
