@@ -147,7 +147,8 @@ ASAN_CXXFLAGS := $(MACOS_MIN_FLAG) -std=c++20 -Wall -Wextra -Werror -O1 -g -fsan
 ASAN_METAL_DYLIB := $(ASAN_DIR)/libmacrdna_metal.dylib
 ASAN_WSI_METAL_DYLIB := $(ASAN_DIR)/libmacrdna_wsi_metal.dylib
 
-.PHONY: FORCE all lib-macrdna macrdna macrdnad macrdna-probe macrdna-stat libmlg-drm libdrm-mlg hsa metal wsi-metal hip rocm-sysroot radv firmware \
+.PHONY: FORCE all lib-macrdna macrdna macrdnad macrdna-probe macrdna-stat libmlg-drm libdrm-mlg hsa metal wsi-metal \
+	libdrm-mlg-x86_64 metal-x86_64 wsi-metal-x86_64 test-wire-abi-cross-arch hip rocm-sysroot radv firmware \
 	install dist test-drm test-kfd-lx test-hsa test-hip test-metal-dual test-macrdna-install test test-asan clean
 
 all: macrdna macrdnad macrdna-probe macrdna-stat libdrm-mlg metal
@@ -215,6 +216,23 @@ libdrm-mlg: $(LIBDRM_MLG)/lib/libdrm_mlg.dylib
 hsa: $(HSA_DYLIB)
 metal: $(METAL_DYLIB)
 wsi-metal: $(WSI_METAL_DYLIB)
+libdrm-mlg-x86_64:
+	@$(MAKE) CC="clang -arch x86_64" CXX="clang++ -arch x86_64" \
+		LIBDRM_MLG=build/x86_64/libdrm-mlg MLG_DRM_OBJ_DIR=build/x86_64/libmlg_drm libdrm-mlg
+metal-x86_64:
+	@$(MAKE) CC="clang -arch x86_64" CXX="clang++ -arch x86_64" \
+		METAL_OUT_DIR=build/x86_64/metal metal
+wsi-metal-x86_64: metal-x86_64
+	@$(MAKE) CC="clang -arch x86_64" CXX="clang++ -arch x86_64" \
+		METAL_OUT_DIR=build/x86_64/metal WSI_METAL_OUT_DIR=build/x86_64/wsi-metal wsi-metal
+test-wire-abi-cross-arch: tests/test_macrdna_wire_abi.c src/macrdna_wire.h
+	@mkdir -p build/abi
+	clang -arch arm64 $(MACOS_MIN_FLAG) -std=gnu11 -Wall -Wextra -Werror -Isrc tests/test_macrdna_wire_abi.c -o build/abi/wire_abi_arm64
+	clang -arch x86_64 $(MACOS_MIN_FLAG) -std=gnu11 -Wall -Wextra -Werror -Isrc tests/test_macrdna_wire_abi.c -o build/abi/wire_abi_x86_64
+	./build/abi/wire_abi_arm64 > build/abi/arm64.txt
+	./build/abi/wire_abi_x86_64 > build/abi/x86_64.txt
+	diff -u build/abi/arm64.txt build/abi/x86_64.txt
+	@echo "PASS: test-wire-abi-cross-arch (arm64 == x86_64)"
 test-drm: build/test_macrdna_drm
 test-kfd-lx: build/test_macrdna_kfd_lx
 test-hsa: build/test_macrdna_hsa
