@@ -45,7 +45,10 @@ struct macrdnad_display *macrdnad_display_create(const struct macrdnad_display_o
 						 void *hw_ctx,
 						 bool enabled);
 
-/* Drain all active scanout workers, stop active display outputs, and free. Safe with NULL. */
+/*
+ * Wait for the scanout job in progress, discard jobs still queued, stop active display
+ * outputs, and free. Safe with NULL.
+ */
 void macrdnad_display_destroy(struct macrdnad_display *disp);
 
 bool macrdnad_display_is_enabled(const struct macrdnad_display *disp);
@@ -53,7 +56,11 @@ bool macrdnad_display_is_enabled(const struct macrdnad_display *disp);
 /* Wire display hooks onto a newly created rt_lx_client (no-op when disabled). */
 void macrdnad_display_attach_client(struct macrdnad_display *disp, void *lx_client);
 
-/* Block until all in-flight async scanout jobs for lx_client finish (call before rt_lx_client_destroy). */
+/*
+ * Cancel the queued scanout jobs of lx_client without running them (their replies are
+ * dropped) and block until the job the worker is running for it, if any, finishes.
+ * Call on disconnect, before rt_lx_client_destroy.
+ */
 void macrdnad_display_drain_client(struct macrdnad_display *disp, void *lx_client);
 
 /* Handle MACRDNA_OP_DISPLAY_CTRL synchronously (control-plane ops). */
@@ -63,7 +70,11 @@ void macrdnad_display_handle_ctrl(struct macrdnad_display *disp,
 				  const void *payload,
 				  uint32_t payload_len);
 
-/* Handle MACRDNA_OP_LX_SCANOUT asynchronously on a worker thread (non-blocking for recv loop). */
+/*
+ * Handle MACRDNA_OP_LX_SCANOUT asynchronously on a worker thread (non-blocking for recv loop).
+ * A client may have at most 16 jobs queued or running; further requests fail with
+ * -MACRDNA_LX_EAGAIN until earlier ones complete.
+ */
 void macrdnad_display_handle_scanout(struct macrdnad_display *disp,
 				     struct macrdna_peer *peer,
 				     void *lx_client,

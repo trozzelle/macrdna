@@ -954,6 +954,20 @@ static void handle_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 	}
 
 	case MACRDNA_OP_LX_SCANOUT: {
+		/*
+		 * Refuse a disabled display or a malformed request before it creates
+		 * the connection's rt_lx_client.
+		 */
+		if (!macrdnad_display_is_enabled(g_display)) {
+			(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id,
+						       -MACRDNA_LX_ENODEV, NULL, 0);
+			return;
+		}
+		if (!payload || hdr->payload_len != sizeof(struct macrdna_lx_scanout_req)) {
+			(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id,
+						       -MACRDNA_LX_EINVAL, NULL, 0);
+			return;
+		}
 		int err = 0;
 		struct rt_lx_client *lx = ensure_lx_client(conn, &err);
 		if (!lx) {
