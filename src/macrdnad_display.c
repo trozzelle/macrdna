@@ -32,6 +32,21 @@ struct scanout_job {
 	struct scanout_job           *next;
 };
 
+#define MACRDNA_DISPLAY_MAX_SURFACES 32u
+#define MACRDNA_DISPLAY_PAGE_SIZE    16384ULL
+
+struct display_surface_rec {
+	bool        in_use;
+	uint32_t    surface_id;
+	const void *owner_tag;
+	uint32_t    width;
+	uint32_t    height;
+	uint32_t    stride;
+	uint64_t    size;
+	void       *cpu_addr;
+	void       *hw_surface;
+};
+
 struct macrdnad_display {
 	const struct macrdnad_display_ops *ops;
 	void                              *hw_ctx;
@@ -46,6 +61,12 @@ struct macrdnad_display {
 	struct scanout_job                *queue_head;
 	struct scanout_job                *queue_tail;
 	void                              *running_lx;
+
+	/* Slab-backed display staging surfaces (Milestone 1b) */
+	uint64_t                           surface_budget_bytes;
+	uint64_t                           surface_used_bytes;
+	uint32_t                           next_surface_id;
+	struct display_surface_rec         surfaces[MACRDNA_DISPLAY_MAX_SURFACES];
 	bool                               stopping;
 	bool                               worker_started;
 	pthread_t                          worker_thread;
@@ -317,6 +338,8 @@ struct macrdnad_display *macrdnad_display_create(const struct macrdnad_display_o
 	disp->ops     = ops;
 	disp->hw_ctx  = hw_ctx;
 	disp->enabled = enabled && (ops != NULL);
+	disp->surface_budget_bytes = MACRDNA_DISPLAY_DEFAULT_SURFACE_BUDGET_BYTES;
+	disp->next_surface_id      = 1u;
 
 	pthread_mutex_init(&disp->ctrl_lock, NULL);
 	pthread_mutex_init(&disp->queue_lock, NULL);
@@ -360,11 +383,20 @@ void macrdnad_display_destroy(struct macrdnad_display *disp)
 		disp->queue_tail = NULL;
 	}
 
-	if (disp->enabled && disp->ops && disp->ops->stop) {
-		pthread_mutex_lock(&disp->ctrl_lock);
-		disp->ops->stop(disp->hw_ctx);
-		pthread_mutex_unlock(&disp->ctrl_lock);
+	pthread_mutex_lock(&disp->ctrl_lock);
+	for (uint32_t i = 0; i < MACRDNA_DISPLAY_MAX_SURFACES; i++) {
+		if (disp->surfaces[i].in_use) {
+			void *hs = disp->surfaces[i].hw_surface;
+			disp->surfaces[i].in_use = false;
+			disp->surfaces[i].hw_surface = NULL;
+			if (hs && disp->ops && disp->ops->surface_release)
+				disp->ops->surface_release(disp->hw_ctx, hs);
+		}
 	}
+	disp->surface_used_bytes = 0;
+	if (disp->enabled && disp->ops && disp->ops->stop)
+		disp->ops->stop(disp->hw_ctx);
+	pthread_mutex_unlock(&disp->ctrl_lock);
 
 	pthread_cond_destroy(&disp->drain_cv);
 	pthread_cond_destroy(&disp->queue_cv);
@@ -376,6 +408,36 @@ void macrdnad_display_destroy(struct macrdnad_display *disp)
 bool macrdnad_display_is_enabled(const struct macrdnad_display *disp)
 {
 	return disp != NULL && disp->enabled;
+}
+
+void macrdnad_display_set_surface_budget(struct macrdnad_display *disp, uint64_t budget_bytes)
+{
+	if (!disp)
+		return;
+	pthread_mutex_lock(&disp->ctrl_lock);
+	disp->surface_budget_bytes = budget_bytes;
+	pthread_mutex_unlock(&disp->ctrl_lock);
+}
+
+void macrdnad_display_cleanup_owner(struct macrdnad_display *disp, const void *owner_tag)
+{
+	if (!disp || !owner_tag)
+		return;
+	pthread_mutex_lock(&disp->ctrl_lock);
+	for (uint32_t i = 0; i < MACRDNA_DISPLAY_MAX_SURFACES; i++) {
+		if (disp->surfaces[i].in_use && disp->surfaces[i].owner_tag == owner_tag) {
+			void *hs = disp->surfaces[i].hw_surface;
+			uint64_t sz = disp->surfaces[i].size;
+			memset(&disp->surfaces[i], 0, sizeof(disp->surfaces[i]));
+			if (disp->surface_used_bytes >= sz)
+				disp->surface_used_bytes -= sz;
+			else
+				disp->surface_used_bytes = 0;
+			if (hs && disp->ops && disp->ops->surface_release)
+				disp->ops->surface_release(disp->hw_ctx, hs);
+		}
+	}
+	pthread_mutex_unlock(&disp->ctrl_lock);
 }
 
 void macrdnad_display_attach_client(struct macrdnad_display *disp, void *lx_client)
@@ -565,6 +627,7 @@ void macrdnad_display_handle_scanout(struct macrdnad_display *disp,
 		free(job);
 		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_LX_SCANOUT, req_id,
 					       -MACRDNA_LX_ESHUTDOWN, NULL, 0);
+
 		return;
 	}
 	if (pending_for_client_locked(disp, lx_client) >= SCANOUT_MAX_PENDING_PER_CLIENT) {
@@ -581,4 +644,284 @@ void macrdnad_display_handle_scanout(struct macrdnad_display *disp,
 	disp->queue_tail = job;
 	pthread_cond_signal(&disp->queue_cv);
 	pthread_mutex_unlock(&disp->queue_lock);
+}
+
+void macrdnad_display_handle_surface_alloc(struct macrdnad_display *disp,
+					   const struct macrdna_slab_ops *slab_ops,
+					   struct macrdna_peer *peer,
+					   const void *owner_tag,
+					   uint32_t req_id,
+					   const void *payload,
+					   uint32_t payload_len)
+{
+	if (!disp || !disp->enabled || !disp->ops || !disp->ops->surface_alloc) {
+		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_SURFACE_ALLOC, req_id,
+					       -MACRDNA_LX_ENODEV, NULL, 0);
+		return;
+	}
+	if (!slab_ops || !payload || payload_len != sizeof(struct macrdna_display_surface_alloc_req)) {
+		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_SURFACE_ALLOC, req_id,
+					       -MACRDNA_LX_EINVAL, NULL, 0);
+		return;
+	}
+
+	struct macrdna_display_surface_alloc_req req;
+	memcpy(&req, payload, sizeof(req));
+	if (req.width == 0u || req.height == 0u || req.width > 16384u || req.height > 16384u) {
+		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_SURFACE_ALLOC, req_id,
+					       -MACRDNA_LX_EINVAL, NULL, 0);
+		return;
+	}
+
+	uint64_t min_stride = (uint64_t)req.width * 4ULL;
+	uint64_t stride64 = req.stride ? (uint64_t)req.stride : ((min_stride + 255ULL) & ~255ULL);
+	if (stride64 < min_stride || (stride64 & 3ULL) != 0ULL || stride64 > UINT32_MAX) {
+		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_SURFACE_ALLOC, req_id,
+					       -MACRDNA_LX_EINVAL, NULL, 0);
+		return;
+	}
+	uint32_t stride = (uint32_t)stride64;
+	uint64_t raw_size = stride64 * (uint64_t)req.height;
+	if (raw_size == 0ULL || raw_size > UINT64_MAX - (MACRDNA_DISPLAY_PAGE_SIZE - 1ULL)) {
+		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_SURFACE_ALLOC, req_id,
+					       -MACRDNA_LX_EINVAL, NULL, 0);
+		return;
+	}
+	uint64_t aligned_size = (raw_size + (MACRDNA_DISPLAY_PAGE_SIZE - 1ULL)) &
+				~(MACRDNA_DISPLAY_PAGE_SIZE - 1ULL);
+
+	pthread_mutex_lock(&disp->ctrl_lock);
+	int slot = -1;
+	for (int i = 0; i < (int)MACRDNA_DISPLAY_MAX_SURFACES; i++) {
+		if (!disp->surfaces[i].in_use) {
+			slot = i;
+			break;
+		}
+	}
+	if (slot < 0 || aligned_size > disp->surface_budget_bytes ||
+	    disp->surface_used_bytes > disp->surface_budget_bytes - aligned_size) {
+		pthread_mutex_unlock(&disp->ctrl_lock);
+		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_SURFACE_ALLOC, req_id,
+					       -MACRDNA_LX_ENOSPC, NULL, 0);
+		return;
+	}
+
+	void *cpu_addr = NULL;
+	void *hw_surf = NULL;
+	int r = disp->ops->surface_alloc(disp->hw_ctx, req.width, req.height, stride,
+					 aligned_size, &cpu_addr, &hw_surf);
+	if (r != 0) {
+		pthread_mutex_unlock(&disp->ctrl_lock);
+		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_SURFACE_ALLOC, req_id,
+					       r, NULL, 0);
+		return;
+	}
+
+	struct macrdna_extents ext;
+	macrdna_extents_init(&ext, slab_ops);
+	int32_t er = macrdna_extents_add(&ext, MACRDNA_RANGE_CPU, 0u,
+					 (uint64_t)(uintptr_t)cpu_addr, aligned_size);
+	if (er != 0 || ext.count == 0u) {
+		macrdna_extents_destroy(&ext);
+		if (disp->ops->surface_release)
+			disp->ops->surface_release(disp->hw_ctx, hw_surf);
+		pthread_mutex_unlock(&disp->ctrl_lock);
+		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_SURFACE_ALLOC, req_id,
+					       er != 0 ? er : -MACRDNA_LX_EIO, NULL, 0);
+		return;
+	}
+
+	uint32_t sid = disp->next_surface_id++;
+	if (sid == 0u)
+		sid = disp->next_surface_id++;
+	disp->surfaces[slot].in_use     = true;
+	disp->surfaces[slot].surface_id = sid;
+	disp->surfaces[slot].owner_tag  = owner_tag;
+	disp->surfaces[slot].width      = req.width;
+	disp->surfaces[slot].height     = req.height;
+	disp->surfaces[slot].stride     = stride;
+	disp->surfaces[slot].size       = aligned_size;
+	disp->surfaces[slot].cpu_addr   = cpu_addr;
+	disp->surfaces[slot].hw_surface = hw_surf;
+	disp->surface_used_bytes += aligned_size;
+	pthread_mutex_unlock(&disp->ctrl_lock);
+
+	struct macrdna_display_surface_alloc_resp resp = {
+		.surface_id = sid,
+		.stride     = stride,
+		.size       = aligned_size,
+		.nextents   = ext.count,
+		.reserved   = 0u,
+	};
+	struct macrdna_reply_spec rs = {
+		.op        = MACRDNA_OP_DISPLAY_SURFACE_ALLOC,
+		.req_id    = req_id,
+		.status    = 0,
+		.part0     = &resp,
+		.part0_len = (uint32_t)sizeof(resp),
+		.part1     = ext.items,
+		.part1_len = ext.count * (uint32_t)sizeof(struct macrdna_mmap_extent),
+		.slab_mask = ext.slab_mask,
+	};
+	int32_t sr = macrdna_peer_reply(peer, &rs);
+	macrdna_extents_destroy(&ext);
+	if (sr != 0) {
+		pthread_mutex_lock(&disp->ctrl_lock);
+		if (disp->surfaces[slot].in_use &&
+		    disp->surfaces[slot].surface_id == sid &&
+		    disp->surfaces[slot].owner_tag == owner_tag) {
+			void *hs = disp->surfaces[slot].hw_surface;
+			uint64_t sz = disp->surfaces[slot].size;
+			memset(&disp->surfaces[slot], 0, sizeof(disp->surfaces[slot]));
+			if (disp->surface_used_bytes >= sz)
+				disp->surface_used_bytes -= sz;
+			else
+				disp->surface_used_bytes = 0;
+			if (hs && disp->ops && disp->ops->surface_release)
+				disp->ops->surface_release(disp->hw_ctx, hs);
+		}
+		pthread_mutex_unlock(&disp->ctrl_lock);
+		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_SURFACE_ALLOC, req_id,
+					       sr, NULL, 0);
+	}
+}
+
+void macrdnad_display_handle_surface_free(struct macrdnad_display *disp,
+					  struct macrdna_peer *peer,
+					  const void *owner_tag,
+					  uint32_t req_id,
+					  const void *payload,
+					  uint32_t payload_len)
+{
+	if (!disp || !disp->enabled) {
+		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_SURFACE_FREE, req_id,
+					       -MACRDNA_LX_ENODEV, NULL, 0);
+		return;
+	}
+	if (!payload || payload_len != sizeof(struct macrdna_display_surface_free_req)) {
+		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_SURFACE_FREE, req_id,
+					       -MACRDNA_LX_EINVAL, NULL, 0);
+		return;
+	}
+	struct macrdna_display_surface_free_req req;
+	memcpy(&req, payload, sizeof(req));
+
+	int r = -MACRDNA_LX_ENOENT;
+	pthread_mutex_lock(&disp->ctrl_lock);
+	for (uint32_t i = 0; i < MACRDNA_DISPLAY_MAX_SURFACES; i++) {
+		if (disp->surfaces[i].in_use &&
+		    disp->surfaces[i].surface_id == req.surface_id &&
+		    disp->surfaces[i].owner_tag == owner_tag) {
+			void *hs = disp->surfaces[i].hw_surface;
+			uint64_t sz = disp->surfaces[i].size;
+			memset(&disp->surfaces[i], 0, sizeof(disp->surfaces[i]));
+			if (disp->surface_used_bytes >= sz)
+				disp->surface_used_bytes -= sz;
+			else
+				disp->surface_used_bytes = 0;
+			if (hs && disp->ops && disp->ops->surface_release)
+				disp->ops->surface_release(disp->hw_ctx, hs);
+			r = 0;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&disp->ctrl_lock);
+
+	(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_SURFACE_FREE, req_id, r, NULL, 0);
+}
+
+void macrdnad_display_handle_present(struct macrdnad_display *disp,
+				     struct macrdna_peer *peer,
+				     const void *owner_tag,
+				     uint32_t req_id,
+				     const void *payload,
+				     uint32_t payload_len)
+{
+	if (!disp || !disp->enabled || !disp->ops || !disp->ops->surface_present) {
+		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_PRESENT, req_id,
+					       -MACRDNA_LX_ENODEV, NULL, 0);
+		return;
+	}
+	if (!payload || payload_len < sizeof(struct macrdna_display_present_req)) {
+		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_PRESENT, req_id,
+					       -MACRDNA_LX_EINVAL, NULL, 0);
+		return;
+	}
+	struct macrdna_display_present_req req;
+	memcpy(&req, payload, sizeof(req));
+	if (req.rect_count > MACRDNA_DISPLAY_MAX_RECTS ||
+	    req.move_count > MACRDNA_DISPLAY_MAX_MOVES) {
+		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_PRESENT, req_id,
+					       -MACRDNA_LX_EINVAL, NULL, 0);
+		return;
+	}
+	size_t need = sizeof(req) +
+		      (size_t)req.rect_count * sizeof(struct macrdna_display_rect_wire) +
+		      (size_t)req.move_count * sizeof(struct macrdna_display_move_wire);
+	if (payload_len != need) {
+		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_PRESENT, req_id,
+					       -MACRDNA_LX_EINVAL, NULL, 0);
+		return;
+	}
+
+	struct macrdna_display_rect_wire rects[MACRDNA_DISPLAY_MAX_RECTS];
+	struct macrdna_display_move_wire moves[MACRDNA_DISPLAY_MAX_MOVES];
+	const uint8_t *p = (const uint8_t *)payload + sizeof(req);
+	if (req.rect_count > 0u) {
+		size_t rbytes = (size_t)req.rect_count * sizeof(rects[0]);
+		memcpy(rects, p, rbytes);
+		p += rbytes;
+	}
+	if (req.move_count > 0u) {
+		size_t mbytes = (size_t)req.move_count * sizeof(moves[0]);
+		memcpy(moves, p, mbytes);
+	}
+
+	struct macrdna_display_stats_wire stats;
+	memset(&stats, 0, sizeof(stats));
+	int r = -MACRDNA_LX_ENOENT;
+
+	pthread_mutex_lock(&disp->ctrl_lock);
+	struct display_surface_rec *rec = NULL;
+	for (uint32_t i = 0; i < MACRDNA_DISPLAY_MAX_SURFACES; i++) {
+		if (disp->surfaces[i].in_use &&
+		    disp->surfaces[i].surface_id == req.surface_id &&
+		    disp->surfaces[i].owner_tag == owner_tag) {
+			rec = &disp->surfaces[i];
+			break;
+		}
+	}
+	if (rec) {
+		bool valid = true;
+		for (uint32_t i = 0; i < req.rect_count; i++) {
+			if (rects[i].width == 0u || rects[i].height == 0u ||
+			    (uint64_t)rects[i].x + rects[i].width > rec->width ||
+			    (uint64_t)rects[i].y + rects[i].height > rec->height) {
+				valid = false;
+				break;
+			}
+		}
+		for (uint32_t i = 0; valid && i < req.move_count; i++) {
+			if (moves[i].width == 0u || moves[i].height == 0u ||
+			    (uint64_t)moves[i].x + moves[i].width > rec->width ||
+			    (uint64_t)moves[i].y + moves[i].height > rec->height ||
+			    (uint64_t)moves[i].src_y + moves[i].height > rec->height) {
+				valid = false;
+				break;
+			}
+		}
+		if (!valid) {
+			r = -MACRDNA_LX_EINVAL;
+		} else {
+			r = disp->ops->surface_present(disp->hw_ctx, rec->hw_surface,
+						       req.rect_count ? rects : NULL, req.rect_count,
+						       req.move_count ? moves : NULL, req.move_count,
+						       req.capture_ns, &stats);
+		}
+	}
+	pthread_mutex_unlock(&disp->ctrl_lock);
+
+	(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_PRESENT, req_id, r,
+				       r == 0 ? &stats : NULL,
+				       r == 0 ? (uint32_t)sizeof(stats) : 0u);
 }

@@ -985,6 +985,21 @@ static void handle_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 					     payload, hdr->payload_len);
 		return;
 
+	case MACRDNA_OP_DISPLAY_SURFACE_ALLOC:
+		macrdnad_display_handle_surface_alloc(g_display, &g_dart_slabs, peer, conn,
+						      hdr->req_id, payload, hdr->payload_len);
+		return;
+
+	case MACRDNA_OP_DISPLAY_SURFACE_FREE:
+		macrdnad_display_handle_surface_free(g_display, peer, conn,
+						     hdr->req_id, payload, hdr->payload_len);
+		return;
+
+	case MACRDNA_OP_DISPLAY_PRESENT:
+		macrdnad_display_handle_present(g_display, peer, conn,
+						hdr->req_id, payload, hdr->payload_len);
+		return;
+
 	default:
 		if (hdr->op >= MACRDNA_OP_HSA_INFO && hdr->op < MACRDNA_OP_IMPORT_IOSURF) {
 			macrdnad_hsa_handle(peer, &g_dart_slabs, &conn->hsa, (int)conn->peer_pid,
@@ -1038,6 +1053,8 @@ static void on_peer_disconnect(struct macrdna_peer *peer, int32_t reason, void *
 	struct rt_lx_client *lx = conn->lx;
 	conn->lx = NULL;
 	pthread_mutex_unlock(&conn->lx_lock);
+
+	macrdnad_display_cleanup_owner(g_display, conn);
 
 	if (lx) {
 		fprintf(stderr, "[macrdnad] client pid=%d (%s) disconnected; tearing down rt_lx_client\n",
@@ -1250,6 +1267,7 @@ static void usage(const char *argv0)
 		"  --no-overdrive       do not enable SMU OverDrive (disables fan/acoustic tuning)\n"
 		"  --display            enable amdgpu Display Core (DCN) and LX_SCANOUT (or $MACRDNA_DISPLAY=1)\n"
 		"  --no-display         disable Display Core (default)\n"
+		"  --display-surface-mib M  max DART memory reserved for display surfaces (default: 256 MiB)\n"
 		"  --device SEL         GPU selector: auto | index:N | pci:1002:XXXX (default: $MACRDNA_DEVICE or auto)\n"
 		"  --version            print version and build ID, then exit\n"
 		"  -h, --help           show this help\n",
@@ -1268,6 +1286,7 @@ int main(int argc, char **argv)
 	hcfg.bridge.irq_poll_us     = 50;
 	hcfg.enable_overdrive       = true;
 
+	uint64_t display_surface_budget = MACRDNA_DISPLAY_DEFAULT_SURFACE_BUDGET_BYTES;
 	uint32_t cli_power_limit_w = 0;
 	bool     use_power_config  = true;
 	const char *power_config_arg = NULL;
@@ -1320,6 +1339,13 @@ int main(int argc, char **argv)
 			hcfg.enable_display = true;
 		} else if (strcmp(argv[i], "--no-display") == 0) {
 			hcfg.enable_display = false;
+		} else if (strcmp(argv[i], "--display-surface-mib") == 0 && i + 1 < argc) {
+			unsigned long long mb = strtoull(argv[++i], NULL, 0);
+			if (mb == 0 || mb > 1024) {
+				fprintf(stderr, "[macrdnad] invalid --display-surface-mib (expected 1..1024)\n");
+				return 2;
+			}
+			display_surface_budget = (uint64_t)mb << 20;
 		} else if (strcmp(argv[i], "--device") == 0 && i + 1 < argc) {
 			const char *spec = argv[++i];
 			if (macrdna_parse_device_selector(spec, &hcfg.selector) != 0) {
@@ -1370,6 +1396,7 @@ int main(int argc, char **argv)
 		macrdna_gpu_host_close(host);
 		goto err_lock;
 	}
+	macrdnad_display_set_surface_budget(g_display, display_surface_budget);
 	if (hcfg.enable_display)
 		fprintf(stderr, "[macrdnad] Display Core (DCN) and LX_SCANOUT enabled\n");
 

@@ -506,6 +506,10 @@ $(ASAN_DIR)/test_macrdna_display_wire: tests/test_macrdna_display_wire.c src/mac
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_display_wire.c src/macrdnad_display.c src/macrdna_wire.c -lpthread -o $@
 
+$(ASAN_DIR)/test_macrdna_display_surfaces: tests/test_macrdna_display_surfaces.c src/macrdnad_display.c src/macrdna_wire.c src/macrdna_slab_pool.c src/macrdnad_display.h src/macrdna_wire.h src/macrdna_slab_pool.h
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_display_surfaces.c src/macrdnad_display.c src/macrdna_wire.c src/macrdna_slab_pool.c -lpthread -o $@
+
 $(ASAN_DIR)/macrdna_metal_ring.o: src/macrdna_metal_ring.c src/macrdna_metal_ring.h
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(ASAN_CFLAGS) -fPIC -c src/macrdna_metal_ring.c -o $@
@@ -623,6 +627,7 @@ ASAN_TEST_BINS := \
 	$(ASAN_DIR)/test_macrdna_slab_pool \
 	$(ASAN_DIR)/test_macrdna_bar_trap \
 	$(ASAN_DIR)/test_macrdna_firmware \
+	$(ASAN_DIR)/test_macrdna_display_surfaces \
 	$(ASAN_DIR)/test_macrdna_kfd_sysfs \
 	$(ASAN_DIR)/test_macrdna_wire \
 	$(ASAN_DIR)/test_tinygpu_bridge_select \

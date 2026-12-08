@@ -57,6 +57,8 @@ void macrdna_bridge_get_identity(struct macrdna_pci_identity *out);
 int  macrdna_bridge_va_to_slab(const void *va, uint32_t *slab_id, uint64_t *slab_off,
 			      uint64_t *slab_rem);
 int  macrdna_bridge_slab_fd(uint32_t slab_id, size_t *slab_size);
+int  macrdna_bridge_alloc_slab(size_t size, void **cpu_addr, uint64_t *iova);
+int  macrdna_bridge_free_slab(void *cpu_addr);
 int  macrdna_bridge_bar_rw(uint32_t bar, uint64_t offset, uint32_t width,
 			  bool is_write, uint64_t *val);
 void macrdna_bridge_close(void);

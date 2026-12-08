@@ -32,6 +32,14 @@ struct macrdnad_display_ops {
 			     struct macrdna_display_report_wire *out);
 	int  (*stats)(void *hw_ctx, struct macrdna_display_stats_wire *out);
 	void (*stop)(void *hw_ctx);
+	int  (*surface_alloc)(void *hw_ctx, uint32_t width, uint32_t height, uint32_t stride,
+			      uint64_t aligned_size, void **cpu_out, void **hw_surface_out);
+	void (*surface_release)(void *hw_ctx, void *hw_surface);
+	int  (*surface_present)(void *hw_ctx, void *hw_surface,
+				const struct macrdna_display_rect_wire *rects, uint32_t rect_count,
+				const struct macrdna_display_move_wire *moves, uint32_t move_count,
+				uint64_t capture_ns,
+				struct macrdna_display_stats_wire *stats_out);
 	void (*attach_client)(void *hw_ctx, void *lx_client);
 	int  (*scanout)(void *hw_ctx, void *lx_client,
 			const struct macrdna_lx_scanout_req *req,
@@ -44,6 +52,10 @@ const struct macrdnad_display_ops *macrdnad_display_rt_ops(void);
 struct macrdnad_display *macrdnad_display_create(const struct macrdnad_display_ops *ops,
 						 void *hw_ctx,
 						 bool enabled);
+#define MACRDNA_DISPLAY_DEFAULT_SURFACE_BUDGET_BYTES (256ULL << 20)
+
+void macrdnad_display_set_surface_budget(struct macrdnad_display *disp, uint64_t budget_bytes);
+
 
 /*
  * Wait for the scanout job in progress, discard jobs still queued, stop active display
@@ -55,6 +67,9 @@ bool macrdnad_display_is_enabled(const struct macrdnad_display *disp);
 
 /* Wire display hooks onto a newly created rt_lx_client (no-op when disabled). */
 void macrdnad_display_attach_client(struct macrdnad_display *disp, void *lx_client);
+/* Release all display surfaces owned by owner_tag (call on peer disconnect). */
+void macrdnad_display_cleanup_owner(struct macrdnad_display *disp, const void *owner_tag);
+
 
 /*
  * Cancel the queued scanout jobs of lx_client without running them (their replies are
@@ -78,6 +93,31 @@ void macrdnad_display_handle_ctrl(struct macrdnad_display *disp,
 void macrdnad_display_handle_scanout(struct macrdnad_display *disp,
 				     struct macrdna_peer *peer,
 				     void *lx_client,
+				     uint32_t req_id,
+				     const void *payload,
+				     uint32_t payload_len);
+
+/* Handle MACRDNA_OP_DISPLAY_SURFACE_ALLOC (0x22) */
+void macrdnad_display_handle_surface_alloc(struct macrdnad_display *disp,
+					   const struct macrdna_slab_ops *slab_ops,
+					   struct macrdna_peer *peer,
+					   const void *owner_tag,
+					   uint32_t req_id,
+					   const void *payload,
+					   uint32_t payload_len);
+
+/* Handle MACRDNA_OP_DISPLAY_SURFACE_FREE (0x23) */
+void macrdnad_display_handle_surface_free(struct macrdnad_display *disp,
+					  struct macrdna_peer *peer,
+					  const void *owner_tag,
+					  uint32_t req_id,
+					  const void *payload,
+					  uint32_t payload_len);
+
+/* Handle MACRDNA_OP_DISPLAY_PRESENT (0x24) */
+void macrdnad_display_handle_present(struct macrdnad_display *disp,
+				     struct macrdna_peer *peer,
+				     const void *owner_tag,
 				     uint32_t req_id,
 				     const void *payload,
 				     uint32_t payload_len);
