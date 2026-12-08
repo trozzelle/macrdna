@@ -1023,6 +1023,300 @@ static void test_sdk_registration_and_info()
 	fs::remove_all(base);
 }
 
+static void test_discovery_lifecycle_integrations()
+{
+	FILE *devnull = std::fopen("/dev/null", "w");
+	CHECK(devnull != nullptr, "failed to open /dev/null");
+	if (!devnull)
+		return;
+
+	/* 1. setup --no-register flag & register_sdk hook invocation */
+	{
+		SetupOptions opts;
+		std::string err;
+		CHECK(parse_setup_args({"--no-register", "--yes"}, opts, err) == 0 &&
+		      opts.no_register && opts.assume_yes,
+		      "--no-register flag parsing failed: %s", err.c_str());
+
+		InstallPaths p;
+		p.mode        = LayoutMode::Installed;
+		p.root        = "/opt/macrdna";
+		p.bin_dir     = "/opt/macrdna/bin";
+		p.libexec_dir = "/opt/macrdna/libexec/macrdna";
+		p.lib_dir     = "/opt/macrdna/lib";
+		p.share_dir   = "/opt/macrdna/share/macrdna";
+		p.vulkan_icd  = "/opt/macrdna/share/vulkan/icd.d/radeon_icd.json";
+
+		auto make_ready_hooks = [&](int &reg_calls) {
+			SetupHooks h;
+			h.out = devnull;
+			h.err = devnull;
+			h.is_stdin_tty = []() { return true; };
+			h.sleep_secs   = [](uint32_t) {};
+			h.doctor_probes.is_arm64 = []() { return true; };
+			h.doctor_probes.file_exists = [](const std::string &) { return true; };
+			h.doctor_probes.run_cmd = [](const std::vector<std::string> &argv, std::string &out) -> int {
+				if (argv.empty())
+					return -1;
+				if (argv[0] == "/usr/bin/csrutil") {
+					out = "System Integrity Protection status: enabled.\n";
+					return 0;
+				}
+				if (argv[0] == "/usr/bin/codesign") {
+					out = "TeamIdentifier=9YG3G8543N\n";
+					return 0;
+				}
+				if (argv[0] == "/usr/bin/systemextensionsctl") {
+					out = "*\t*\t9YG3G8543N\torg.tinygrad.tinygpu.driver2 (1/1)\t[activated enabled]\n";
+					return 0;
+				}
+				if (argv[0] == "/usr/sbin/ioreg") {
+					out = "      \"compatible\" = <\"pci1002,7551\",\"pciclass,030000\">\n";
+					return 0;
+				}
+				return 1;
+			};
+			h.doctor_probes.query_daemon = [](const std::string &, struct macrdna_telemetry_resp *resp) {
+				if (resp) {
+					std::memset(resp, 0, sizeof(*resp));
+					std::snprintf(resp->product_name, sizeof(resp->product_name), "R9700");
+				}
+				return 0;
+			};
+			h.register_sdk = [&](const InstallPaths &) {
+				++reg_calls;
+				return 0;
+			};
+			return h;
+		};
+
+		int reg_calls = 0;
+		SetupHooks h1 = make_ready_hooks(reg_calls);
+		SetupOptions default_opts;
+		default_opts.assume_yes = true;
+		SetupResult r1 = run_setup(p, default_opts, h1);
+		CHECK(r1.exit_code == 0 && r1.sdk_registered && reg_calls == 1,
+		      "setup must call register_sdk once by default");
+
+		int no_reg_calls = 0;
+		SetupHooks h2 = make_ready_hooks(no_reg_calls);
+		SetupOptions skip_opts;
+		skip_opts.assume_yes  = true;
+		skip_opts.no_register = true;
+		SetupResult r2 = run_setup(p, skip_opts, h2);
+		CHECK(r2.exit_code == 0 && !r2.sdk_registered && no_reg_calls == 0,
+		      "setup --no-register must skip register_sdk");
+	}
+
+	/* 2. doctor vulkan_discovery check states */
+	{
+		InstallPaths p;
+		p.mode        = LayoutMode::Installed;
+		p.root        = "/opt/macrdna";
+		p.bin_dir     = "/opt/macrdna/bin";
+		p.libexec_dir = "/opt/macrdna/libexec/macrdna";
+		p.lib_dir     = "/opt/macrdna/lib";
+		p.share_dir   = "/opt/macrdna/share/macrdna";
+		p.vulkan_icd  = "/opt/macrdna/share/vulkan/icd.d/radeon_icd.json";
+
+		auto make_probes = [](SdkDiscoveryStatus ds) {
+			DoctorProbes pr;
+			pr.is_arm64 = []() { return true; };
+			pr.file_exists = [](const std::string &) { return true; };
+			pr.run_cmd = [](const std::vector<std::string> &, std::string &) { return 1; };
+			pr.query_daemon = [](const std::string &, struct macrdna_telemetry_resp *) { return -ENOENT; };
+			pr.inspect_discovery = [ds](const InstallPaths &) { return ds; };
+			return pr;
+		};
+		auto find_vk = [](const std::vector<DoctorCheck> &checks) -> const DoctorCheck * {
+			for (const auto &c : checks) {
+				if (c.name == "vulkan_discovery")
+					return &c;
+			}
+			return nullptr;
+		};
+
+		/* Pass when registered cleanly */
+		SdkDiscoveryStatus ds_ok;
+		ds_ok.system_icd = "/usr/local/share/vulkan/icd.d/macrdna_radeon_icd.json";
+		ds_ok.system_icd_matches_prefix = true;
+		ds_ok.system_sdk_json = "/Library/Application Support/macrdna/sdk.json";
+		ds_ok.sdk_json_matches_prefix = true;
+		auto c_ok = run_doctor_checks(p, "/tmp/macrdnad.sock", make_probes(ds_ok));
+		const DoctorCheck *v_ok = find_vk(c_ok);
+		CHECK(v_ok != nullptr && v_ok->status == CheckStatus::Pass,
+		      "doctor vulkan_discovery should pass when registered");
+
+		/* Warn when RADV present but unregistered */
+		SdkDiscoveryStatus ds_miss;
+		auto c_miss = run_doctor_checks(p, "/tmp/macrdnad.sock", make_probes(ds_miss));
+		const DoctorCheck *v_miss = find_vk(c_miss);
+		CHECK(v_miss != nullptr && v_miss->status == CheckStatus::Warn &&
+		      v_miss->fix.find("macrdna sdk register") != std::string::npos,
+		      "doctor vulkan_discovery should warn when unregistered");
+
+		/* Warn when duplicate ICD detected */
+		SdkDiscoveryStatus ds_dup = ds_ok;
+		ds_dup.user_icd = "/Users/example/.local/share/vulkan/icd.d/macrdna_radeon_icd.json";
+		ds_dup.user_icd_matches_prefix = true;
+		ds_dup.duplicate_icd = true;
+		auto c_dup = run_doctor_checks(p, "/tmp/macrdnad.sock", make_probes(ds_dup));
+		const DoctorCheck *v_dup = find_vk(c_dup);
+		CHECK(v_dup != nullptr && v_dup->status == CheckStatus::Warn &&
+		      v_dup->fix.find("macrdna sdk register") != std::string::npos,
+		      "doctor vulkan_discovery should warn on duplicate ICD");
+	}
+
+	/* 3. Prefix uninstall removes user sdk.json & Vulkan ICD (and honors --dry-run) */
+	{
+		char tmpl[] = "/tmp/macrdna_uninst_reg.XXXXXX";
+		char *dir = ::mkdtemp(tmpl);
+		CHECK(dir != nullptr, "mkdtemp failed");
+		if (dir) {
+			fs::path base(dir);
+			fs::path home   = base / "home";
+			fs::path prefix = home / ".local/macrdna";
+			fs::create_directories(prefix / "bin");
+			fs::create_directories(prefix / "lib");
+			fs::create_directories(prefix / "libexec/macrdna");
+			{
+				std::ofstream(prefix / "bin/macrdna") << "bin";
+				std::ofstream(prefix / "libexec/macrdna/macrdnad") << "daemon";
+				std::ofstream(prefix / "lib/libvulkan_radeon.dylib") << "vk";
+				std::ofstream(prefix / "lib/libmacrdna_metal.dylib") << "metal";
+			}
+			InstallPaths p = resolve_install_paths_from_exe((prefix / "bin/macrdna").string());
+			SdkRegistrationEnv senv;
+			senv.home_dir = home.string();
+			CHECK(register_sdk(p, SdkRegisterOptions{}, senv).exit_code == 0, "register for uninstall test");
+			CHECK(fs::exists(home / ".config/macrdna/sdk.json"), "sdk.json expected before uninstall");
+			CHECK(fs::exists(home / ".local/share/vulkan/icd.d/macrdna_radeon_icd.json"),
+			      "user ICD expected before uninstall");
+
+			UninstallHooks h = make_default_uninstall_hooks();
+			h.out = devnull;
+			h.err = devnull;
+			h.home_dir = [&]() { return home.string(); };
+			h.sdk_env  = [&]() { return senv; };
+			h.pkg_receipt_exists = [](const std::string &) { return false; };
+			h.uninstall_service  = [](const InstallPaths &) { return 0; };
+			h.collect_pkg_registrations = [](const std::string &) { return std::vector<std::string>{}; };
+
+			UninstallOptions dry;
+			dry.dry_run = true;
+			UninstallResult dr = run_uninstall(p, dry, h);
+			CHECK(dr.exit_code == 0 && fs::exists(home / ".config/macrdna/sdk.json") &&
+			      fs::exists(home / ".local/share/vulkan/icd.d/macrdna_radeon_icd.json"),
+			      "uninstall --dry-run must not remove registrations");
+
+			UninstallOptions yes;
+			yes.assume_yes = true;
+			UninstallResult yr = run_uninstall(p, yes, h);
+			CHECK(yr.exit_code == 0 && yr.prefix_removed && yr.registrations_removed,
+			      "prefix uninstall must remove registrations");
+			CHECK(!fs::exists(home / ".config/macrdna/sdk.json"), "sdk.json must be removed");
+			CHECK(!fs::exists(home / ".local/share/vulkan/icd.d/macrdna_radeon_icd.json"),
+			      "user ICD must be removed");
+			fs::remove_all(base);
+		}
+	}
+
+	/* 4. .pkg owned system registration discovery & elevated uninstall batch */
+	{
+		char tmpl[] = "/tmp/macrdna_pkg_reg.XXXXXX";
+		char *dir = ::mkdtemp(tmpl);
+		CHECK(dir != nullptr, "mkdtemp failed");
+		if (dir) {
+			fs::path sys(dir);
+			fs::create_directories(sys / "usr/local/share/vulkan/icd.d");
+			fs::create_directories(sys / "usr/local/lib/pkgconfig");
+			fs::create_directories(sys / "usr/local/lib/cmake/macrdna");
+			fs::create_directories(sys / "Library/Application Support/macrdna");
+
+			/* Owned files */
+			{
+				std::ofstream(sys / "usr/local/share/vulkan/icd.d/macrdna_radeon_icd.json")
+					<< "{\"file_format_version\":\"1.0.0\",\"ICD\":{\"library_path\":\"/opt/macrdna/lib/libvulkan_radeon.dylib\"}}\n";
+				std::ofstream(sys / "usr/local/lib/pkgconfig/macrdna-metal.pc")
+					<< "prefix=/opt/macrdna\nName: macrdna-metal\n";
+				std::ofstream(sys / "Library/Application Support/macrdna/sdk.json")
+					<< "{\"schema_version\":1,\"prefix\":\"/opt/macrdna\"}\n";
+			}
+			fs::create_symlink("/opt/macrdna/lib/cmake/macrdna/macrdnaConfig.cmake",
+					   sys / "usr/local/lib/cmake/macrdna/macrdnaConfig.cmake");
+			/* Foreign .pc file must NOT be collected */
+			{
+				std::ofstream(sys / "usr/local/lib/pkgconfig/macrdna-foreign.pc")
+					<< "prefix=/some/other/path\nName: macrdna-foreign\n";
+			}
+
+			std::vector<std::string> owned = collect_owned_pkg_registrations("/opt/macrdna", sys.string());
+			auto has_path = [&](const std::string &needle) {
+				for (const auto &s : owned) {
+					if (s == needle)
+						return true;
+				}
+				return false;
+			};
+			CHECK(has_path("/usr/local/share/vulkan/icd.d/macrdna_radeon_icd.json"),
+			      "must collect owned .pkg Vulkan ICD");
+			CHECK(has_path("/usr/local/lib/pkgconfig/macrdna-metal.pc"),
+			      "must collect owned .pkg pkg-config file");
+			CHECK(!has_path("/usr/local/lib/pkgconfig/macrdna-foreign.pc"),
+			      "must NOT collect foreign pkg-config file");
+			CHECK(has_path("/usr/local/lib/cmake/macrdna"),
+			      "must collect owned .pkg cmake dir when only containing owned symlink");
+			CHECK(has_path("/Library/Application Support/macrdna"),
+			      "must collect owned .pkg Application Support dir when only containing owned sdk.json");
+
+			/* Verify run_uninstall includes owned registrations in elevated rm command */
+			InstallPaths p;
+			p.mode = LayoutMode::Installed;
+			p.root = "/opt/macrdna";
+			p.libexec_dir = "/opt/macrdna/libexec/macrdna";
+			std::vector<std::string> rm_argv;
+			UninstallHooks h;
+			h.out = devnull;
+			h.err = devnull;
+			h.home_dir = []() { return std::string("/nonexistent/home"); };
+			h.pkg_receipt_exists = [](const std::string &id) { return id == "com.macrdna.pkg.core"; };
+			h.path_exists = [](const std::string &path) {
+				return path == "/opt/macrdna/libexec/macrdna/macrdnad";
+			};
+			h.uninstall_service = [](const InstallPaths &) { return 0; };
+			h.collect_pkg_registrations = [&](const std::string &pref) {
+				return collect_owned_pkg_registrations(pref, sys.string());
+			};
+			h.run_cmd = [&](const std::vector<std::string> &argv) {
+				if (argv.size() >= 2u && argv[1] == "/bin/rm")
+					rm_argv = argv;
+				return 0;
+			};
+			UninstallOptions opts;
+			opts.assume_yes = true;
+			UninstallResult r = run_uninstall(p, opts, h);
+			CHECK(r.exit_code == 0 && r.prefix_removed && r.registrations_removed,
+			      "pkg uninstall with registrations failed");
+			auto rm_has = [&](const std::string &needle) {
+				for (const auto &a : rm_argv) {
+					if (a == needle)
+						return true;
+				}
+				return false;
+			};
+			CHECK(rm_has("/usr/local/share/vulkan/icd.d/macrdna_radeon_icd.json") &&
+			      rm_has("/usr/local/lib/pkgconfig/macrdna-metal.pc") &&
+			      rm_has("/usr/local/lib/cmake/macrdna") &&
+			      rm_has("/Library/Application Support/macrdna"),
+			      "pkg rm command missing owned registration paths");
+
+			fs::remove_all(sys);
+		}
+	}
+
+	std::fclose(devnull);
+}
+
 int main()
 {
 	test_paths_and_sdk_env();
@@ -1033,9 +1327,10 @@ int main()
 	test_setup_args_and_flow();
 	test_uninstall_args_and_flow();
 	test_sdk_registration_and_info();
+	test_discovery_lifecycle_integrations();
 
 	if (g_failures == 0) {
-		std::printf("ALL MACRDNA CLI OFFLINE TESTS PASSED (8/8 suites)\n");
+		std::printf("ALL MACRDNA CLI OFFLINE TESTS PASSED (9/9 suites)\n");
 		return 0;
 	}
 	std::fprintf(stderr, "MACRDNA CLI TESTS FAILED (%d failures)\n", g_failures);

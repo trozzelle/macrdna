@@ -4,6 +4,7 @@
 
 #include "cli/macrdna_runtime.h"
 #include "cli/json.h"
+#include "cli/macrdna_sdk.h"
 
 #include <CommonCrypto/CommonDigest.h>
 #include <algorithm>
@@ -22,6 +23,11 @@
 
 namespace macrdna::cli {
 namespace {
+
+bool is_discovery_runtime(const std::string &name)
+{
+	return name == "radv" || name == "hip" || name == "hsa";
+}
 
 bool path_exists_file(const std::string &p)
 {
@@ -942,6 +948,15 @@ int cmd_runtime(const InstallPaths &paths, const std::vector<std::string> &args)
 			cmd.push_back("--no-deps");
 
 		int rc = run_subprocess_inherit(cmd);
+		if (rc == 0 && target.mode == LayoutMode::Installed) {
+			for (const auto &n : names) {
+				if (is_discovery_runtime(n)) {
+					(void)refresh_sdk_registration_if_present(
+						target, make_default_sdk_registration_env());
+					break;
+				}
+			}
+		}
 		return rc < 0 ? 1 : rc;
 	}
 
@@ -982,6 +997,15 @@ int cmd_runtime(const InstallPaths &paths, const std::vector<std::string> &args)
 				return 1;
 			}
 			std::printf("Removed runtime '%s' from %s\n", name.c_str(), target.root.c_str());
+		}
+		if (target.mode == LayoutMode::Installed) {
+			for (const auto &n : names) {
+				if (is_discovery_runtime(n)) {
+					(void)refresh_sdk_registration_if_present(
+						target, make_default_sdk_registration_env());
+					break;
+				}
+			}
 		}
 		return 0;
 	}
