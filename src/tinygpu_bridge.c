@@ -366,6 +366,16 @@ int dext_dma_free_coherent(void *cpu_addr, size_t size)
 	return macrdna_slab_pool_free(g_slab_pool, cpu_addr);
 }
 
+int macrdna_bridge_alloc_slab(size_t size, void **cpu_addr, uint64_t *iova)
+{
+	return macrdna_slab_pool_alloc(g_slab_pool, size, cpu_addr, iova);
+}
+
+int macrdna_bridge_free_slab(void *cpu_addr)
+{
+	return macrdna_slab_pool_free(g_slab_pool, cpu_addr);
+}
+
 int dext_dma_set_address_bits(unsigned int bits)
 {
 	if (bits >= 24 && bits <= 64)

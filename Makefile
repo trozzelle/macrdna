@@ -147,7 +147,7 @@ ASAN_CXXFLAGS := $(MACOS_MIN_FLAG) -std=c++20 -Wall -Wextra -Werror -O1 -g -fsan
 ASAN_METAL_DYLIB := $(ASAN_DIR)/libmacrdna_metal.dylib
 ASAN_WSI_METAL_DYLIB := $(ASAN_DIR)/libmacrdna_wsi_metal.dylib
 
-.PHONY: FORCE all lib-macrdna macrdna macrdnad macrdna-probe macrdna-stat libmlg-drm libdrm-mlg hsa metal wsi-metal \
+.PHONY: FORCE all lib-macrdna macrdna macrdnad macrdna-probe macrdna-stat libmlg-drm libdrm-mlg hsa metal wsi-metal display-agent \
 	libdrm-mlg-x86_64 metal-x86_64 wsi-metal-x86_64 test-wire-abi-cross-arch test-client-x86_64 hip rocm-sysroot radv radv-universal firmware \
 	install dist test-drm test-kfd-lx test-hsa test-hip test-metal-dual test-macrdna-install test test-asan clean
 
@@ -247,6 +247,7 @@ test-wire-abi-cross-arch: tests/test_macrdna_wire_abi.c src/macrdna_wire.h | $(M
 	else \
 		echo "SKIP: Rosetta 2 unavailable; compile-time static_asserts verified both arches"; \
 	fi
+display-agent: build/macrdna-display-agent
 test-drm: build/test_macrdna_drm
 test-kfd-lx: build/test_macrdna_kfd_lx
 test-hsa: build/test_macrdna_hsa
@@ -302,6 +303,14 @@ build/macrdnad_gaming.o: src/macrdnad_gaming.c src/macrdnad_gaming.h src/macrdna
 	$(CC) $(MOD_CFLAGS) -c src/macrdnad_gaming.c -o $@
 
 
+build/macrdnad_display.o: src/macrdnad_display.c src/macrdnad_display.h src/macrdna_wire.h
+	@mkdir -p build
+	$(CC) $(MOD_CFLAGS) -c src/macrdnad_display.c -o $@
+
+build/macrdnad_display_hw.o: src/macrdnad_display_hw.c src/macrdnad_display.h src/macrdna_wire.h src/tinygpu_bridge.h | $(MLG_DIR)/Makefile
+	@mkdir -p build
+	$(CC) $(CFLAGS) -c src/macrdnad_display_hw.c -o $@
+
 build/macrdnad_device.o: src/macrdnad_device.c src/macrdnad_device.h src/macrdna_kfd_sysfs.h src/macrdna_wire.h src/tinygpu_bridge.h | $(MLG_DIR)/Makefile
 	@mkdir -p build
 	$(CC) $(CFLAGS) -c src/macrdnad_device.c -o $@
@@ -310,14 +319,14 @@ build/macrdnad_hsa.o: src/macrdnad_hsa.cpp src/macrdnad_hsa.h src/macrdnad_devic
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -c src/macrdnad_hsa.cpp -o $@
 
-build/macrdnad.o: src/macrdnad.c src/macrdna_gpu_host.h src/macrdna_kfd_sysfs.h src/macrdna_slab_pool.h src/macrdna_wire.h src/macrdnad_device.h src/macrdnad_gaming.h src/macrdnad_hsa.h src/macrdna_power_config.h src/macrdnad_power.h src/tinygpu_bridge.h $(MACRDNA_VERSION_STAMP) | $(MLG_DIR)/Makefile
+build/macrdnad.o: src/macrdnad.c src/macrdna_gpu_host.h src/macrdna_kfd_sysfs.h src/macrdna_slab_pool.h src/macrdna_wire.h src/macrdnad_device.h src/macrdnad_display.h src/macrdnad_gaming.h src/macrdnad_hsa.h src/macrdna_power_config.h src/macrdnad_power.h src/tinygpu_bridge.h $(MACRDNA_VERSION_STAMP) | $(MLG_DIR)/Makefile
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(BUILD_ID_FLAG) -c src/macrdnad.c -o $@
 
 # Core daemon, probe, and stat binaries
-build/macrdnad: build/macrdnad.o build/macrdna_power_config.o build/macrdnad_power.o build/macrdnad_power_hw.o build/macrdnad_gaming.o build/macrdnad_device.o build/macrdnad_hsa.o build/macrdna_gpu_host.o build/macrdna_firmware.o build/macrdna_kfd_sysfs.o build/macrdna_wire.o build/macrdna_bar_trap.o build/macrdna_slab_pool.o build/tinygpu_select.o build/tinygpu_bridge.o $(MLG_LIB)
+build/macrdnad: build/macrdnad.o build/macrdna_power_config.o build/macrdnad_power.o build/macrdnad_power_hw.o build/macrdnad_display.o build/macrdnad_display_hw.o build/macrdnad_gaming.o build/macrdnad_device.o build/macrdnad_hsa.o build/macrdna_gpu_host.o build/macrdna_firmware.o build/macrdna_kfd_sysfs.o build/macrdna_wire.o build/macrdna_bar_trap.o build/macrdna_slab_pool.o build/tinygpu_select.o build/tinygpu_bridge.o $(MLG_LIB)
 	@mkdir -p build
-	$(CXX) $(MACOS_MIN_FLAG) build/macrdnad.o build/macrdna_power_config.o build/macrdnad_power.o build/macrdnad_power_hw.o build/macrdnad_gaming.o build/macrdnad_device.o build/macrdnad_hsa.o build/macrdna_gpu_host.o build/macrdna_firmware.o build/macrdna_kfd_sysfs.o build/macrdna_wire.o build/macrdna_bar_trap.o build/macrdna_slab_pool.o build/tinygpu_select.o build/tinygpu_bridge.o $(MLG_LIB) $(LDFLAGS) -o $@
+	$(CXX) $(MACOS_MIN_FLAG) build/macrdnad.o build/macrdna_power_config.o build/macrdnad_power.o build/macrdnad_power_hw.o build/macrdnad_display.o build/macrdnad_display_hw.o build/macrdnad_gaming.o build/macrdnad_device.o build/macrdnad_hsa.o build/macrdna_gpu_host.o build/macrdna_firmware.o build/macrdna_kfd_sysfs.o build/macrdna_wire.o build/macrdna_bar_trap.o build/macrdna_slab_pool.o build/tinygpu_select.o build/tinygpu_bridge.o $(MLG_LIB) $(LDFLAGS) -o $@
 	@echo "Built $@"
 
 build/macrdna-probe: src/macrdna_probe.c src/macrdna_gpu_host.h src/tinygpu_bridge.h build/macrdna_gpu_host.o build/macrdna_firmware.o build/tinygpu_select.o build/tinygpu_bridge.o build/macrdna_slab_pool.o build/macrdna_bar_trap.o $(MLG_LIB)
@@ -480,6 +489,29 @@ $(METAL_DYLIB): $(METAL_OUT_DIR)/macrdna_metal.o $(METAL_OUT_DIR)/macrdna_metal_
 		-framework Metal -framework Foundation -o $@
 	@echo "Built $@"
 
+# Opt-in desktop mirroring agent (CGVirtualDisplay + ScreenCaptureKit -> Metal -> DART slab surfaces)
+DISPLAY_AGENT_DIR := src/display_agent
+DISPLAY_AGENT_OBJ_DIR := build/display_agent
+DISPLAY_AGENT_HDRS := $(DISPLAY_AGENT_DIR)/macrdna_display_client.h $(DISPLAY_AGENT_DIR)/macrdna_display_blit.h \
+	$(DISPLAY_AGENT_DIR)/CGVirtualDisplayPrivate.h src/macrdna_metal.h src/macrdna_metal_ring.h src/macrdna_wire.h
+DISPLAY_AGENT_OBJCXXFLAGS := $(MACOS_MIN_FLAG) -ObjC++ -fno-objc-arc -std=c++20 -Wall -Wextra -Werror -O2 -g -Isrc -I$(DISPLAY_AGENT_DIR)
+
+$(DISPLAY_AGENT_OBJ_DIR)/macrdna_display_client.o: $(DISPLAY_AGENT_DIR)/macrdna_display_client.c $(DISPLAY_AGENT_HDRS)
+	@mkdir -p $(DISPLAY_AGENT_OBJ_DIR)
+	$(CC) $(MOD_CFLAGS) -I$(DISPLAY_AGENT_DIR) -c $< -o $@
+
+$(DISPLAY_AGENT_OBJ_DIR)/macrdna_display_agent.o: $(DISPLAY_AGENT_DIR)/macrdna_display_agent.mm $(DISPLAY_AGENT_HDRS)
+	@mkdir -p $(DISPLAY_AGENT_OBJ_DIR)
+	$(CXX) $(DISPLAY_AGENT_OBJCXXFLAGS) -c $< -o $@
+
+build/macrdna-display-agent: $(DISPLAY_AGENT_OBJ_DIR)/macrdna_display_agent.o $(DISPLAY_AGENT_OBJ_DIR)/macrdna_display_client.o build/macrdna_wire.o $(METAL_DYLIB)
+	@mkdir -p build
+	$(CXX) $(MACOS_MIN_FLAG) $(DISPLAY_AGENT_OBJ_DIR)/macrdna_display_agent.o $(DISPLAY_AGENT_OBJ_DIR)/macrdna_display_client.o build/macrdna_wire.o \
+		-L$(METAL_OUT_DIR) -lmacrdna_metal -Wl,-rpath,@executable_path/metal \
+		-framework CoreGraphics -framework Metal -framework ScreenCaptureKit -framework CoreVideo \
+		-framework CoreMedia -framework IOSurface -framework Foundation -lpthread -o $@
+	@echo "Built $@"
+
 # Live hardware smoke tests
 build/test_macrdna_drm: src/test_macrdna_drm.c $(LIBDRM_MLG)/lib/libdrm_mlg.dylib
 	@mkdir -p build
@@ -607,6 +639,16 @@ test-client-x86_64: | $(MLG_LINUX_READY)
 		echo "SKIP: Rosetta 2 unavailable; x86_64 client suites compiled but not run"; \
 	fi
 
+$(ASAN_DIR)/test_macrdna_display_wire: tests/test_macrdna_display_wire.c src/macrdnad_display.c src/macrdna_wire.c src/macrdnad_display.h src/macrdna_wire.h
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_display_wire.c src/macrdnad_display.c src/macrdna_wire.c -lpthread -o $@
+
+# This test includes the dispatcher source (it sets the surface id counter): a prerequisite,
+# not a link input.
+$(ASAN_DIR)/test_macrdna_display_surfaces: tests/test_macrdna_display_surfaces.c src/macrdnad_display.c src/macrdna_wire.c src/macrdna_slab_pool.c src/macrdnad_display.h src/macrdna_wire.h src/macrdna_slab_pool.h
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_display_surfaces.c src/macrdna_wire.c src/macrdna_slab_pool.c -lpthread -o $@
+
 $(ASAN_DIR)/macrdna_metal_ring.o: src/macrdna_metal_ring.c src/macrdna_metal_ring.h
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(ASAN_CFLAGS) -fPIC -c src/macrdna_metal_ring.c -o $@
@@ -652,6 +694,27 @@ $(ASAN_DIR)/test_macrdna_wsi_metal: tests/test_macrdna_wsi_metal.mm $(ASAN_WSI_M
 		-L$(ASAN_DIR) -lmacrdna_wsi_metal -Wl,-rpath,@executable_path \
 		-framework Metal -framework QuartzCore -framework Foundation -lpthread -o $@
 
+# Display agent offline test: real Metal dirty-rect blit + display client against the daemon's surface handlers
+$(ASAN_DIR)/macrdna_display_client.o: $(DISPLAY_AGENT_DIR)/macrdna_display_client.c $(DISPLAY_AGENT_HDRS)
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(ASAN_CFLAGS) -I$(DISPLAY_AGENT_DIR) -c $< -o $@
+
+$(ASAN_DIR)/macrdna_slab_pool.o: src/macrdna_slab_pool.c src/macrdna_slab_pool.h
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(ASAN_CFLAGS) -c src/macrdna_slab_pool.c -o $@
+
+$(ASAN_DIR)/macrdna_display_agent_blit.o: $(DISPLAY_AGENT_DIR)/macrdna_display_agent.mm $(DISPLAY_AGENT_HDRS)
+	@mkdir -p $(ASAN_DIR)
+	$(CXX) $(ASAN_CXXFLAGS) -ObjC++ -fno-objc-arc -I$(DISPLAY_AGENT_DIR) -DMACRDNA_DISPLAY_AGENT_NO_MAIN -c $< -o $@
+
+$(ASAN_DIR)/test_macrdna_display_agent_offline: tests/test_macrdna_display_agent_offline.mm $(ASAN_DIR)/macrdna_display_agent_blit.o $(ASAN_DIR)/macrdna_display_client.o $(ASAN_DIR)/macrdnad_display.o $(ASAN_DIR)/macrdna_slab_pool.o $(ASAN_DIR)/macrdna_wire.o $(ASAN_METAL_DYLIB) $(DISPLAY_AGENT_HDRS) src/macrdnad_display.h src/macrdna_slab_pool.h
+	@mkdir -p $(ASAN_DIR)
+	$(CXX) $(ASAN_CXXFLAGS) -ObjC++ -fno-objc-arc -I$(DISPLAY_AGENT_DIR) tests/test_macrdna_display_agent_offline.mm \
+		$(ASAN_DIR)/macrdna_display_agent_blit.o $(ASAN_DIR)/macrdna_display_client.o $(ASAN_DIR)/macrdnad_display.o \
+		$(ASAN_DIR)/macrdna_slab_pool.o $(ASAN_DIR)/macrdna_wire.o \
+		-L$(ASAN_DIR) -lmacrdna_metal -Wl,-rpath,@executable_path \
+		-framework IOSurface -framework CoreFoundation -framework Metal -framework Foundation -lpthread -o $@
+
 # Slim native C++20 macrdna CLI
 CLI_CXXFLAGS := $(MACOS_MIN_FLAG) -std=c++20 -O2 -g -Wall -Wextra -Werror -Isrc
 CLI_OBJ_DIR := build/cli
@@ -659,6 +722,7 @@ CLI_LIB_SRCS := \
 	src/cli/json.cpp \
 	src/cli/macrdna_paths.cpp \
 	src/cli/macrdna_daemon_check.cpp \
+	src/cli/macrdna_display.cpp \
 	src/cli/macrdna_doctor.cpp \
 	src/cli/macrdna_power.cpp \
 	src/cli/macrdna_service.cpp \
@@ -727,23 +791,36 @@ $(ASAN_DIR)/macrdnad_power.o: src/macrdnad_power.c src/macrdnad_power.h src/macr
 $(ASAN_DIR)/test_macrdna_power_cli: tests/test_macrdna_power_cli.cpp $(ASAN_CLI_OBJS) $(ASAN_DIR)/macrdna_wire.o $(ASAN_DIR)/macrdna_power_config.o $(ASAN_DIR)/macrdnad_power.o
 	@mkdir -p $(ASAN_DIR)
 	$(CXX) $(ASAN_CXXFLAGS) tests/test_macrdna_power_cli.cpp $(ASAN_CLI_OBJS) $(ASAN_DIR)/macrdna_wire.o $(ASAN_DIR)/macrdna_power_config.o $(ASAN_DIR)/macrdnad_power.o -lpthread -o $@
+
+$(ASAN_DIR)/macrdnad_display.o: src/macrdnad_display.c src/macrdnad_display.h src/macrdna_wire.h
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(ASAN_CFLAGS) -c src/macrdnad_display.c -o $@
+
+$(ASAN_DIR)/test_macrdna_display_cli: tests/test_macrdna_display_cli.cpp $(ASAN_CLI_OBJS) $(ASAN_DIR)/macrdna_wire.o $(ASAN_DIR)/macrdna_power_config.o $(ASAN_DIR)/macrdnad_display.o
+	@mkdir -p $(ASAN_DIR)
+	$(CXX) $(ASAN_CXXFLAGS) tests/test_macrdna_display_cli.cpp $(ASAN_CLI_OBJS) $(ASAN_DIR)/macrdna_wire.o $(ASAN_DIR)/macrdna_power_config.o $(ASAN_DIR)/macrdnad_display.o -lpthread -o $@
+
 ASAN_TEST_BINS := \
 	$(ASAN_DIR)/test_macrdna_slab_pool \
 	$(ASAN_DIR)/test_macrdna_bar_trap \
 	$(ASAN_DIR)/test_macrdna_firmware \
+	$(ASAN_DIR)/test_macrdna_display_surfaces \
 	$(ASAN_DIR)/test_macrdna_kfd_sysfs \
 	$(ASAN_DIR)/test_macrdna_wire \
 	$(ASAN_DIR)/test_tinygpu_bridge_select \
 	$(ASAN_DIR)/test_macrdna_power \
 	$(ASAN_DIR)/test_macrdna_gaming_drm \
 	$(ASAN_DIR)/test_macrdna_client_mmap \
+	$(ASAN_DIR)/test_macrdna_display_wire \
 	$(ASAN_DIR)/test_macrdna_metal_ring \
 	$(ASAN_DIR)/test_macrdna_metal_offline \
 	$(ASAN_DIR)/test_macrdna_metal_adapters \
 	$(ASAN_DIR)/test_macrdna_wsi_metal \
+	$(ASAN_DIR)/test_macrdna_display_agent_offline \
 	$(ASAN_DIR)/test_macrdna_cli \
 	$(ASAN_DIR)/test_macrdna_gpu_state \
 	$(ASAN_DIR)/test_macrdna_gpu_cli \
+	$(ASAN_DIR)/test_macrdna_display_cli \
 	$(ASAN_DIR)/test_macrdna_power_cli
 
 test-asan: $(ASAN_TEST_BINS) test-wire-abi-cross-arch test-client-x86_64
