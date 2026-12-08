@@ -230,6 +230,93 @@ mkdir -p "$PAYLOAD_ROOT/opt/macrdna" "$PAYLOAD_ROOT/etc/paths.d"
 printf '/opt/macrdna/bin\n' > "$PAYLOAD_ROOT/etc/paths.d/macrdna"
 chmod 0644 "$PAYLOAD_ROOT/etc/paths.d/macrdna"
 
+step "Staging system Vulkan ICD, pkg-config, CMake, and sdk.json registrations"
+PKG_OPT="$PAYLOAD_ROOT/opt/macrdna"
+if [[ -f "$PKG_OPT/lib/libvulkan_radeon.dylib" ]]; then
+  VK_API_VER="1.4.335"
+  if [[ -f "$PKG_OPT/share/vulkan/icd.d/radeon_icd.json" ]]; then
+    parsed_ver="$(sed -n 's/.*"api_version"[[:space:]]*:[[:space:]]*"\([0-9][0-9.]*\)".*/\1/p' \
+      "$PKG_OPT/share/vulkan/icd.d/radeon_icd.json" | head -n 1)"
+    if [[ -n "$parsed_ver" ]]; then
+      VK_API_VER="$parsed_ver"
+    fi
+  fi
+  mkdir -p "$PAYLOAD_ROOT/usr/local/share/vulkan/icd.d"
+  cat > "$PAYLOAD_ROOT/usr/local/share/vulkan/icd.d/macrdna_radeon_icd.json" <<ICDEOF
+{
+    "file_format_version": "1.0.0",
+    "ICD": {
+        "api_version": "${VK_API_VER}",
+        "library_path": "/opt/macrdna/lib/libvulkan_radeon.dylib"
+    }
+}
+ICDEOF
+  chmod 0644 "$PAYLOAD_ROOT/usr/local/share/vulkan/icd.d/macrdna_radeon_icd.json"
+fi
+
+if [[ -d "$PKG_OPT/lib/pkgconfig" ]]; then
+  for pc in "$PKG_OPT"/lib/pkgconfig/macrdna-*.pc; do
+    [[ -f "$pc" ]] || continue
+    mkdir -p "$PAYLOAD_ROOT/usr/local/lib/pkgconfig"
+    pc_dst="$PAYLOAD_ROOT/usr/local/lib/pkgconfig/$(basename "$pc")"
+    sed 's|^prefix=.*$|prefix=/opt/macrdna|' "$pc" > "$pc_dst"
+    chmod 0644 "$pc_dst"
+  done
+fi
+
+if [[ -f "$PKG_OPT/lib/cmake/macrdna/macrdnaConfig.cmake" ]]; then
+  mkdir -p "$PAYLOAD_ROOT/usr/local/lib/cmake/macrdna"
+  ln -sfn "/opt/macrdna/lib/cmake/macrdna/macrdnaConfig.cmake" \
+    "$PAYLOAD_ROOT/usr/local/lib/cmake/macrdna/macrdnaConfig.cmake"
+fi
+
+mkdir -p "$PAYLOAD_ROOT/Library/Application Support/macrdna"
+{
+  printf '{\n'
+  printf '  "schema_version": 1,\n'
+  printf '  "version": "%s",\n' "$VERSION"
+  printf '  "prefix": "/opt/macrdna",\n'
+  printf '  "socket": "/tmp/macrdnad.sock",\n'
+  if [[ -f "$PKG_OPT/share/vulkan/icd.d/radeon_icd.json" ]]; then
+    printf '  "vk_icd": "/opt/macrdna/share/vulkan/icd.d/radeon_icd.json",\n'
+  fi
+  if [[ -d "$PKG_OPT/share/macrdna/rocm-sysroot/opt/rocm-7.0.0" ]]; then
+    printf '  "rocm_path": "/opt/macrdna/share/macrdna/rocm-sysroot/opt/rocm-7.0.0",\n'
+  fi
+  if [[ -f "$PKG_OPT/bin/macrdna-hipcc" ]]; then
+    printf '  "hipcc": "/opt/macrdna/bin/macrdna-hipcc",\n'
+  fi
+  if [[ -d "$PKG_OPT/lib/pkgconfig" ]]; then
+    printf '  "pkgconfig_dir": "/opt/macrdna/lib/pkgconfig",\n'
+  fi
+  if [[ -d "$PKG_OPT/lib/cmake/macrdna" ]]; then
+    printf '  "cmake_dir": "/opt/macrdna/lib/cmake/macrdna",\n'
+  fi
+  printf '  "libs": {'
+  lib_entries=()
+  [[ -f "$PKG_OPT/lib/libvulkan_radeon.dylib" ]] && lib_entries+=('"vulkan": "/opt/macrdna/lib/libvulkan_radeon.dylib"')
+  [[ -f "$PKG_OPT/lib/libamdhip64.dylib" ]]      && lib_entries+=('"hip": "/opt/macrdna/lib/libamdhip64.dylib"')
+  [[ -f "$PKG_OPT/lib/libhsa-runtime64.dylib" ]] && lib_entries+=('"hsa": "/opt/macrdna/lib/libhsa-runtime64.dylib"')
+  [[ -f "$PKG_OPT/lib/libmlg_drm.dylib" ]]       && lib_entries+=('"drm": "/opt/macrdna/lib/libmlg_drm.dylib"')
+  [[ -f "$PKG_OPT/lib/libdrm_mlg.dylib" ]]       && lib_entries+=('"drm_compat": "/opt/macrdna/lib/libdrm_mlg.dylib"')
+  [[ -f "$PKG_OPT/lib/libmacrdna_metal.dylib" ]] && lib_entries+=('"metal": "/opt/macrdna/lib/libmacrdna_metal.dylib"')
+  if (( ${#lib_entries[@]} > 0 )); then
+    printf '\n'
+    for ((i = 0; i < ${#lib_entries[@]}; i++)); do
+      if (( i + 1 < ${#lib_entries[@]} )); then
+        printf '    %s,\n' "${lib_entries[$i]}"
+      else
+        printf '    %s\n' "${lib_entries[$i]}"
+      fi
+    done
+    printf '  }\n'
+  else
+    printf '}\n'
+  fi
+  printf '}\n'
+} > "$PAYLOAD_ROOT/Library/Application Support/macrdna/sdk.json"
+chmod 0644 "$PAYLOAD_ROOT/Library/Application Support/macrdna/sdk.json"
+
 RESOURCES_DIR="$WORK_TMP/resources"
 mkdir -p "$RESOURCES_DIR"
 COMPONENT_NAME="macrdna-core-${VERSION}.pkg"

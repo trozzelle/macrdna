@@ -22,6 +22,7 @@ WITH_HSA=1
 NO_DEPS=0
 DRY_RUN=0
 STAGE_EXISTING=0
+REGISTER=1
 
 TINYGPU_PINNED_COMMIT="c0d024f9ff0e1dc8fdf217f255da7101d91e8323"
 TINYGPU_ZIP_SHA256="0c47285e2232643210555cf30ce08289b9e55da261c300e0c82e8448a359a21f"
@@ -58,6 +59,7 @@ Options:
   --with-hsa        Include HSA runtime (default)
   --no-deps         Skip automatic prerequisite installation (CLT, Homebrew, TinyGPU.app)
   --stage-existing  Stage already-built artifacts from build/ without rebuilding
+  --no-register     Skip post-install 'macrdna sdk register' (Vulkan ICD & sdk.json)
   --dry-run         Print planned installation actions without modifying the system
   -h, --help        Show this help
 EOF
@@ -83,6 +85,7 @@ while [[ $# -gt 0 ]]; do
     --with-hsa)       WITH_HSA=1; shift ;;
     --no-deps)        NO_DEPS=1; shift ;;
     --stage-existing) STAGE_EXISTING=1; shift ;;
+    --no-register)    REGISTER=0; shift ;;
     --dry-run)        DRY_RUN=1; shift ;;
     -h|--help)        usage; exit 0 ;;
     *)                die "unknown option: $1" ;;
@@ -147,6 +150,11 @@ if (( DRY_RUN )); then
     echo "  Symlink:    disabled (--no-symlink)"
   else
     echo "  Symlink:    ${BIN_DIR}/macrdna -> ${PREFIX}/bin/macrdna"
+  fi
+  if (( REGISTER )); then
+    echo "  Discovery:  ~/.config/macrdna/sdk.json + Vulkan ICD (macrdna sdk register)"
+  else
+    echo "  Discovery:  skipped (--no-register)"
   fi
   echo "  Core stack: macrdna CLI, macrdnad, macrdna-stat, macrdna-hipcc, libmlg_drm, libdrm_mlg, libmacrdna_metal"
   if [[ ${#RUNTIMES[@]} -gt 0 ]]; then
@@ -307,6 +315,12 @@ fi
 
 step "Building and staging macrdna into ${PREFIX}"
 bash "$SCRIPT_DIR/scripts/install-prefix.sh" "${INSTALL_PREFIX_ARGS[@]}"
+
+if (( REGISTER )) && [[ -x "${PREFIX}/bin/macrdna" ]]; then
+  step "Registering SDK and Vulkan auto-discovery"
+  "${PREFIX}/bin/macrdna" sdk register ||
+    printf 'install.sh: warning: SDK auto-discovery registration failed (run "%s/bin/macrdna sdk register" later)\n' "$PREFIX" >&2
+fi
 
 step "macrdna installation complete"
 if (( NO_SYMLINK )); then

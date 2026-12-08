@@ -57,7 +57,7 @@ Requires an Apple Silicon Mac on **macOS 15.0 or newer** with **SIP enabled**.
 
 **macOS Installer (`.pkg`)** *(Apple Silicon, macOS 15.0+)*:
 
-Download `macrdna-<version>-macos-arm64.pkg` from the [latest GitHub Release](https://github.com/trozzelle/macrdna/releases/latest) and double-click it. It installs into `/opt/macrdna` and adds `/etc/paths.d/macrdna` so `macrdna`, `macrdna-stat`, and `macrdna-hipcc` are on `PATH` in new terminals.
+Download `macrdna-<version>-macos-arm64.pkg` from the [latest GitHub Release](https://github.com/trozzelle/macrdna/releases/latest) and double-click it. It installs into `/opt/macrdna`, adds `/etc/paths.d/macrdna`, and registers system Vulkan ICD, `pkg-config`, CMake, and `/Library/Application Support/macrdna/sdk.json` discovery metadata.
 
 **Homebrew:**
 
@@ -71,7 +71,7 @@ brew install trozzelle/tap/macrdna
 curl -fsSL https://github.com/trozzelle/macrdna/releases/latest/download/install.sh | sh
 ```
 
-This downloads the release archive, verifies it against `SHA256SUMS`, installs into `~/.local/macrdna`, and links `~/.local/bin/macrdna`. Pass `sh -s -- --prefix /path --version 0.2.0` to customize or `sh -s -- --dry-run` to preview.
+This downloads the release archive, verifies it against `SHA256SUMS`, installs into `~/.local/macrdna`, links `~/.local/bin/macrdna`, and registers `~/.config/macrdna/sdk.json` and user Vulkan ICD auto-discovery. Pass `sh -s -- --prefix /path --version 0.2.0` to customize, `--no-register` to skip discovery registration, or `--dry-run` to preview.
 
 <details>
 <summary>Manual tarball install &amp; checksum verification</summary>
@@ -96,7 +96,7 @@ ln -sfn ~/.local/macrdna/bin/macrdna ~/.local/bin/macrdna
 ./install.sh --dry-run  # preview prerequisites and steps
 ```
 
-Source install options: `--prefix <dir>`, `--no-deps`, `--no-hip`, `--no-radv`, `--no-hsa`, `--no-symlink`. The installer downloads the pinned `TinyGPU.app`, verifies its SHA-256 and Apple signature (`TeamIdentifier=9YG3G8543N`), and stages a relocatable prefix whose Mach-O load paths are checked with `otool -L`.
+Source install options: `--prefix <dir>`, `--no-deps`, `--no-hip`, `--no-radv`, `--no-hsa`, `--no-symlink`, `--no-register`. The installer downloads the pinned `TinyGPU.app`, verifies its SHA-256 and Apple signature (`TeamIdentifier=9YG3G8543N`), stages a relocatable prefix whose Mach-O load paths are checked with `otool -L`, and registers `~/.config/macrdna/sdk.json` and user Vulkan ICD auto-discovery.
 
 > Official GitHub Release `.pkg` installers and release tarballs are Developer ID signed and Apple notarized. Installing via `install.sh` (`curl`) or Homebrew avoids macOS browser quarantine; if you download an unsigned or custom-built tarball through a browser, clear quarantine with `xattr -dr com.apple.quarantine ~/.local/macrdna`.
 
@@ -127,9 +127,10 @@ macrdna status                    # temperatures, power, fan, clocks, VRAM/GTT, 
 
 Or run the individual steps manually: `macrdna runtime install tinygpu`, `macrdna doctor`, and `macrdna daemon` (or `macrdna service install`).
 
-Smoke test the Vulkan and HIP stacks:
+Smoke test the Vulkan and HIP stacks (Vulkan apps automatically discover the AMD GPU after install/setup; use `macrdna exec vulkan` to isolate RADV from MoltenVK):
 
 ```sh
+vulkaninfo --summary
 macrdna exec vulkan -- vulkaninfo --summary
 macrdna exec hip -- "$(macrdna sdk prefix)/libexec/macrdna/hrx-info"
 ```
