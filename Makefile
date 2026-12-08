@@ -140,7 +140,7 @@ ASAN_CFLAGS := $(MACOS_MIN_FLAG) -std=gnu11 -Wall -Wextra -Werror -O1 -g -fsanit
 ASAN_CXXFLAGS := $(MACOS_MIN_FLAG) -std=c++20 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc
 ASAN_METAL_DYLIB := $(ASAN_DIR)/libmacrdna_metal.dylib
 
-.PHONY: FORCE all lib-macrdna macrdna macrdnad macrdna-probe macrdna-stat libmlg-drm libdrm-mlg hsa metal hip rocm-sysroot radv firmware \
+.PHONY: FORCE all lib-macrdna macrdna macrdnad macrdna-probe macrdna-stat libmlg-drm libdrm-mlg hsa metal display-agent hip rocm-sysroot radv firmware \
 	install dist test-drm test-kfd-lx test-hsa test-hip test-metal-dual test-macrdna-install test test-asan clean
 
 all: macrdna macrdnad macrdna-probe macrdna-stat libdrm-mlg metal
@@ -207,6 +207,7 @@ libmlg-drm: $(MLG_DRM_OBJ_DIR)/libmlg_drm.dylib
 libdrm-mlg: $(LIBDRM_MLG)/lib/libdrm_mlg.dylib
 hsa: $(HSA_DYLIB)
 metal: $(METAL_DYLIB)
+display-agent: build/macrdna-display-agent
 test-drm: build/test_macrdna_drm
 test-kfd-lx: build/test_macrdna_kfd_lx
 test-hsa: build/test_macrdna_hsa
@@ -442,6 +443,29 @@ $(METAL_DYLIB): $(METAL_OUT_DIR)/macrdna_metal.o $(METAL_OUT_DIR)/macrdna_metal_
 		-framework Metal -framework Foundation -o $@
 	@echo "Built $@"
 
+# Opt-in desktop mirroring agent (CGVirtualDisplay + ScreenCaptureKit -> Metal -> DART slab surfaces)
+DISPLAY_AGENT_DIR := src/display_agent
+DISPLAY_AGENT_OBJ_DIR := build/display_agent
+DISPLAY_AGENT_HDRS := $(DISPLAY_AGENT_DIR)/macrdna_display_client.h $(DISPLAY_AGENT_DIR)/macrdna_display_blit.h \
+	$(DISPLAY_AGENT_DIR)/CGVirtualDisplayPrivate.h src/macrdna_metal.h src/macrdna_metal_ring.h src/macrdna_wire.h
+DISPLAY_AGENT_OBJCXXFLAGS := $(MACOS_MIN_FLAG) -ObjC++ -fno-objc-arc -std=c++20 -Wall -Wextra -Werror -O2 -g -Isrc -I$(DISPLAY_AGENT_DIR)
+
+$(DISPLAY_AGENT_OBJ_DIR)/macrdna_display_client.o: $(DISPLAY_AGENT_DIR)/macrdna_display_client.c $(DISPLAY_AGENT_HDRS)
+	@mkdir -p $(DISPLAY_AGENT_OBJ_DIR)
+	$(CC) $(MOD_CFLAGS) -I$(DISPLAY_AGENT_DIR) -c $< -o $@
+
+$(DISPLAY_AGENT_OBJ_DIR)/macrdna_display_agent.o: $(DISPLAY_AGENT_DIR)/macrdna_display_agent.mm $(DISPLAY_AGENT_HDRS)
+	@mkdir -p $(DISPLAY_AGENT_OBJ_DIR)
+	$(CXX) $(DISPLAY_AGENT_OBJCXXFLAGS) -c $< -o $@
+
+build/macrdna-display-agent: $(DISPLAY_AGENT_OBJ_DIR)/macrdna_display_agent.o $(DISPLAY_AGENT_OBJ_DIR)/macrdna_display_client.o build/macrdna_wire.o $(METAL_DYLIB)
+	@mkdir -p build
+	$(CXX) $(MACOS_MIN_FLAG) $(DISPLAY_AGENT_OBJ_DIR)/macrdna_display_agent.o $(DISPLAY_AGENT_OBJ_DIR)/macrdna_display_client.o build/macrdna_wire.o \
+		-L$(METAL_OUT_DIR) -lmacrdna_metal -Wl,-rpath,@executable_path/metal \
+		-framework CoreGraphics -framework Metal -framework ScreenCaptureKit -framework CoreVideo \
+		-framework CoreMedia -framework IOSurface -framework Foundation -lpthread -o $@
+	@echo "Built $@"
+
 # Live hardware smoke tests
 build/test_macrdna_drm: src/test_macrdna_drm.c $(LIBDRM_MLG)/lib/libdrm_mlg.dylib
 	@mkdir -p build
@@ -539,6 +563,31 @@ $(ASAN_DIR)/test_macrdna_metal_adapters: tests/test_macrdna_metal_adapters.c $(A
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_metal_adapters.c -L$(ASAN_DIR) -lmacrdna_metal \
 		-Wl,-rpath,@executable_path -lpthread -o $@
+
+# Display agent offline test: real Metal dirty-rect blit + display client against the daemon's surface handlers
+$(ASAN_DIR)/macrdna_display_client.o: $(DISPLAY_AGENT_DIR)/macrdna_display_client.c $(DISPLAY_AGENT_HDRS)
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(ASAN_CFLAGS) -I$(DISPLAY_AGENT_DIR) -c $< -o $@
+
+$(ASAN_DIR)/macrdnad_display.o: src/macrdnad_display.c src/macrdnad_display.h src/macrdna_wire.h
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(ASAN_CFLAGS) -c src/macrdnad_display.c -o $@
+
+$(ASAN_DIR)/macrdna_slab_pool.o: src/macrdna_slab_pool.c src/macrdna_slab_pool.h
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(ASAN_CFLAGS) -c src/macrdna_slab_pool.c -o $@
+
+$(ASAN_DIR)/macrdna_display_agent_blit.o: $(DISPLAY_AGENT_DIR)/macrdna_display_agent.mm $(DISPLAY_AGENT_HDRS)
+	@mkdir -p $(ASAN_DIR)
+	$(CXX) $(ASAN_CXXFLAGS) -ObjC++ -fno-objc-arc -I$(DISPLAY_AGENT_DIR) -DMACRDNA_DISPLAY_AGENT_NO_MAIN -c $< -o $@
+
+$(ASAN_DIR)/test_macrdna_display_agent_offline: tests/test_macrdna_display_agent_offline.mm $(ASAN_DIR)/macrdna_display_agent_blit.o $(ASAN_DIR)/macrdna_display_client.o $(ASAN_DIR)/macrdnad_display.o $(ASAN_DIR)/macrdna_slab_pool.o $(ASAN_DIR)/macrdna_wire.o $(ASAN_METAL_DYLIB) $(DISPLAY_AGENT_HDRS) src/macrdnad_display.h src/macrdna_slab_pool.h
+	@mkdir -p $(ASAN_DIR)
+	$(CXX) $(ASAN_CXXFLAGS) -ObjC++ -fno-objc-arc -I$(DISPLAY_AGENT_DIR) tests/test_macrdna_display_agent_offline.mm \
+		$(ASAN_DIR)/macrdna_display_agent_blit.o $(ASAN_DIR)/macrdna_display_client.o $(ASAN_DIR)/macrdnad_display.o \
+		$(ASAN_DIR)/macrdna_slab_pool.o $(ASAN_DIR)/macrdna_wire.o \
+		-L$(ASAN_DIR) -lmacrdna_metal -Wl,-rpath,@executable_path \
+		-framework IOSurface -framework CoreFoundation -framework Metal -framework Foundation -lpthread -o $@
 
 # Slim native C++20 macrdna CLI
 CLI_CXXFLAGS := $(MACOS_MIN_FLAG) -std=c++20 -O2 -g -Wall -Wextra -Werror -Isrc
@@ -638,6 +687,7 @@ ASAN_TEST_BINS := \
 	$(ASAN_DIR)/test_macrdna_metal_ring \
 	$(ASAN_DIR)/test_macrdna_metal_offline \
 	$(ASAN_DIR)/test_macrdna_metal_adapters \
+	$(ASAN_DIR)/test_macrdna_display_agent_offline \
 	$(ASAN_DIR)/test_macrdna_cli \
 	$(ASAN_DIR)/test_macrdna_gpu_state \
 	$(ASAN_DIR)/test_macrdna_gpu_cli \
