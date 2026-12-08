@@ -24,7 +24,7 @@
        info->create_mem = wsi_create_cpu_buffer_image_mem;
 --- a/src/vulkan/wsi/wsi_common_metal.c
 +++ b/src/vulkan/wsi/wsi_common_metal.c
-@@ -1095,6 +1095,381 @@
+@@ -1095,6 +1095,579 @@
     return !wsi_device->sw && !wsi_device->metal.bind_drawable_to_vkimage;
  }
  
@@ -37,6 +37,13 @@
 +#define MACRDNA_WSI_PRESENT_FIFO      0u
 +#define MACRDNA_WSI_PRESENT_MAILBOX   1u
 +#define MACRDNA_WSI_PRESENT_IMMEDIATE 2u
++
++/* Image limit of the presenter (MACRDNA_WSI_METAL_MAX_IMAGES). */
++#define MACRDNA_WSI_MAX_IMAGES 16u
++
++/* Timeouts at or above a year are treated as "forever": they are never
++ * reached and must not overflow the relative timeout handed to the kernel. */
++#define MACRDNA_WSI_FOREVER_NS (365ull * 86400ull * 1000000000ull)
 +
 +struct macrdna_wsi_image_desc {
 +   void    *cpu_ptr;
@@ -108,8 +115,9 @@
 +   }
 +   if (!h)
 +      h = dlopen("@loader_path/libmacrdna_wsi_metal.dylib", RTLD_LOCAL | RTLD_LAZY);
++   /* Never the bare file name: dyld would search the working directory for it. */
 +   if (!h)
-+      h = dlopen("libmacrdna_wsi_metal.dylib", RTLD_LOCAL | RTLD_LAZY);
++      h = dlopen("@rpath/libmacrdna_wsi_metal.dylib", RTLD_LOCAL | RTLD_LAZY);
 +   if (!h) {
 +      simple_mtx_unlock(&macrdna_wsi_load_lock);
 +      return false;
@@ -152,15 +160,81 @@
 +   VK_PRESENT_MODE_IMMEDIATE_KHR,
 +};
 +
++/* Bounded waits run on CLOCK_MONOTONIC so a wall-clock step cannot stretch or
++ * cut them short. */
++struct macrdna_wsi_wait {
++   bool timed;
++   uint64_t deadline_ns;
++};
++
++static uint64_t
++macrdna_wsi_now_ns(void)
++{
++   struct timespec ts;
++   clock_gettime(CLOCK_MONOTONIC, &ts);
++   return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
++}
++
++static struct macrdna_wsi_wait
++macrdna_wsi_wait_start(uint64_t timeout_ns)
++{
++   struct macrdna_wsi_wait w = { .timed = timeout_ns < MACRDNA_WSI_FOREVER_NS };
++   if (w.timed)
++      w.deadline_ns = macrdna_wsi_now_ns() + timeout_ns;
++   return w;
++}
++
++/* Nanoseconds left on the wait: 0 once it expired, UINT64_MAX when untimed. */
++static uint64_t
++macrdna_wsi_wait_remaining(const struct macrdna_wsi_wait *w)
++{
++   if (!w->timed)
++      return UINT64_MAX;
++   const uint64_t now = macrdna_wsi_now_ns();
++   return now < w->deadline_ns ? w->deadline_ns - now : 0;
++}
++
++/* Sleeps on cond, with lock held, until it is signalled or the wait ends.
++ * Returns false when the deadline passed or the timed wait failed: the caller
++ * then re-checks its condition once and reports VK_TIMEOUT. A failed wait is
++ * never retried, which would spin while holding the lock. */
++static bool
++macrdna_wsi_cond_wait(pthread_cond_t *cond, pthread_mutex_t *lock,
++                      const struct macrdna_wsi_wait *w)
++{
++   if (!w->timed) {
++      pthread_cond_wait(cond, lock);
++      return true;
++   }
++   const uint64_t remaining = macrdna_wsi_wait_remaining(w);
++   if (remaining == 0)
++      return false;
++   const struct timespec rel_ts = {
++      .tv_sec = (time_t)(remaining / 1000000000ull),
++      .tv_nsec = (long)(remaining % 1000000000ull),
++   };
++   return pthread_cond_timedwait_relative_np(cond, lock, &rel_ts) == 0;
++}
++
 +struct wsi_macrdna_metal_swapchain {
 +   struct wsi_swapchain base;
 +   VkIcdSurfaceMetal *surface;
 +   VkExtent2D extent;
 +   struct macrdna_wsi_metal *presenter;
++   /* lock guards everything below. The presenter calls back from its own
++    * threads, so lock is never held across a presenter or Vulkan call. */
 +   pthread_mutex_t lock;
 +   pthread_cond_t cond;
-+   bool image_busy[16];
++   bool retired;
++   bool image_busy[MACRDNA_WSI_MAX_IMAGES];
++   /* The blit queue's copy for the image's last present is known to be
++    * finished: its fence was waited on, or the image was never presented. */
++   bool fence_waited[MACRDNA_WSI_MAX_IMAGES];
 +   uint32_t next_idx;
++   /* Present id of each image's last present, and the highest id whose frame
++    * the presenter is done with (shown, dropped or skipped). */
++   uint64_t image_present_id[MACRDNA_WSI_MAX_IMAGES];
++   uint64_t completed_present_id;
 +   struct wsi_image images[0];
 +};
 +
@@ -181,13 +255,19 @@
 +   if (idx >= chain->base.image_count)
 +      return -EINVAL;
 +   VkFence fence = chain->base.fences[idx];
-+   if (fence == VK_NULL_HANDLE)
-+      return 0;
-+   VkResult r = chain->base.wsi->WaitForFences(chain->base.device, 1, &fence,
-+                                               VK_TRUE, timeout_ns);
-+   return (r == VK_SUCCESS) ? 0 : -ETIMEDOUT;
++   if (fence != VK_NULL_HANDLE &&
++       chain->base.wsi->WaitForFences(chain->base.device, 1, &fence, VK_TRUE,
++                                      timeout_ns) != VK_SUCCESS)
++      return -ETIMEDOUT;
++
++   /* The copy into this image is finished: acquire need not wait for it. */
++   pthread_mutex_lock(&chain->lock);
++   chain->fence_waited[idx] = true;
++   pthread_mutex_unlock(&chain->lock);
++   return 0;
 +}
 +
++/* The presenter no longer reads the image: it was shown, dropped or skipped. */
 +static void
 +wsi_macrdna_metal_release_cb(void *ctx, uint32_t image_index)
 +{
@@ -197,6 +277,8 @@
 +      return;
 +   pthread_mutex_lock(&chain->lock);
 +   chain->image_busy[image_index] = false;
++   chain->completed_present_id = MAX2(chain->completed_present_id,
++                                      chain->image_present_id[image_index]);
 +   pthread_cond_broadcast(&chain->cond);
 +   pthread_mutex_unlock(&chain->lock);
 +}
@@ -208,46 +290,66 @@
 +{
 +   struct wsi_macrdna_metal_swapchain *chain =
 +      (struct wsi_macrdna_metal_swapchain *)wsi_chain;
-+   struct timespec abs_ts;
-+   bool has_deadline = false;
-+   if (info->timeout != 0 && info->timeout != UINT64_MAX) {
-+      clock_gettime(CLOCK_REALTIME, &abs_ts);
-+      uint64_t add_sec = info->timeout / 1000000000ull;
-+      uint64_t add_ns  = info->timeout % 1000000000ull;
-+      abs_ts.tv_nsec += (long)add_ns;
-+      if (abs_ts.tv_nsec >= 1000000000L) {
-+         abs_ts.tv_nsec -= 1000000000L;
-+         add_sec++;
-+      }
-+      abs_ts.tv_sec += (time_t)add_sec;
-+      has_deadline = true;
-+   }
++   const struct macrdna_wsi_wait wait = macrdna_wsi_wait_start(info->timeout);
++   uint32_t idx = 0;
++   bool timed_out = false;
 +
 +   pthread_mutex_lock(&chain->lock);
 +   for (;;) {
-+      for (uint32_t k = 0; k < chain->base.image_count; k++) {
-+         uint32_t idx = (chain->next_idx + k) % chain->base.image_count;
-+         if (!chain->image_busy[idx]) {
-+            chain->image_busy[idx] = true;
-+            chain->next_idx = (idx + 1u) % chain->base.image_count;
-+            *image_index = idx;
-+            pthread_mutex_unlock(&chain->lock);
-+            return VK_SUCCESS;
-+         }
++      if (chain->retired || !chain->presenter) {
++         pthread_mutex_unlock(&chain->lock);
++         return VK_ERROR_OUT_OF_DATE_KHR;
 +      }
++
++      bool found = false;
++      for (uint32_t k = 0; k < chain->base.image_count && !found; k++) {
++         idx = (chain->next_idx + k) % chain->base.image_count;
++         found = !chain->image_busy[idx];
++      }
++      if (found)
++         break;
++
 +      if (info->timeout == 0) {
 +         pthread_mutex_unlock(&chain->lock);
 +         return VK_NOT_READY;
 +      }
-+      if (has_deadline) {
-+         if (pthread_cond_timedwait(&chain->cond, &chain->lock, &abs_ts) == ETIMEDOUT) {
-+            pthread_mutex_unlock(&chain->lock);
-+            return VK_TIMEOUT;
-+         }
++      if (timed_out) {
++         pthread_mutex_unlock(&chain->lock);
++         return VK_TIMEOUT;
++      }
++      timed_out = !macrdna_wsi_cond_wait(&chain->cond, &chain->lock, &wait);
++   }
++
++   chain->image_busy[idx] = true;
++   chain->next_idx = (idx + 1u) % chain->base.image_count;
++   /* The presenter releases a frame it dropped or skipped without waiting for
++    * the blit queue, which may still be reading this image. */
++   const VkFence pending = !chain->fence_waited[idx] && chain->base.fences ?
++                           chain->base.fences[idx] : VK_NULL_HANDLE;
++   pthread_mutex_unlock(&chain->lock);
++
++   if (pending != VK_NULL_HANDLE) {
++      const VkResult r =
++         chain->base.wsi->WaitForFences(chain->base.device, 1, &pending, VK_TRUE,
++                                        macrdna_wsi_wait_remaining(&wait));
++      pthread_mutex_lock(&chain->lock);
++      if (r == VK_SUCCESS) {
++         chain->fence_waited[idx] = true;
 +      } else {
-+         pthread_cond_wait(&chain->cond, &chain->lock);
++         chain->image_busy[idx] = false;
++         chain->next_idx = idx;
++         pthread_cond_broadcast(&chain->cond);
++      }
++      pthread_mutex_unlock(&chain->lock);
++      if (r != VK_SUCCESS) {
++         if (r != VK_TIMEOUT)
++            return r;
++         return info->timeout == 0 ? VK_NOT_READY : VK_TIMEOUT;
 +      }
 +   }
++
++   *image_index = idx;
++   return VK_SUCCESS;
 +}
 +
 +static VkResult
@@ -272,14 +374,28 @@
 +                                uint64_t present_id,
 +                                const VkPresentRegionKHR *damage)
 +{
-+   (void)present_id;
 +   (void)damage;
 +   struct wsi_macrdna_metal_swapchain *chain =
 +      (struct wsi_macrdna_metal_swapchain *)wsi_chain;
 +   if (image_index >= chain->base.image_count)
 +      return VK_ERROR_SURFACE_LOST_KHR;
 +
-+   int r = macrdna_wsi_api.present(chain->presenter, image_index, (uint64_t)image_index);
++   /* Record the frame before the presenter can see it: it may finish and call
++    * back before present() returns. */
++   pthread_mutex_lock(&chain->lock);
++   struct macrdna_wsi_metal *presenter = chain->presenter;
++   const bool retired = chain->retired || !presenter;
++   if (!retired) {
++      chain->image_present_id[image_index] = present_id;
++      chain->fence_waited[image_index] = false;
++   }
++   pthread_mutex_unlock(&chain->lock);
++   if (retired) {
++      wsi_macrdna_metal_release_cb(chain, image_index);
++      return VK_ERROR_OUT_OF_DATE_KHR;
++   }
++
++   int r = macrdna_wsi_api.present(presenter, image_index, (uint64_t)image_index);
 +   if (r != 0) {
 +      wsi_macrdna_metal_release_cb(chain, image_index);
 +      return VK_ERROR_SURFACE_LOST_KHR;
@@ -295,6 +411,46 @@
 +}
 +
 +static VkResult
++wsi_macrdna_metal_wait_for_present(struct wsi_swapchain *wsi_chain,
++                                   uint64_t present_id, uint64_t timeout)
++{
++   struct wsi_macrdna_metal_swapchain *chain =
++      (struct wsi_macrdna_metal_swapchain *)wsi_chain;
++   if (present_id == 0)
++      return VK_SUCCESS;
++
++   /* One deadline covers both waits. */
++   const struct macrdna_wsi_wait wait = macrdna_wsi_wait_start(timeout);
++
++   /* The timeline passes present_id once that present's GPU work is done; the
++    * presenter still has to show or drop the frame. */
++   VkResult result =
++      wsi_swapchain_wait_for_present_semaphore(wsi_chain, present_id, timeout);
++   if (result != VK_SUCCESS)
++      return result;
++
++   bool timed_out = false;
++   pthread_mutex_lock(&chain->lock);
++   for (;;) {
++      if (chain->completed_present_id >= present_id) {
++         result = VK_SUCCESS;
++         break;
++      }
++      if (chain->retired) {
++         result = VK_ERROR_OUT_OF_DATE_KHR;
++         break;
++      }
++      if (timed_out) {
++         result = VK_TIMEOUT;
++         break;
++      }
++      timed_out = !macrdna_wsi_cond_wait(&chain->cond, &chain->lock, &wait);
++   }
++   pthread_mutex_unlock(&chain->lock);
++   return result;
++}
++
++static VkResult
 +wsi_macrdna_metal_destroy(struct wsi_swapchain *wsi_chain,
 +                          const VkAllocationCallbacks *pAllocator)
 +{
@@ -306,6 +462,16 @@
 +      macrdna_wsi_api.destroy(chain->presenter);
 +      chain->presenter = NULL;
 +   }
++   /* The presenter drops and discards frames without waiting for them, so the
++    * blit queue may still be copying one whose images are about to be freed. */
++   if (chain->base.fences) {
++      for (uint32_t i = 0; i < chain->base.image_count; i++) {
++         if (chain->base.fences[i] != VK_NULL_HANDLE)
++            chain->base.wsi->WaitForFences(chain->base.device, 1,
++                                           &chain->base.fences[i], VK_TRUE,
++                                           UINT64_MAX);
++      }
++   }
 +   for (uint32_t i = 0; i < chain->base.image_count; i++)
 +      wsi_destroy_image(&chain->base, &chain->images[i]);
 +   wsi_swapchain_finish(&chain->base);
@@ -315,6 +481,26 @@
 +   return VK_SUCCESS;
 +}
 +
++/* Creating a swapchain retires oldSwapchain, whether or not creation succeeds.
++ * Stop its presenter so only one drives the layer, and make its acquires,
++ * presents and present waits report VK_ERROR_OUT_OF_DATE_KHR. Acquire and
++ * present on oldSwapchain are externally synchronized with its replacement;
++ * waits only use the lock and condition. */
++static void
++wsi_macrdna_metal_retire(struct wsi_macrdna_metal_swapchain *chain)
++{
++   pthread_mutex_lock(&chain->lock);
++   struct macrdna_wsi_metal *presenter = chain->presenter;
++   chain->retired = true;
++   chain->presenter = NULL;
++   pthread_cond_broadcast(&chain->cond);
++   pthread_mutex_unlock(&chain->lock);
++
++   /* Joins the presenter's threads, which call back into release_cb. */
++   if (presenter)
++      macrdna_wsi_api.destroy(presenter);
++}
++
 +static VkResult
 +wsi_macrdna_metal_create_swapchain(VkIcdSurfaceBase *icd_surface, VkDevice device,
 +                                   struct wsi_device *wsi_device,
@@ -322,12 +508,19 @@
 +                                   const VkAllocationCallbacks *pAllocator,
 +                                   struct wsi_swapchain **swapchain_out)
 +{
++   /* The new presenter takes the layer over: the old one must be gone first. */
++   if (pCreateInfo->oldSwapchain != VK_NULL_HANDLE) {
++      VK_FROM_HANDLE(wsi_swapchain, old_base, pCreateInfo->oldSwapchain);
++      if (old_base->destroy == wsi_macrdna_metal_destroy)
++         wsi_macrdna_metal_retire((struct wsi_macrdna_metal_swapchain *)old_base);
++   }
 +   if (!macrdna_wsi_metal_ensure_loaded()) {
 +      mlg_error("libmacrdna_wsi_metal.dylib not found (install macrdna Metal WSI or set MLG_WSI_OUTPUT)");
 +      return VK_ERROR_INITIALIZATION_FAILED;
 +   }
 +   VkIcdSurfaceMetal *surface = (VkIcdSurfaceMetal *)icd_surface;
-+   const uint32_t num_images = CLAMP(MAX2(pCreateInfo->minImageCount, 3u), 3u, 16u);
++   const uint32_t num_images =
++      CLAMP(MAX2(pCreateInfo->minImageCount, 3u), 3u, MACRDNA_WSI_MAX_IMAGES);
 +   struct wsi_macrdna_metal_swapchain *chain =
 +      vk_zalloc(pAllocator, sizeof(*chain) + num_images * sizeof(chain->images[0]),
 +                8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
@@ -336,6 +529,9 @@
 +
 +   pthread_mutex_init(&chain->lock, NULL);
 +   pthread_cond_init(&chain->cond, NULL);
++   /* Nothing is presented yet, so no blit is pending on any image. */
++   for (uint32_t i = 0; i < ARRAY_SIZE(chain->fence_waited); i++)
++      chain->fence_waited[i] = true;
 +   chain->surface = surface;
 +   chain->extent = pCreateInfo->imageExtent;
 +
@@ -356,10 +552,12 @@
 +   chain->base.acquire_next_image = wsi_macrdna_metal_acquire_next_image;
 +   chain->base.release_images = wsi_macrdna_metal_release_images;
 +   chain->base.queue_present = wsi_macrdna_metal_queue_present;
++   chain->base.wait_for_present = wsi_macrdna_metal_wait_for_present;
++   chain->base.wait_for_present2 = wsi_macrdna_metal_wait_for_present;
 +   chain->base.present_mode = wsi_swapchain_get_present_mode(wsi_device, pCreateInfo);
 +   chain->base.image_count = num_images;
 +
-+   struct macrdna_wsi_image_desc descs[16];
++   struct macrdna_wsi_image_desc descs[MACRDNA_WSI_MAX_IMAGES];
 +   memset(descs, 0, sizeof(descs));
 +   uint32_t created = 0;
 +   for (; created < num_images; created++) {
@@ -406,7 +604,7 @@
  /* ---- the attachment, one per process ---- */
  
  static simple_mtx_t attach_lock = SIMPLE_MTX_INITIALIZER;
-@@ -1124,6 +1499,13 @@
+@@ -1124,6 +1697,13 @@
  {
     static int warned;
  
@@ -420,7 +618,7 @@
     *pSupported = mlg_output_env() != NULL;
     if (!*pSupported && !p_atomic_xchg(&warned, 1))
        mlg_error("presenting needs MLG_WSI_OUTPUT: the connector of the GPU's display output "
-@@ -1143,8 +1525,17 @@
+@@ -1143,8 +1723,17 @@
     VkIcdSurfaceMetal *metal_surface = (VkIcdSurfaceMetal *)surface;
     VkSurfaceCapabilitiesKHR *c = &caps->surfaceCapabilities;
  
@@ -440,7 +638,7 @@
     if (!c->currentExtent.width || !c->currentExtent.height)
        c->currentExtent.width = c->currentExtent.height = UINT32_MAX;
     /* One on screen, one waiting for its vblank, one being drawn. */
-@@ -1173,10 +1564,13 @@
+@@ -1173,10 +1762,13 @@
                              uint32_t *pSurfaceFormatCount, VkSurfaceFormatKHR *pSurfaceFormats)
  {
     VK_OUTARRAY_MAKE_TYPED(VkSurfaceFormatKHR, out, pSurfaceFormats, pSurfaceFormatCount);
@@ -456,7 +654,7 @@
           f->colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
        }
     }
-@@ -1189,10 +1583,13 @@
+@@ -1189,10 +1781,13 @@
                               VkSurfaceFormat2KHR *pSurfaceFormats)
  {
     VK_OUTARRAY_MAKE_TYPED(VkSurfaceFormat2KHR, out, pSurfaceFormats, pSurfaceFormatCount);
@@ -472,7 +670,7 @@
           f->surfaceFormat.colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
        }
     }
-@@ -1203,6 +1600,15 @@
+@@ -1203,6 +1798,15 @@
  wsi_mlg_surface_get_present_modes(VkIcdSurfaceBase *surface, struct wsi_device *wsi_device,
                                    uint32_t *pPresentModeCount, VkPresentModeKHR *pPresentModes)
  {
@@ -488,7 +686,7 @@
     /* Every frame is shown, one per vblank. */
     if (!pPresentModes) {
        *pPresentModeCount = 1;
-@@ -1800,6 +2206,10 @@
+@@ -1800,6 +2404,10 @@
                                   const VkAllocationCallbacks *pAllocator,
                                   struct wsi_swapchain **swapchain_out)
  {

@@ -149,10 +149,15 @@ echo "    $("$python" -c 'import sys, mako, yaml; print("python", sys.version.sp
 step "Staging isolated Mesa source tree (build/radv/mesa-src + patches/mesa)"
 MESA_SRC="$OUT/mesa-src"
 PATCH_STAMP="$OUT/.mesa-patches.sha256"
+# The stamp covers everything the staged tree is made of: the pinned
+# mac_linuxgpu checkout, its Mesa checkout and the Apple Silicon patches it
+# applies in place (which do not move that checkout's HEAD), and macrdna's own
+# patches.
 want_stamp="$(
   {
+    git -C "$MLG" rev-parse HEAD 2>/dev/null || echo no-git
     git -C "$MLG/third_party/mesa" rev-parse HEAD 2>/dev/null || echo no-git
-    for p in "$ROOT"/patches/mesa/*.patch; do
+    for p in "$MLG"/patches/mesa/*.patch "$ROOT"/patches/mesa/*.patch; do
       [[ -f "$p" ]] || continue
       shasum -a 256 "$p"
     done
@@ -162,7 +167,12 @@ cur_stamp="$(cat "$PATCH_STAMP" 2>/dev/null || true)"
 if [[ ! -d "$MESA_SRC/src/amd/vulkan" || "$want_stamp" != "$cur_stamp" ]]; then
   rm -rf "$MESA_SRC"
   mkdir -p "$OUT"
-  cp -c -R "$MLG/third_party/mesa" "$MESA_SRC" 2>/dev/null || cp -R "$MLG/third_party/mesa" "$MESA_SRC"
+  cp -c -R "$MLG/third_party/mesa" "$MESA_SRC" 2>/dev/null || {
+    # A failed clone can leave a partial tree, and cp -R would then nest the
+    # checkout inside it instead of replacing it.
+    rm -rf "$MESA_SRC"
+    cp -R "$MLG/third_party/mesa" "$MESA_SRC"
+  }
   for p in "$ROOT"/patches/mesa/*.patch; do
     [[ -f "$p" ]] || continue
     echo "    applying $(basename "$p")"
@@ -222,6 +232,14 @@ while IFS= read -r rpath; do
   install_name_tool -delete_rpath "$rpath" "$lib" 2>/dev/null || true
 done < <(macho_rpaths "$lib")
 install_name_tool -add_rpath @loader_path "$lib" 2>/dev/null
+
+# The presenter is linked with a build-tree rpath (../metal) beside its own
+# @loader_path; only the sibling lookup belongs in the relocatable prefix.
+wsi_lib="$PREFIX/lib/libmacrdna_wsi_metal.dylib"
+wsi_rpaths="$(macho_rpaths "$wsi_lib")"
+if grep -qxF '@loader_path/../metal' <<<"$wsi_rpaths"; then
+  install_name_tool -delete_rpath @loader_path/../metal "$wsi_lib"
+fi
 for dylib in "$lib" "$PREFIX/lib/libdrm_mlg.dylib" "$PREFIX/lib/libmlg_drm.dylib" \
              "$PREFIX/lib/libmacrdna_metal.dylib" "$PREFIX/lib/libmacrdna_wsi_metal.dylib"; do
   codesign --force --sign - "$dylib" 2>/dev/null

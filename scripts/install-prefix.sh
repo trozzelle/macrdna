@@ -386,6 +386,15 @@ if has_extra "radv"; then
     stage_exec radv "$ROOT/build/radv/install/lib/libvulkan_radeon.dylib" "lib/libvulkan_radeon.dylib"
     [[ -f "$ROOT/build/radv/install/lib/libmacrdna_wsi_metal.dylib" ]] && \
       stage_exec radv "$ROOT/build/radv/install/lib/libmacrdna_wsi_metal.dylib" "lib/libmacrdna_wsi_metal.dylib"
+    # --only-extra radv has no core stage to supply the libraries the ICD and
+    # the presenter load through @rpath, so it carries its own copies.
+    if (( ! STAGE_CORE )); then
+      for radv_lib in libmacrdna_metal.dylib libdrm_mlg.dylib libmlg_drm.dylib; do
+        if [[ -f "$ROOT/build/radv/install/lib/$radv_lib" ]]; then
+          stage_exec radv "$ROOT/build/radv/install/lib/$radv_lib" "lib/$radv_lib"
+        fi
+      done
+    fi
     radv_api="1.4.335"
     if [[ -f "$ROOT/build/radv/install/share/vulkan/icd.d/radeon_icd.json" ]]; then
       parsed_api="$(sed -n 's/.*"api_version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/build/radv/install/share/vulkan/icd.d/radeon_icd.json" | head -n 1)"
