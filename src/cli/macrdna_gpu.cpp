@@ -667,6 +667,24 @@ ChildExecOutcome run_child_in_pgroup(const std::string &state_dir,
 	if (handoff_tty)
 		set_tty_fg_pgrp_safe(STDIN_FILENO, parent_pgrp);
 
+	/* cmd_gpu_cancel() persists cancel_requested before signaling -child_pgid,
+	 * so the child can exit and be reaped before the next poll tick or worker SIGTERM. */
+	if (!cancelled) {
+		GpuSchedState snap;
+		std::string ignore_err;
+		if (load_gpu_sched_state_file(state_file_path(state_dir), snap, ignore_err) == 0) {
+			if (const GpuJobRecord *rec = find_gpu_job(snap, job.id); rec && rec->cancel_requested)
+				cancelled = true;
+		}
+		if (!cancelled) {
+			int sig = static_cast<int>(g_gpu_sig);
+			if (sig != 0) {
+				cancelled      = true;
+				out.caught_sig = sig;
+			}
+		}
+	}
+
 	/* When the child owned the foreground TTY, Ctrl-C/Ctrl-\/SIGHUP may hit the child
 	 * directly without signalling macrdna; treat those as an interrupted cancellation. */
 	if (handoff_tty && !cancelled && WIFSIGNALED(wstatus)) {
