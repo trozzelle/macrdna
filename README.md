@@ -63,7 +63,10 @@ Download `macrdna-<version>-macos-arm64.pkg` from the [latest GitHub Release](ht
 
 ```sh
 brew install trozzelle/tap/macrdna
+macrdna setup
 ```
+
+Homebrew installs into its `libexec`, links `macrdna` / `macrdna-stat` / `macrdna-hipcc`, and registers the Vulkan ICD, `pkg-config`, and CMake files in the Homebrew prefix; `macrdna setup` then installs stock `TinyGPU.app`, guides DriverKit approval, writes `~/.config/macrdna/sdk.json`, and configures `macrdnad`.
 
 **Prebuilt release script** (no admin password, installs into `~/.local/macrdna`):
 
@@ -113,6 +116,7 @@ For Homebrew installs:
 
 ```sh
 macrdna service uninstall
+macrdna sdk unregister
 brew uninstall macrdna
 ```
 
@@ -142,7 +146,7 @@ Never kill the `TinyGPU.app` DriverKit process directly. Restarting `macrdnad` i
 The SDK prefix is relocatable and consumed through `pkg-config`, CMake, or plain flags.
 
 ```sh
-eval "$(macrdna sdk env)"      # MACRDNA_HOME, MACRDNA_SOCKET, PKG_CONFIG_PATH, CMAKE_PREFIX_PATH, VK_ICD_FILENAMES, ROCM_PATH, MACRDNA_HIP_LIB
+eval "$(macrdna sdk env)"      # MACRDNA_HOME, MACRDNA_SOCKET, PKG_CONFIG_PATH, CMAKE_PREFIX_PATH, VK_ICD_FILENAMES, ROCM_PATH, MACRDNA_HIP_LIB, MACRDNA_HSA_LIB
 cc demo.c $(pkg-config --cflags --libs macrdna-metal macrdna-drm) -o demo
 ```
 
