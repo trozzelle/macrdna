@@ -193,7 +193,8 @@ cat > "$launcher_tmp" <<'WEOF'
 #!/usr/bin/env bash
 #
 # macrdna-wine — run Wine or CrossOver with DXVK and vkd3d-proton staged into the Wine
-# prefix. Installed by the MacRDNA gaming recipe and started by its run.sh.
+# prefix or CrossOver bottle. Installed by the MacRDNA gaming recipe and started by its
+# run.sh.
 
 set -euo pipefail
 export PATH="$PATH:${HOMEBREW_PREFIX:+$HOMEBREW_PREFIX/bin:}/opt/homebrew/bin:/usr/local/bin"
@@ -203,6 +204,7 @@ APP_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 DLL_ROOT="$APP_ROOT/dlls"
 
 die() { echo "macrdna-wine: $*" >&2; exit 1; }
+warn() { echo "macrdna-wine: warning: $*" >&2; }
 
 wine_bin="${MACRDNA_WINE_BIN:-}"
 if [[ -z "$wine_bin" ]]; then
@@ -223,14 +225,65 @@ case "$wine_bin" in
 esac
 [[ -n "$wine_bin" && -x "$wine_bin" ]] || die "Wine executable not found or not executable: ${MACRDNA_WINE_BIN:-wine}"
 
-wine_prefix="${WINEPREFIX:-$HOME/.wine}"
+# CrossOver ships `cxbottle` beside its `wine`. Its `wine` ignores WINEPREFIX (the bottle
+# comes from --bottle, else $CX_BOTTLE, else "default"), discards WINEDLLOVERRIDES (only
+# --dll sets them) and cannot create a bottle: `cxbottle --create` does.
+cxbottle_bin="$(dirname "$wine_bin")/cxbottle"
+is_crossover=0
+if [[ -x "$cxbottle_bin" ]]; then is_crossover=1; fi
+
+# cx_bottle_dir <name>: where the CrossOver bottle <name> lives. An absolute path is the
+# bottle itself; otherwise it is the first CX_BOTTLE_PATH directory that holds the bottle
+# (CrossOver's own lookup), else <name> under the first directory.
+cx_bottle_dir() {
+  local name="$1" rest dir first=""
+  case "$name" in /*) printf '%s\n' "$name"; return ;; esac
+  rest="${CX_BOTTLE_PATH:-$HOME/Library/Application Support/CrossOver/Bottles}:"
+  while [[ -n "$rest" ]]; do
+    dir="${rest%%:*}"; rest="${rest#*:}"
+    [[ -n "$dir" ]] || continue
+    if [[ -f "$dir/$name/system.reg" ]]; then printf '%s\n' "$dir/$name"; return; fi
+    [[ -n "$first" ]] || first="$dir/$name"
+  done
+  printf '%s\n' "$first"
+}
+
+# cx_bottle is the bottle CrossOver is told to use (empty: its own default); wine_prefix is
+# the prefix the DLLs are staged into.
+cx_bottle=""
+if (( is_crossover )); then
+  if [[ -n "${WINEPREFIX:-}" ]]; then
+    case "$WINEPREFIX" in /*) cx_bottle="$WINEPREFIX" ;; *) cx_bottle="$PWD/$WINEPREFIX" ;; esac
+    wine_prefix="$cx_bottle"
+  elif [[ -n "${CX_BOTTLE:-}" ]]; then
+    cx_bottle="$CX_BOTTLE"
+    wine_prefix="$(cx_bottle_dir "$CX_BOTTLE")"
+    [[ -f "$wine_prefix/system.reg" ]] ||
+      warn "no CrossOver bottle found for CX_BOTTLE=$CX_BOTTLE; DXVK and vkd3d-proton are not staged"
+  else
+    wine_prefix="$(cx_bottle_dir default)"
+  fi
+else
+  wine_prefix="${WINEPREFIX:-$HOME/.wine}"
+fi
 sys32="$wine_prefix/drive_c/windows/system32"
 syswow64="$wine_prefix/drive_c/windows/syswow64"
 
-# An explicit prefix that Wine has not created yet is initialized here so its DLLs can
-# be staged before the first launch; the default prefix is left to Wine.
-if [[ -n "${WINEPREFIX:-}" && ! -d "$sys32" ]]; then
-  "$wine_bin" wineboot -u || die "could not initialize the Wine prefix: $wine_prefix"
+# An explicit prefix that does not exist yet is created here so its DLLs can be staged
+# before the first launch; a default prefix or a bottle named by CX_BOTTLE is left to Wine.
+if [[ -n "${WINEPREFIX:-}" ]]; then
+  if (( is_crossover )); then
+    # A CrossOver bottle holds a registry, and cxbottle only creates a bottle where no
+    # directory exists yet, so an empty directory is removed first.
+    if [[ ! -f "$wine_prefix/system.reg" ]]; then
+      rmdir "$wine_prefix" 2>/dev/null || true
+      [[ ! -e "$wine_prefix" ]] || die "not a CrossOver bottle (and not empty): $wine_prefix"
+      "$cxbottle_bin" --bottle "$wine_prefix" --create --template win10_64 ||
+        die "could not create CrossOver bottle: $wine_prefix"
+    fi
+  elif [[ ! -d "$sys32" ]]; then
+    "$wine_bin" wineboot -u || die "could not initialize the Wine prefix: $wine_prefix"
+  fi
 fi
 
 # Copy the DLLs in <dir> into <dest> unless an identical copy is already there.
@@ -253,6 +306,13 @@ if [[ -d "$sys32" ]]; then
   export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+${WINEDLLOVERRIDES};}d3d8,d3d9,d3d10core,d3d11,d3d12,d3d12core,dxgi=n,b"
 fi
 
+# CrossOver's wine takes the bottle and the DLL overrides as options; `--` ends them.
+if (( is_crossover )); then
+  cx_args=()
+  [[ -z "$cx_bottle" ]] || cx_args+=(--bottle "$cx_bottle")
+  [[ -z "${WINEDLLOVERRIDES:-}" ]] || cx_args+=(--dll "$WINEDLLOVERRIDES")
+  exec "$wine_bin" ${cx_args[@]+"${cx_args[@]}"} -- "$@"
+fi
 exec "$wine_bin" "$@"
 WEOF
 chmod +x "$launcher_tmp"

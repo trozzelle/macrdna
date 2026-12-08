@@ -2,7 +2,8 @@
 #
 # tests/test_macrdna_install.sh — offline verification of the installer and
 # packaging tooling:
-#   - ./install.sh --dry-run planning, flag handling, and TinyGPU.zip tamper rejection
+#   - ./install.sh --dry-run planning, flag handling, TinyGPU.zip tamper rejection, and
+#     TinyGPU.app signature verification
 #   - scripts/render-homebrew-formula.sh (ruby -c, placeholder and input checks)
 #   - scripts/macrdna-service.sh --help and plist rendering
 #   - scripts/install-release.sh against a local fake release archive
@@ -90,6 +91,52 @@ grep -q "TinyGPU.zip SHA-256 mismatch" <<<"$tiny_out" || fail "expected TinyGPU.
 [[ ! -e "$TAMPER_TINYGPU_APP" ]] || fail "install.sh must not install TinyGPU.app on SHA-256 mismatch"
 [[ -z "$(ls -A "$TINYGPU_TMP_SANDBOX")" ]] || fail "install.sh leaked temp dir on TinyGPU.zip SHA-256 mismatch"
 [[ ! -e "$TMP_ROOT/tiny-prefix" ]] || fail "install.sh must not stage a prefix after a failed TinyGPU.zip check"
+
+# verify_tinygpu_signature must read all of `codesign -dv` before it matches the TeamIdentifier.
+# Under pipefail, `codesign ... | grep -q` lets grep exit on the match while codesign is still
+# writing: codesign dies of SIGPIPE and a genuine TinyGPU.app is rejected as a TeamIdentifier
+# mismatch. The stand-in codesign prints the TeamIdentifier first and more output than a pipe
+# holds after it, so a streaming match breaks the pipe on every run. install.sh's own function
+# runs against it, under the default bash and the stock /bin/bash.
+SIGCHK="$TMP_ROOT/tinygpu-signature"
+mkdir -p "$SIGCHK"
+cat > "$SIGCHK/codesign" <<'STUBEOF'
+#!/bin/bash
+[[ "$1" != --verify ]] || exit 0
+[[ -z "${STUB_DV_FAIL:-}" ]] || { echo "codesign: stand-in failure" >&2; exit 1; }
+{
+  echo "Executable=$3/Contents/MacOS/TinyGPU"
+  echo "TeamIdentifier=${STUB_TEAM_ID:?}"
+  head -c 262144 /dev/zero | tr '\0' x
+  echo
+} >&2
+STUBEOF
+chmod +x "$SIGCHK/codesign"
+sed -n '/^verify_tinygpu_signature() {$/,/^}$/p' "$ROOT/install.sh" |
+  sed "s|/usr/bin/codesign|$SIGCHK/codesign|g" > "$SIGCHK/verify.sh"
+grep -qF "$SIGCHK/codesign -dv" "$SIGCHK/verify.sh" || fail "could not extract verify_tinygpu_signature from install.sh"
+# verify_signature <shell> <TeamIdentifier the stand-in reports>: run install.sh's check.
+verify_signature() {
+  STUB_TEAM_ID="$2" "$1" -c '
+    set -euo pipefail
+    die() { printf "install.sh: error: %s\n" "$*" >&2; exit 1; }
+    TINYGPU_TEAM_ID=9YG3G8543N
+    source "$1"
+    verify_tinygpu_signature "$2"
+  ' _ "$SIGCHK/verify.sh" "$SIGCHK/TinyGPU.app" 2>&1
+}
+for sig_shell in bash /bin/bash; do
+  sig_out="$(verify_signature "$sig_shell" 9YG3G8543N)" ||
+    fail "$sig_shell: verify_tinygpu_signature rejected a matching TeamIdentifier followed by long codesign output: $sig_out"
+  if sig_out="$(verify_signature "$sig_shell" ABCDE12345)"; then
+    fail "$sig_shell: verify_tinygpu_signature accepted a different TeamIdentifier"
+  fi
+  grep -q "TeamIdentifier mismatch" <<<"$sig_out" || fail "$sig_shell: expected a TeamIdentifier mismatch, got: $sig_out"
+  if sig_out="$(STUB_DV_FAIL=1 verify_signature "$sig_shell" 9YG3G8543N)"; then
+    fail "$sig_shell: verify_tinygpu_signature accepted a bundle whose codesign inspection failed"
+  fi
+  grep -q "codesign inspection failed" <<<"$sig_out" || fail "$sig_shell: expected a codesign inspection failure, got: $sig_out"
+done
 
 # 4. Homebrew formula rendering
 echo "  [4/12] testing scripts/render-homebrew-formula.sh"
