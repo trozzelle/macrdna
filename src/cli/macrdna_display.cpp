@@ -27,10 +27,29 @@ const char *connector_status_str(uint32_t st)
 	}
 }
 
-void set_connector_field(struct macrdna_display_ctrl_req &req, const std::string &conn)
+/* Wire char[] fields are not guaranteed to be NUL-terminated: never read past the array. */
+template <size_t N>
+std::string_view bounded_cstr(const char (&buf)[N])
 {
+	return std::string_view(buf, ::strnlen(buf, N));
+}
+
+/* Copy conn into the fixed-size wire field. A name that would be truncated, or that carries an
+ * embedded NUL, is rejected instead of silently addressing a different connector. */
+int set_connector_field(struct macrdna_display_ctrl_req &req, const std::string &conn, std::string &err)
+{
+	if (conn.size() >= sizeof(req.connector)) {
+		err = "connector name too long (max " + std::to_string(sizeof(req.connector) - 1u) +
+		      " characters)";
+		return -EINVAL;
+	}
+	if (conn.find('\0') != std::string::npos) {
+		err = "connector name contains a NUL byte";
+		return -EINVAL;
+	}
 	std::memset(req.connector, 0, sizeof(req.connector));
-	std::snprintf(req.connector, sizeof(req.connector), "%s", conn.c_str());
+	std::memcpy(req.connector, conn.data(), conn.size());
+	return 0;
 }
 
 void print_display_usage()
@@ -68,6 +87,35 @@ bool parse_u32_strict(std::string_view sv, uint32_t *out)
 			return false;
 	}
 	*out = (uint32_t)val;
+	return true;
+}
+
+/* ASCII digits with at most one '.' and at least one digit (no sign, whitespace, or exponent). */
+bool is_plain_decimal(std::string_view sv)
+{
+	size_t digits = 0u, dots = 0u;
+	for (char ch : sv) {
+		if (ch >= '0' && ch <= '9')
+			++digits;
+		else if (ch == '.')
+			++dots;
+		else
+			return false;
+	}
+	return digits > 0u && dots <= 1u;
+}
+
+/* Map a test-pattern name to its wire value; *out is written only on success. */
+bool parse_pattern_name(std::string_view name, uint32_t *out)
+{
+	if (name == "bars")
+		*out = 0u;
+	else if (name == "white")
+		*out = 1u;
+	else if (name == "gradient")
+		*out = 2u;
+	else
+		return false;
 	return true;
 }
 
@@ -114,12 +162,20 @@ int parse_display_mode_spec(std::string_view spec,
 
 	uint32_t refresh_mhz = 0;
 	if (!hz_sv.empty()) {
-		std::string hz_str(hz_sv);
+		/* strtod alone would also accept whitespace, signs, exponents, hex floats, and inf/nan,
+		 * and would stop at an embedded NUL, so constrain the syntax first. */
+		const std::string hz_str(hz_sv);
 		char *end = nullptr;
-		errno = 0;
-		double hz = std::strtod(hz_str.c_str(), &end);
-		if (errno != 0 || !end || *end != '\0' || !std::isfinite(hz) || hz < 15.0 || hz > 1000.0) {
-			err = "invalid refresh rate (expected 15..1000 Hz)";
+		double hz = 0.0;
+		bool ok = is_plain_decimal(hz_sv);
+		if (ok) {
+			errno = 0;
+			hz = std::strtod(hz_str.c_str(), &end);
+			ok = errno == 0 && end == hz_str.c_str() + hz_str.size() &&
+			     std::isfinite(hz) && hz >= 15.0 && hz <= 1000.0;
+		}
+		if (!ok) {
+			err = "invalid refresh rate (expected 15..1000 Hz, e.g. 60 or 59.94)";
 			return -EINVAL;
 		}
 		refresh_mhz = (uint32_t)std::llround(hz * 1000.0);
@@ -154,6 +210,10 @@ int parse_display_cli_args(const std::vector<std::string> &args,
 				return -EINVAL;
 			}
 			out.socket_path = args[++i];
+			if (out.socket_path.empty()) {
+				err = "--socket requires a non-empty path";
+				return -EINVAL;
+			}
 			continue;
 		}
 		if (!a.empty() && a[0] == '-') {
@@ -195,8 +255,7 @@ int parse_display_cli_args(const std::vector<std::string> &args,
 		}
 		out.action = DisplayCliParsed::Action::Modes;
 		out.req.subop = MACRDNA_DISP_MODES;
-		set_connector_field(out.req, pos.size() == 2u ? pos[1] : "auto");
-		return 0;
+		return set_connector_field(out.req, pos.size() == 2u ? pos[1] : "auto", err);
 	}
 	if (sub == "monitor") {
 		if (pos.size() > 2u) {
@@ -205,8 +264,7 @@ int parse_display_cli_args(const std::vector<std::string> &args,
 		}
 		out.action = DisplayCliParsed::Action::Monitor;
 		out.req.subop = MACRDNA_DISP_MONITOR;
-		set_connector_field(out.req, pos.size() == 2u ? pos[1] : "auto");
-		return 0;
+		return set_connector_field(out.req, pos.size() == 2u ? pos[1] : "auto", err);
 	}
 	if (sub == "on") {
 		if (pos.size() > 3u) {
@@ -215,9 +273,14 @@ int parse_display_cli_args(const std::vector<std::string> &args,
 		}
 		out.action = DisplayCliParsed::Action::On;
 		out.req.subop = MACRDNA_DISP_OUTPUT_ON;
-		set_connector_field(out.req, pos.size() >= 2u ? pos[1] : "auto");
-		if (pos.size() == 3u) {
-			if (parse_display_mode_spec(pos[2], &out.req.width, &out.req.height,
+		/* `on 1920x1080` omits the connector: connector names never begin with a digit. */
+		const bool mode_only = pos.size() == 2u && !pos[1].empty() &&
+				       pos[1][0] >= '0' && pos[1][0] <= '9';
+		if (set_connector_field(out.req, (pos.size() >= 2u && !mode_only) ? pos[1] : "auto", err) != 0)
+			return -EINVAL;
+		if (mode_only || pos.size() == 3u) {
+			const std::string &spec = mode_only ? pos[1] : pos[2];
+			if (parse_display_mode_spec(spec, &out.req.width, &out.req.height,
 						    &out.req.refresh_mhz, err) != 0)
 				return -EINVAL;
 		}
@@ -239,18 +302,13 @@ int parse_display_cli_args(const std::vector<std::string> &args,
 		}
 		out.action = DisplayCliParsed::Action::Pattern;
 		out.req.subop = MACRDNA_DISP_SHOW_PATTERN;
-		set_connector_field(out.req, pos.size() >= 2u ? pos[1] : "auto");
-		if (pos.size() == 3u) {
-			if (pos[2] == "bars") {
-				out.req.pattern = 0u;
-			} else if (pos[2] == "white") {
-				out.req.pattern = 1u;
-			} else if (pos[2] == "gradient") {
-				out.req.pattern = 2u;
-			} else {
-				err = "unknown pattern '" + pos[2] + "' (expected bars, white, or gradient)";
-				return -EINVAL;
-			}
+		/* `pattern white` omits the connector: a lone argument naming a pattern is the pattern. */
+		const bool pattern_only = pos.size() == 2u && parse_pattern_name(pos[1], &out.req.pattern);
+		if (set_connector_field(out.req, (pos.size() >= 2u && !pattern_only) ? pos[1] : "auto", err) != 0)
+			return -EINVAL;
+		if (pos.size() == 3u && !parse_pattern_name(pos[2], &out.req.pattern)) {
+			err = "unknown pattern '" + pos[2] + "' (expected bars, white, or gradient)";
+			return -EINVAL;
 		}
 		return 0;
 	}
@@ -287,7 +345,7 @@ std::string format_display_resp_human(const struct macrdna_display_ctrl_resp &re
 			n = MACRDNA_DISPLAY_CONNECTORS_MAX;
 		for (uint32_t i = 0; i < n; ++i) {
 			const auto &c = r.connector[i];
-			os << "  " << c.name
+			os << "  " << bounded_cstr(c.name)
 			   << " (id=" << c.id << "): " << connector_status_str(c.status);
 			if (c.preferred_width && c.preferred_height) {
 				os << " preferred=" << c.preferred_width << "x" << c.preferred_height
@@ -323,7 +381,7 @@ std::string format_display_resp_human(const struct macrdna_display_ctrl_resp &re
 	}
 	case MACRDNA_DISP_MONITOR: {
 		const auto &mon = resp.u.monitor;
-		os << "Monitor: name=\"" << mon.name
+		os << "Monitor: name=\"" << bounded_cstr(mon.name)
 		   << "\" status=" << connector_status_str(mon.status)
 		   << " size=" << mon.width_mm << "x" << mon.height_mm << "mm\n";
 		break;
@@ -367,7 +425,7 @@ std::string format_display_resp_json(const struct macrdna_display_ctrl_resp &res
 		for (uint32_t i = 0; i < n; ++i) {
 			const auto &c = r.connector[i];
 			JsonValue::Object co;
-			co["name"]              = JsonValue(std::string(c.name));
+			co["name"]              = JsonValue(std::string(bounded_cstr(c.name)));
 			co["id"]                = JsonValue((int64_t)c.id);
 			co["status"]            = JsonValue(std::string(connector_status_str(c.status)));
 			co["preferred_width"]   = JsonValue((int64_t)c.preferred_width);
@@ -405,7 +463,7 @@ std::string format_display_resp_json(const struct macrdna_display_ctrl_resp &res
 	}
 	case MACRDNA_DISP_MONITOR: {
 		const auto &mon = resp.u.monitor;
-		root["name"]      = JsonValue(std::string(mon.name));
+		root["name"]      = JsonValue(std::string(bounded_cstr(mon.name)));
 		root["status"]    = JsonValue(std::string(connector_status_str(mon.status)));
 		root["width_mm"]  = JsonValue((int64_t)mon.width_mm);
 		root["height_mm"] = JsonValue((int64_t)mon.height_mm);

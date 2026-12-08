@@ -94,16 +94,21 @@ int exec_binary(const std::string &bin_path, const std::vector<std::string> &arg
 	return 127;
 }
 
+void print_exec_usage()
+{
+	std::printf(
+		"Usage: macrdna exec <vulkan|hip|hsa|drm> [options] -- <command> [args...]\n"
+		"\n"
+		"Vulkan options (before --):\n"
+		"  --output <DP-1|auto>   Present directly on an AMD GPU display connector (MLG_WSI_OUTPUT)\n"
+		"  --mode <fullscreen|windowed>\n"
+		"                         Force direct-scanout presentation mode (MLG_WSI_MODE)\n");
+}
+
 int cmd_exec(const InstallPaths &paths, const std::vector<std::string> &args)
 {
 	if (args.empty() || args[0] == "-h" || args[0] == "--help") {
-		std::printf(
-			"Usage: macrdna exec <vulkan|hip|hsa|drm> [options] -- <command> [args...]\n"
-			"\n"
-			"Vulkan options (before --):\n"
-			"  --output <DP-1|auto>   Present directly on an AMD GPU display connector (MLG_WSI_OUTPUT)\n"
-			"  --mode <fullscreen|windowed>\n"
-			"                         Force direct-scanout presentation mode (MLG_WSI_MODE)\n");
+		print_exec_usage();
 		return 0;
 	}
 	const std::string &rt = args[0];
@@ -115,12 +120,29 @@ int cmd_exec(const InstallPaths &paths, const std::vector<std::string> &args)
 			++cmd_idx;
 			break;
 		}
+		if (args[cmd_idx] == "-h" || args[cmd_idx] == "--help") {
+			print_exec_usage();
+			return 0;
+		}
 		if (rt == "vulkan" && args[cmd_idx] == "--output") {
 			if (cmd_idx + 1u >= args.size()) {
 				std::fprintf(stderr, "macrdna exec vulkan: --output requires a connector name\n");
 				return 2;
 			}
-			wsi_output = args[cmd_idx + 1u];
+			const std::string &conn = args[cmd_idx + 1u];
+			if (conn.empty() || conn[0] == '-') {
+				std::fprintf(stderr,
+					     "macrdna exec vulkan: --output requires a connector name (got '%s')\n",
+					     conn.c_str());
+				return 2;
+			}
+			if (conn.size() >= MACRDNA_SCANOUT_NAME_BYTES) {
+				std::fprintf(stderr,
+					     "macrdna exec vulkan: --output connector name is too long (max %u characters)\n",
+					     MACRDNA_SCANOUT_NAME_BYTES - 1u);
+				return 2;
+			}
+			wsi_output = conn;
 			cmd_idx += 2u;
 			continue;
 		}
@@ -138,6 +160,12 @@ int cmd_exec(const InstallPaths &paths, const std::vector<std::string> &args)
 			}
 			cmd_idx += 2u;
 			continue;
+		}
+		if (!args[cmd_idx].empty() && args[cmd_idx][0] == '-') {
+			std::fprintf(stderr,
+				     "macrdna exec %s: unknown option '%s' (run `macrdna exec --help`)\n",
+				     rt.c_str(), args[cmd_idx].c_str());
+			return 2;
 		}
 		break;
 	}

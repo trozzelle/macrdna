@@ -610,9 +610,14 @@ $(ASAN_DIR)/macrdnad_power.o: src/macrdnad_power.c src/macrdnad_power.h src/macr
 $(ASAN_DIR)/test_macrdna_power_cli: tests/test_macrdna_power_cli.cpp $(ASAN_CLI_OBJS) $(ASAN_DIR)/macrdna_wire.o $(ASAN_DIR)/macrdna_power_config.o $(ASAN_DIR)/macrdnad_power.o
 	@mkdir -p $(ASAN_DIR)
 	$(CXX) $(ASAN_CXXFLAGS) tests/test_macrdna_power_cli.cpp $(ASAN_CLI_OBJS) $(ASAN_DIR)/macrdna_wire.o $(ASAN_DIR)/macrdna_power_config.o $(ASAN_DIR)/macrdnad_power.o -lpthread -o $@
-$(ASAN_DIR)/test_macrdna_display_cli: tests/test_macrdna_display_cli.cpp $(ASAN_CLI_OBJS) $(ASAN_DIR)/macrdna_wire.o $(ASAN_DIR)/macrdna_power_config.o
+
+$(ASAN_DIR)/macrdnad_display.o: src/macrdnad_display.c src/macrdnad_display.h src/macrdna_wire.h
 	@mkdir -p $(ASAN_DIR)
-	$(CXX) $(ASAN_CXXFLAGS) tests/test_macrdna_display_cli.cpp $(ASAN_CLI_OBJS) $(ASAN_DIR)/macrdna_wire.o $(ASAN_DIR)/macrdna_power_config.o -lpthread -o $@
+	$(CC) $(ASAN_CFLAGS) -c src/macrdnad_display.c -o $@
+
+$(ASAN_DIR)/test_macrdna_display_cli: tests/test_macrdna_display_cli.cpp $(ASAN_CLI_OBJS) $(ASAN_DIR)/macrdna_wire.o $(ASAN_DIR)/macrdna_power_config.o $(ASAN_DIR)/macrdnad_display.o
+	@mkdir -p $(ASAN_DIR)
+	$(CXX) $(ASAN_CXXFLAGS) tests/test_macrdna_display_cli.cpp $(ASAN_CLI_OBJS) $(ASAN_DIR)/macrdna_wire.o $(ASAN_DIR)/macrdna_power_config.o $(ASAN_DIR)/macrdnad_display.o -lpthread -o $@
 
 ASAN_TEST_BINS := \
 	$(ASAN_DIR)/test_macrdna_slab_pool \
