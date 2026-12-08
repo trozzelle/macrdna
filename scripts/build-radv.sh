@@ -146,8 +146,45 @@ if ! "$base_python" -c 'import mako, markupsafe, yaml, packaging' 2>/dev/null; t
 fi
 echo "    $("$python" -c 'import sys, mako, yaml; print("python", sys.version.split()[0], "mako", mako.__version__, "PyYAML", yaml.__version__)')"
 
-step "Macrdna libdrm-mlg (zero-SIP macrdnad transport)"
-make -s libdrm-mlg
+step "Staging isolated Mesa source tree (build/radv/mesa-src + patches/mesa)"
+MESA_SRC="$OUT/mesa-src"
+PATCH_STAMP="$OUT/.mesa-patches.sha256"
+# The stamp covers everything the staged tree is made of: the pinned
+# mac_linuxgpu checkout, its Mesa checkout and the Apple Silicon patches it
+# applies in place (which do not move that checkout's HEAD), and macrdna's own
+# patches.
+want_stamp="$(
+  {
+    git -C "$MLG" rev-parse HEAD 2>/dev/null || echo no-git
+    git -C "$MLG/third_party/mesa" rev-parse HEAD 2>/dev/null || echo no-git
+    for p in "$MLG"/patches/mesa/*.patch "$ROOT"/patches/mesa/*.patch; do
+      [[ -f "$p" ]] || continue
+      shasum -a 256 "$p"
+    done
+  } | shasum -a 256 | awk '{print $1}'
+)"
+cur_stamp="$(cat "$PATCH_STAMP" 2>/dev/null || true)"
+if [[ ! -d "$MESA_SRC/src/amd/vulkan" || "$want_stamp" != "$cur_stamp" ]]; then
+  rm -rf "$MESA_SRC"
+  mkdir -p "$OUT"
+  cp -c -R "$MLG/third_party/mesa" "$MESA_SRC" 2>/dev/null || {
+    # A failed clone can leave a partial tree, and cp -R would then nest the
+    # checkout inside it instead of replacing it.
+    rm -rf "$MESA_SRC"
+    cp -R "$MLG/third_party/mesa" "$MESA_SRC"
+  }
+  for p in "$ROOT"/patches/mesa/*.patch; do
+    [[ -f "$p" ]] || continue
+    echo "    applying $(basename "$p")"
+    patch -d "$MESA_SRC" -p1 --batch --forward < "$p" >/dev/null
+  done
+  printf '%s\n' "$want_stamp" > "$PATCH_STAMP"
+  # Force reconfigure when Mesa source path or patches change
+  rm -rf "$BUILD"
+fi
+
+step "Macrdna libdrm-mlg + Metal WSI (zero-SIP macrdnad transport)"
+make -s libdrm-mlg metal wsi-metal
 export PKG_CONFIG_PATH="$LIBDRM/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 echo "    libdrm $(pkg-config --modversion libdrm) from $(pkg-config --variable=prefix libdrm)"
 
@@ -175,9 +212,9 @@ if [[ -f "$BUILD/build.ninja" ]] && (( ! reconfigure )); then
   fi
 fi
 if [[ ! -f "$BUILD/build.ninja" ]]; then
-  meson setup "$BUILD" "$MLG/third_party/mesa" "${options[@]}"
+  meson setup "$BUILD" "$MESA_SRC" "${options[@]}"
 elif (( reconfigure )); then
-  meson setup --reconfigure "$BUILD" "$MLG/third_party/mesa" "${options[@]}"
+  meson setup --reconfigure "$BUILD" "$MESA_SRC" "${options[@]}"
 fi
 
 step "Building libvulkan_radeon.dylib"
@@ -187,6 +224,7 @@ step "Installing relocatable Vulkan ICD into build/radv/install"
 mkdir -p "$PREFIX/lib" "$PREFIX/share/vulkan/icd.d"
 install -m 755 "$BUILD/src/amd/vulkan/libvulkan_radeon.dylib" "$PREFIX/lib/"
 install -m 755 "$LIBDRM/lib/libdrm_mlg.dylib" "$LIBDRM/lib/libmlg_drm.dylib" "$PREFIX/lib/"
+install -m 755 "$ROOT/build/metal/libmacrdna_metal.dylib" "$ROOT/build/wsi-metal/libmacrdna_wsi_metal.dylib" "$PREFIX/lib/"
 
 lib="$PREFIX/lib/libvulkan_radeon.dylib"
 while IFS= read -r rpath; do
@@ -194,7 +232,16 @@ while IFS= read -r rpath; do
   install_name_tool -delete_rpath "$rpath" "$lib" 2>/dev/null || true
 done < <(macho_rpaths "$lib")
 install_name_tool -add_rpath @loader_path "$lib" 2>/dev/null
-for dylib in "$lib" "$PREFIX/lib/libdrm_mlg.dylib" "$PREFIX/lib/libmlg_drm.dylib"; do
+
+# The presenter is linked with a build-tree rpath (../metal) beside its own
+# @loader_path; only the sibling lookup belongs in the relocatable prefix.
+wsi_lib="$PREFIX/lib/libmacrdna_wsi_metal.dylib"
+wsi_rpaths="$(macho_rpaths "$wsi_lib")"
+if grep -qxF '@loader_path/../metal' <<<"$wsi_rpaths"; then
+  install_name_tool -delete_rpath @loader_path/../metal "$wsi_lib"
+fi
+for dylib in "$lib" "$PREFIX/lib/libdrm_mlg.dylib" "$PREFIX/lib/libmlg_drm.dylib" \
+             "$PREFIX/lib/libmacrdna_metal.dylib" "$PREFIX/lib/libmacrdna_wsi_metal.dylib"; do
   codesign --force --sign - "$dylib" 2>/dev/null
 done
 
