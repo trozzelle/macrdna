@@ -222,13 +222,23 @@ macho_rpaths() {
     f && /^[[:space:]]*path / {
       sub(/^[[:space:]]*path /, "")
       sub(/ \(offset [0-9]+\)$/, "")
-      print
+      if (!seen[$0]++) print
       f = 0
     }'
 }
 
 macho_deps() {
-  otool -L "$1" | sed -n "${2:-2},\$p" | sed -E 's/^[[:space:]]+//; s/ \(compatibility version .*$//'
+  local target="$1" kind="${2:-exe}" skip_id=0
+  [[ "$kind" == "dylib" ]] && skip_id=1
+  otool -L "$target" | awk -v skip_id="$skip_id" '
+    /^[^[:space:]]/ { slice_line = 0; next }
+    {
+      slice_line++
+      if (skip_id && slice_line == 1) next
+      sub(/^[[:space:]]+/, "")
+      sub(/ \(compatibility version .*$/, "")
+      if (length($0) > 0 && !seen[$0]++) print
+    }'
 }
 
 relocate_macho() {
@@ -248,8 +258,7 @@ relocate_macho() {
   if ! macho_rpaths "$target" | grep -qxF "$rel_rpath"; then
     install_name_tool -add_rpath "$rel_rpath" "$target" 2>/dev/null || true
   fi
-  local dep base start_line=2
-  [[ "$kind" == "dylib" ]] && start_line=3
+  local dep base
   while IFS= read -r dep; do
     [[ -n "$dep" ]] || continue
     case "$dep" in
@@ -261,14 +270,12 @@ relocate_macho() {
         fi
         ;;
     esac
-  done < <(macho_deps "$target" "$start_line")
+  done < <(macho_deps "$target" "$kind")
   codesign --force --sign - "$target" 2>/dev/null || true
 }
 
 verify_macho_relocation() {
   local target="$1" kind="$2"
-  local start_line=2
-  [[ "$kind" == "dylib" ]] && start_line=3
   local bad=0 dep rp
   while IFS= read -r dep; do
     [[ -n "$dep" ]] || continue
@@ -288,7 +295,7 @@ verify_macho_relocation() {
         bad=1
         ;;
     esac
-  done < <(macho_deps "$target" "$start_line")
+  done < <(macho_deps "$target" "$kind")
   while IFS= read -r rp; do
     [[ -n "$rp" ]] || continue
     case "$rp" in
@@ -321,6 +328,9 @@ if (( STAGE_CORE )); then
   stage_file core "$ROOT/src/macrdna_metal_hip.h"  "include/macrdna/metal_hip.h"
   stage_file core "$ROOT/src/macrdna_metal_hsa.h"  "include/macrdna/metal_hsa.h"
   stage_file core "$ROOT/src/macrdna_mlg_ext.h"    "include/macrdna/mlg_ext.h"
+  stage_file core "$ROOT/src/macrdna_discover.h"   "include/macrdna/discover.h"
+  # Zero-dependency Python discovery helper
+  stage_file core "$ROOT/scripts/macrdna_discover.py" "share/macrdna/python/macrdna_discover.py"
   # Compatibility header names referenced internally by metal.h / metal_hip.h / metal_hsa.h
   stage_file core "$ROOT/src/macrdna_metal.h"      "include/macrdna/macrdna_metal.h"
   stage_file core "$ROOT/src/macrdna_metal_ring.h" "include/macrdna/macrdna_metal_ring.h"
@@ -375,7 +385,15 @@ if has_extra "hip"; then
     rm -rf "$PREFIX/share/macrdna/rocm-sysroot"
     mkdir -p "$PREFIX/share/macrdna/rocm-sysroot/opt"
     cp -R "$ROOT/build/rocm-sysroot/opt/rocm-7.0.0" "$PREFIX/share/macrdna/rocm-sysroot/opt/"
-    ln -sf "../../../../../bin/macrdna-hipcc" "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/bin/hipcc"
+    mkdir -p "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/bin" \
+             "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/lib"
+    ln -sf "../../../../../../bin/macrdna-hipcc" "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/bin/hipcc"
+    ln -sf "../../../../../../lib/libamdhip64.dylib" "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/lib/libamdhip64.dylib"
+    ln -sf "../../../../../../lib/libamdhip64.7.dylib" "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/lib/libamdhip64.7.dylib"
+    if [[ -e "$PREFIX/lib/libhsa-runtime64.dylib" ]]; then
+      ln -sf "../../../../../../lib/libhsa-runtime64.dylib" "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/lib/libhsa-runtime64.dylib"
+      ln -sf "../../../../../../lib/libhsa-runtime64.1.dylib" "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/lib/libhsa-runtime64.1.dylib"
+    fi
     record_file hip "share/macrdna/rocm-sysroot"
   fi
 fi
@@ -410,6 +428,13 @@ if has_extra "hsa"; then
     ln -sf "libhsa-runtime64.1.dylib" "$PREFIX/lib/libhsa-runtime64.dylib"
     record_file hsa "lib/libhsa-runtime64.1.dylib"
     record_file hsa "lib/libhsa-runtime64.dylib"
+    if [[ -d "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0" ]]; then
+      mkdir -p "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/lib"
+      ln -sf "../../../../../../lib/libhsa-runtime64.dylib" "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/lib/libhsa-runtime64.dylib"
+      ln -sf "../../../../../../lib/libhsa-runtime64.1.dylib" "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/lib/libhsa-runtime64.1.dylib"
+      record_file hsa "share/macrdna/rocm-sysroot/opt/rocm-7.0.0/lib/libhsa-runtime64.dylib"
+      record_file hsa "share/macrdna/rocm-sysroot/opt/rocm-7.0.0/lib/libhsa-runtime64.1.dylib"
+    fi
   fi
 fi
 
