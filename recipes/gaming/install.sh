@@ -213,27 +213,19 @@ if (( build_vulkan_loader )); then
   fetch_verified "Vulkan-Loader" "$VULKAN_LOADER_URL" "$vk_loader_tgz" "$VULKAN_LOADER_SHA256"
 fi
 
-step "Extracting DLLs into $DLL_ROOT"
-mkdir -p "$DEST" "$DLL_ROOT"
-rm -rf "$DLL_ROOT/dxvk" "$DLL_ROOT/vkd3d-proton"
-mkdir -p "$DLL_ROOT/dxvk" "$DLL_ROOT/vkd3d-proton"
-tar -xzf "$dxvk_tgz" --strip-components=1 -C "$DLL_ROOT/dxvk" ||
-  die "could not extract $dxvk_tgz"
-zstd -dc "$vkd3d_zst" | tar -xf - --strip-components=1 -C "$DLL_ROOT/vkd3d-proton" ||
-  die "could not extract $vkd3d_zst"
-for dll in dxvk/x64/d3d11.dll dxvk/x64/dxgi.dll vkd3d-proton/x64/d3d12.dll; do
-  [[ -f "$DLL_ROOT/$dll" ]] || die "unexpected archive layout: $DLL_ROOT/$dll is missing after extraction"
-done
+# Everything is built and unpacked in one scratch directory first and moved into
+# <prefix>/apps/gaming only once all of it succeeded, so a failed Vulkan loader build or a
+# bad archive leaves a fresh prefix untouched and an existing installation intact.
+vk_build_tmp="$(mktemp -d "${TMPDIR:-/tmp}/macrdna-vkloader.XXXXXX")"
+tmp_paths+=("$vk_build_tmp")
+# vk_run <failure message> <command...>: run quietly, show the output only on failure.
+vk_run() {
+  local what="$1"; shift
+  "$@" >"$vk_build_tmp/last.log" 2>&1 || { cat "$vk_build_tmp/last.log" >&2; die "$what"; }
+}
 
 if (( build_vulkan_loader )); then
-  step "Building universal Vulkan loader v$VULKAN_LOADER_VERSION into $LIB_ROOT"
-  vk_build_tmp="$(mktemp -d "${TMPDIR:-/tmp}/macrdna-vkloader.XXXXXX")"
-  tmp_paths+=("$vk_build_tmp")
-  # vk_run <failure message> <command...>: run quietly, show the output only on failure.
-  vk_run() {
-    local what="$1"; shift
-    "$@" >"$vk_build_tmp/last.log" 2>&1 || { cat "$vk_build_tmp/last.log" >&2; die "$what"; }
-  }
+  step "Building universal Vulkan loader v$VULKAN_LOADER_VERSION"
   mkdir -p "$vk_build_tmp/headers-src" "$vk_build_tmp/loader-src"
   tar -xzf "$vk_headers_tgz" --strip-components=1 -C "$vk_build_tmp/headers-src" ||
     die "could not extract $vk_headers_tgz"
@@ -263,20 +255,45 @@ if (( build_vulkan_loader )); then
       die "unexpected Vulkan-Loader build layout: build-$vk_arch/loader/libvulkan.1.dylib is missing"
   done
 
-  mkdir -p "$LIB_ROOT"
-  vk_lib_tmp="$LIB_ROOT/libvulkan.1.dylib.tmp"
-  tmp_paths+=("$vk_lib_tmp")
   lipo -create \
     "$vk_build_tmp/build-arm64/loader/libvulkan.1.dylib" \
     "$vk_build_tmp/build-x86_64/loader/libvulkan.1.dylib" \
-    -output "$vk_lib_tmp" || die "could not combine the Vulkan loader slices with lipo"
-  install_name_tool -id "@rpath/libvulkan.1.dylib" "$vk_lib_tmp" ||
+    -output "$vk_build_tmp/libvulkan.1.dylib" || die "could not combine the Vulkan loader slices with lipo"
+  install_name_tool -id "@rpath/libvulkan.1.dylib" "$vk_build_tmp/libvulkan.1.dylib" ||
     die "could not set the Vulkan loader install name"
-  codesign --force --sign - "$vk_lib_tmp" >/dev/null 2>&1 ||
+  codesign --force --sign - "$vk_build_tmp/libvulkan.1.dylib" >/dev/null 2>&1 ||
     die "could not ad-hoc sign the Vulkan loader"
-  chmod 755 "$vk_lib_tmp"
+  chmod 755 "$vk_build_tmp/libvulkan.1.dylib"
+fi
+
+step "Extracting DLLs"
+mkdir -p "$vk_build_tmp/dlls/dxvk" "$vk_build_tmp/dlls/vkd3d-proton"
+tar -xzf "$dxvk_tgz" --strip-components=1 -C "$vk_build_tmp/dlls/dxvk" ||
+  die "could not extract $dxvk_tgz"
+zstd -dc "$vkd3d_zst" | tar -xf - --strip-components=1 -C "$vk_build_tmp/dlls/vkd3d-proton" ||
+  die "could not extract $vkd3d_zst"
+for dll in dxvk/x64/d3d11.dll dxvk/x64/dxgi.dll vkd3d-proton/x64/d3d12.dll; do
+  [[ -f "$vk_build_tmp/dlls/$dll" ]] || die "unexpected archive layout: $dll is missing after extraction"
+done
+
+# Nothing below can fail for a reason in the archives or the build: install the results.
+step "Installing DLLs into $DLL_ROOT"
+mkdir -p "$DEST" "$DLL_ROOT"
+rm -rf "$DLL_ROOT/dxvk" "$DLL_ROOT/vkd3d-proton"
+mv "$vk_build_tmp/dlls/dxvk" "$DLL_ROOT/dxvk"
+mv "$vk_build_tmp/dlls/vkd3d-proton" "$DLL_ROOT/vkd3d-proton"
+
+if (( build_vulkan_loader )); then
+  step "Installing the Vulkan loader into $LIB_ROOT"
+  mkdir -p "$LIB_ROOT"
+  vk_lib_tmp="$LIB_ROOT/libvulkan.1.dylib.tmp"
+  tmp_paths+=("$vk_lib_tmp")
+  cp -f "$vk_build_tmp/libvulkan.1.dylib" "$vk_lib_tmp"
   mv -f "$vk_lib_tmp" "$LIB_ROOT/libvulkan.1.dylib"
   ln -sf libvulkan.1.dylib "$LIB_ROOT/libvulkan.dylib"
+else
+  # A loader staged by an earlier run would keep shadowing the system and SDK loaders.
+  rm -f "$LIB_ROOT/libvulkan.1.dylib" "$LIB_ROOT/libvulkan.dylib"
 fi
 
 step "Installing macrdna-wine launcher into $DEST/macrdna-wine"
@@ -326,10 +343,18 @@ find_vulkan_loader() {
   return 0
 }
 
-# cx_env_quote <string>: the string in single quotes, as Perl's shellwords reads it.
+# cx_env_quote <string>: the string quoted for Perl's shellwords (CrossOver parses --env
+# with it). Inside single quotes a backslash is literal, but outside them it escapes the
+# next character, so each backslash and single quote is emitted outside the quotes.
 cx_env_quote() {
-  local s="$1" sq="'" rep="'\\''"
-  printf "'%s'" "${s//"$sq"/$rep}"
+  local s="$1" out="" pre ch
+  while [[ "$s" == *[\\\']* ]]; do
+    pre="${s%%[\\\']*}"
+    ch="${s:${#pre}:1}"
+    s="${s:$((${#pre} + 1))}"
+    if [[ "$ch" == "'" ]]; then out="${out}${pre}'\\''"; else out="${out}${pre}'\\\\'"; fi
+  done
+  printf "'%s%s'" "$out" "$s"
 }
 
 wine_bin="${MACRDNA_WINE_BIN:-}"
@@ -434,9 +459,13 @@ fi
 
 # CrossOver's wine takes the bottle, the DLL overrides and the environment as options; `--`
 # ends them. CrossOver applies --env after it has read the bottle's cxbottle.conf, so
-# CX_GRAPHICS_BACKEND=dxvk here wins over a bottle set to d3dmetal without editing it. The
-# caller's CX_GRAPHICS_BACKEND and CX_LIBVULKAN are kept, and a CX_ENV goes last so it
-# still overrides these.
+# CX_GRAPHICS_BACKEND here wins over a bottle set to another backend without editing it. The
+# default is wined3d because CrossOver's win32u.so honors CX_LIBVULKAN only when the active
+# graphics backend is wined3d; dxvk, d3dmetal and dxmt make it force MoltenVK
+# (libMoltenVK.dylib) or D3DMetal instead. The DXVK and vkd3d-proton DLLs staged above stay
+# in charge of Direct3D 8-12 through the native-first overrides (--dll ...=n,b), so wined3d
+# only supplies the Vulkan loader path. The caller's CX_GRAPHICS_BACKEND and CX_LIBVULKAN are
+# kept, and a CX_ENV goes last so it still overrides these.
 if (( is_crossover )); then
   # CrossOver loads libvulkan into its wineloader, so the loader needs that architecture.
   cx_loader_arch="x86_64"
@@ -454,7 +483,7 @@ if (( is_crossover )); then
     warn "no $cx_loader_arch Khronos libvulkan.1.dylib found; CrossOver falls back to MoltenVK.
     Run 'macrdna app install gaming' to build one or set CX_LIBVULKAN to one."
   fi
-  cx_graphics_backend="${CX_GRAPHICS_BACKEND:-dxvk}"
+  cx_graphics_backend="${CX_GRAPHICS_BACKEND:-wined3d}"
   export CX_GRAPHICS_BACKEND="$cx_graphics_backend"
   [[ -z "$cx_libvulkan" ]] || export CX_LIBVULKAN="$cx_libvulkan"
   cx_env_str="$(cx_env_quote "CX_GRAPHICS_BACKEND=$cx_graphics_backend")"
@@ -467,7 +496,9 @@ if (( is_crossover )); then
   exec "$wine_bin" ${cx_args[@]+"${cx_args[@]}"} -- "$@"
 fi
 # Standard Wine finds the staged universal Khronos loader ahead of an arm64-only copy in
-# /opt/homebrew/lib.
+# /opt/homebrew/lib. Under SIP the dynamic loader drops DYLD_* variables when it starts a
+# #!/bin/sh or #!/usr/bin/env script, so with --wine / MACRDNA_WINE_BIN point to the Mach-O
+# wine or wine64 binary itself, not a wrapper script, to keep DYLD_FALLBACK_LIBRARY_PATH.
 if [[ -f "$LIB_ROOT/libvulkan.1.dylib" ]]; then
   export DYLD_FALLBACK_LIBRARY_PATH="$LIB_ROOT${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}"
 fi
