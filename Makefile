@@ -569,10 +569,6 @@ $(ASAN_DIR)/macrdna_display_client.o: $(DISPLAY_AGENT_DIR)/macrdna_display_clien
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(ASAN_CFLAGS) -I$(DISPLAY_AGENT_DIR) -c $< -o $@
 
-$(ASAN_DIR)/macrdnad_display.o: src/macrdnad_display.c src/macrdnad_display.h src/macrdna_wire.h
-	@mkdir -p $(ASAN_DIR)
-	$(CC) $(ASAN_CFLAGS) -c src/macrdnad_display.c -o $@
-
 $(ASAN_DIR)/macrdna_slab_pool.o: src/macrdna_slab_pool.c src/macrdna_slab_pool.h
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(ASAN_CFLAGS) -c src/macrdna_slab_pool.c -o $@

@@ -113,7 +113,7 @@ int32_t macrdna_disp_client_surface_alloc(macrdna_disp_client_t *cli,
 		goto fail_remote;
 	}
 	if (resp.surface_id == 0u || resp.size == 0u ||
-	    resp.stride < width * 4u ||
+	    (uint64_t)resp.stride < (uint64_t)width * 4ULL ||
 	    (uint64_t)resp.stride * height > resp.size) {
 		rc = -MACRDNA_LX_EPROTO;
 		goto fail_remote;

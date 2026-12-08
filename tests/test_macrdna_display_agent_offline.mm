@@ -7,7 +7,17 @@
  *     slab-backed staging surface wrapped zero-copy
  *     (MACRDNA_METAL_FLAG_ZERO_COPY_ONLY): bit-exact inside the dirty rects,
  *     untouched outside, with the daemon-side slab view identical, followed
- *     by reverse-order teardown (texture -> buffer -> surface free).
+ *     by reverse-order teardown (texture -> buffer -> surface free);
+ *  3. dirty-rect clipping against a pixel-by-pixel model, and coalescing of
+ *     more rects than the wire carries;
+ *  4. staging-ring damage accumulation: every slot, however many frames it
+ *     missed, ends up an exact copy of the newest frame after one blit;
+ *  5. staging-ring in-flight tracking against a model of the daemon's
+ *     mailbox and flip queue: a slot the daemon can still read is never
+ *     handed out;
+ *  6. refresh-rate resolution for the mirrored mode;
+ *  7. display client rejection of a surface reply whose stride cannot hold a
+ *     row once the width is multiplied out in 64 bits.
  */
 #import <Foundation/Foundation.h>
 #import <IOSurface/IOSurface.h>
@@ -19,10 +29,14 @@
 #include "macrdna_wire.h"
 #include "macrdnad_display.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
+#include <vector>
 #include <fcntl.h>
 #include <pthread.h>
 #include <sys/mman.h>
@@ -55,8 +69,10 @@ struct Env {
 };
 
 struct HwSurface {
-	Env  *env;
-	void *cpu_addr;
+	Env   *env;
+	void  *cpu_addr;
+	void (*backing_released)(void *release_ctx);
+	void  *release_ctx;
 };
 
 static int alloc_slab(void *ctx, size_t requested_bytes, struct macrdna_slab_backing *out)
@@ -112,6 +128,7 @@ static int hw_status(void *, struct macrdna_display_report_wire *out)
 }
 
 static int hw_surface_alloc(void *hw_ctx, uint32_t, uint32_t, uint32_t, uint64_t aligned_size,
+			    void (*backing_released)(void *release_ctx), void *release_ctx,
 			    void **cpu_out, void **hw_surface_out)
 {
 	Env *env = static_cast<Env *>(hw_ctx);
@@ -121,8 +138,10 @@ static int hw_surface_alloc(void *hw_ctx, uint32_t, uint32_t, uint32_t, uint64_t
 		return -MACRDNA_LX_ENOMEM;
 	HwSurface *hs = static_cast<HwSurface *>(std::calloc(1, sizeof(*hs)));
 	CHECK(hs != nullptr);
-	hs->env      = env;
-	hs->cpu_addr = cpu;
+	hs->env              = env;
+	hs->cpu_addr         = cpu;
+	hs->backing_released = backing_released;
+	hs->release_ctx      = release_ctx;
 	env->active_surfaces++;
 	env->last_cpu = cpu;
 	*cpu_out = cpu;
@@ -136,6 +155,8 @@ static void hw_surface_release(void *, void *hw_surface)
 	if (!hs)
 		return;
 	CHECK(macrdna_slab_pool_free(hs->env->pool, hs->cpu_addr) == 0);
+	if (hs->backing_released)
+		hs->backing_released(hs->release_ctx);
 	hs->env->active_surfaces--;
 	std::free(hs);
 }
@@ -529,10 +550,678 @@ static void test_metal_dirty_rect_blit(void)
 	std::printf("  [metal_dirty_rect_blit] PASS\n");
 }
 
+/* ------------------------------------------------------------------------- */
+/* Pure-logic helpers shared by suites 3-5                                    */
+/* ------------------------------------------------------------------------- */
+
+static struct macrdna_display_box mkbox(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1)
+{
+	struct macrdna_display_box b = {x0, y0, x1, y1};
+	return b;
+}
+
+static bool box_is(const struct macrdna_display_box &b, uint32_t x0, uint32_t y0, uint32_t x1,
+		   uint32_t y1)
+{
+	return b.x0 == x0 && b.y0 == y0 && b.x1 == x1 && b.y1 == y1;
+}
+
+static bool box_eq(const struct macrdna_display_box &a, const struct macrdna_display_box &b)
+{
+	return box_is(a, b.x0, b.y0, b.x1, b.y1);
+}
+
+static bool box_has(const struct macrdna_display_box &b, uint32_t x, uint32_t y)
+{
+	return x >= b.x0 && x < b.x1 && y >= b.y0 && y < b.y1;
+}
+
+/* Deterministic pseudo-random sequence (the high bits of a linear congruential generator). */
+static uint32_t lcg(uint32_t *state)
+{
+	*state = *state * 1664525u + 1013904223u;
+	return *state >> 8;
+}
+
+static struct macrdna_display_stats_wire stats_of(uint64_t received, uint64_t flipped,
+						  uint64_t replaced)
+{
+	struct macrdna_display_stats_wire st;
+	std::memset(&st, 0, sizeof(st));
+	st.version         = 3;
+	st.frames_received = received;
+	st.frames_flipped  = flipped;
+	st.frames_replaced = replaced;
+	return st;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Suite 3: dirty-rect clipping and coalescing                                */
+/* ------------------------------------------------------------------------- */
+
+static void test_box_clip(void)
+{
+	struct macrdna_display_box b;
+
+	const struct macrdna_display_rect_wire inside = {10, 20, 30, 40};
+	CHECK(macrdna_display_box_clip(&inside, 100, 100, &b) && box_is(b, 10, 20, 40, 60));
+	const struct macrdna_display_rect_wire edge = {90, 95, 30, 40};
+	CHECK(macrdna_display_box_clip(&edge, 100, 100, &b) && box_is(b, 90, 95, 100, 100));
+	const struct macrdna_display_rect_wire last_pixel = {99, 99, 1, 1};
+	CHECK(macrdna_display_box_clip(&last_pixel, 100, 100, &b) && box_is(b, 99, 99, 100, 100));
+	const struct macrdna_display_rect_wire off_x = {100, 0, 5, 5};
+	CHECK(!macrdna_display_box_clip(&off_x, 100, 100, &b));
+	const struct macrdna_display_rect_wire off_y = {0, 100, 5, 5};
+	CHECK(!macrdna_display_box_clip(&off_y, 100, 100, &b));
+	const struct macrdna_display_rect_wire no_width = {5, 5, 0, 5};
+	CHECK(!macrdna_display_box_clip(&no_width, 100, 100, &b));
+	const struct macrdna_display_rect_wire no_height = {5, 5, 5, 0};
+	CHECK(!macrdna_display_box_clip(&no_height, 100, 100, &b));
+
+	/* x + width must not wrap 32 bits: an enormous extent clips to the surface, it is not dropped. */
+	const struct macrdna_display_rect_wire huge = {60, 40, 0xFFFFFFF0u, 0xFFFFFFF0u};
+	CHECK(macrdna_display_box_clip(&huge, 100, 100, &b) && box_is(b, 60, 40, 100, 100));
+	const struct macrdna_display_rect_wire far_off = {0xFFFFFFF0u, 0xFFFFFFF0u, 0x40u, 0x40u};
+	CHECK(!macrdna_display_box_clip(&far_off, 100, 100, &b));
+
+	/* Exhaustive against a pixel-by-pixel model on a small surface. */
+	constexpr uint32_t W = 6, H = 5;
+	for (uint32_t x = 0; x <= 7; x++)
+		for (uint32_t y = 0; y <= 6; y++)
+			for (uint32_t w = 0; w <= 8; w++)
+				for (uint32_t h = 0; h <= 8; h++) {
+					const struct macrdna_display_rect_wire r = {x, y, w, h};
+					uint32_t lo_x = UINT32_MAX, lo_y = UINT32_MAX, hi_x = 0, hi_y = 0;
+					bool any = false;
+					for (uint32_t py = 0; py < H; py++)
+						for (uint32_t px = 0; px < W; px++) {
+							if (px < x || px >= x + w || py < y || py >= y + h)
+								continue;
+							any  = true;
+							lo_x = std::min(lo_x, px);
+							lo_y = std::min(lo_y, py);
+							hi_x = std::max(hi_x, px);
+							hi_y = std::max(hi_y, py);
+						}
+					const bool got = macrdna_display_box_clip(&r, W, H, &b);
+					CHECK(got == any);
+					if (any)
+						CHECK(box_is(b, lo_x, lo_y, hi_x + 1u, hi_y + 1u));
+				}
+
+	/*
+	 * Floating-point dirty rects grow outward to whole pixels: the box is exactly the
+	 * set of pixels the rect overlaps with positive area (quarter-pixel steps are exact).
+	 */
+	for (int ix = -8; ix <= 28; ix++)
+		for (int iy = -8; iy <= 28; iy++)
+			for (int iw = 1; iw <= 16; iw++)
+				for (int ih = 1; ih <= 16; ih++) {
+					const double x = ix / 4.0, y = iy / 4.0, w = iw / 4.0, h = ih / 4.0;
+					uint32_t lo_x = UINT32_MAX, lo_y = UINT32_MAX, hi_x = 0, hi_y = 0;
+					bool any = false;
+					for (uint32_t py = 0; py < H; py++)
+						for (uint32_t px = 0; px < W; px++) {
+							if (!(x < px + 1.0 && x + w > px && y < py + 1.0 && y + h > py))
+								continue;
+							any  = true;
+							lo_x = std::min(lo_x, px);
+							lo_y = std::min(lo_y, py);
+							hi_x = std::max(hi_x, px);
+							hi_y = std::max(hi_y, py);
+						}
+					const bool got = macrdna_display_box_clip_f(x, y, w, h, W, H, &b);
+					CHECK(got == any);
+					if (any)
+						CHECK(box_is(b, lo_x, lo_y, hi_x + 1u, hi_y + 1u));
+				}
+
+	/* Whatever a capture reports, a box is never empty and never leaves the surface. */
+	const double odd[] = {-INFINITY, -1e300, -1e10, -1.5, -0.0, 0.0, 0.5, 1.0,
+			      99.5, 100.0, 1e10, 1e300, INFINITY, NAN};
+	for (double x : odd)
+		for (double y : odd)
+			for (double w : odd)
+				for (double h : odd) {
+					struct macrdna_display_box f;
+					if (macrdna_display_box_clip_f(x, y, w, h, 100, 80, &f))
+						CHECK(f.x0 < f.x1 && f.x1 <= 100u && f.y0 < f.y1 && f.y1 <= 80u);
+				}
+
+	std::printf("  [box_clip] PASS\n");
+}
+
+static void test_damage_coalescing(void)
+{
+	struct macrdna_display_damage d;
+	struct macrdna_display_rect_wire out[MACRDNA_DISPLAY_MAX_RECTS];
+
+	macrdna_display_damage_init(&d);
+	CHECK(macrdna_display_damage_rects(&d, out) == 0u);
+
+	/* Up to MACRDNA_DISPLAY_MAX_RECTS boxes go out one rect each, in order. */
+	for (uint32_t i = 0; i < MACRDNA_DISPLAY_MAX_RECTS; i++)
+		macrdna_display_damage_add(&d, mkbox(i, 2u * i, i + 3u, 2u * i + 5u));
+	CHECK(d.count == MACRDNA_DISPLAY_MAX_RECTS);
+	CHECK(macrdna_display_damage_rects(&d, out) == MACRDNA_DISPLAY_MAX_RECTS);
+	for (uint32_t i = 0; i < MACRDNA_DISPLAY_MAX_RECTS; i++)
+		CHECK(out[i].x == i && out[i].y == 2u * i && out[i].width == 3u && out[i].height == 5u);
+	CHECK(box_is(d.bbox, 0, 0, MACRDNA_DISPLAY_MAX_RECTS + 2u, 2u * MACRDNA_DISPLAY_MAX_RECTS + 3u));
+
+	/* One more and the frame collapses to its bounding box, which still covers every box. */
+	macrdna_display_damage_add(&d, mkbox(200, 100, 210, 110));
+	CHECK(d.count == MACRDNA_DISPLAY_MAX_RECTS + 1u);
+	CHECK(macrdna_display_damage_rects(&d, out) == 1u);
+	CHECK(out[0].x == 0u && out[0].y == 0u && out[0].width == 210u &&
+	      out[0].height == 2u * MACRDNA_DISPLAY_MAX_RECTS + 3u);
+
+	/* A burst far beyond the wire limit keeps only what it can emit, and still covers it all. */
+	macrdna_display_damage_init(&d);
+	for (uint32_t i = 0; i < 5000u; i++)
+		macrdna_display_damage_add(&d, mkbox(i % 97u, i % 53u, i % 97u + 1u, i % 53u + 1u));
+	CHECK(d.count == 5000u);
+	CHECK(macrdna_display_damage_rects(&d, out) == 1u);
+	CHECK(out[0].x == 0u && out[0].y == 0u && out[0].width == 97u && out[0].height == 53u);
+
+	/* A single box passes through untouched. */
+	macrdna_display_damage_init(&d);
+	macrdna_display_damage_add(&d, mkbox(7, 9, 11, 13));
+	CHECK(macrdna_display_damage_rects(&d, out) == 1u);
+	CHECK(out[0].x == 7u && out[0].y == 9u && out[0].width == 4u && out[0].height == 4u);
+
+	std::printf("  [damage_coalescing] PASS\n");
+}
+
+/* ------------------------------------------------------------------------- */
+/* Suite 4: staging-ring damage accumulation                                  */
+/* ------------------------------------------------------------------------- */
+
+struct Canvas {
+	uint32_t              w, h;
+	std::vector<uint32_t> px;
+	Canvas(uint32_t w_, uint32_t h_, uint32_t fill)
+		: w(w_), h(h_), px(static_cast<size_t>(w_) * h_, fill)
+	{
+	}
+};
+
+static void canvas_copy(Canvas *dst, const Canvas &src, const struct macrdna_display_box &b)
+{
+	for (uint32_t y = b.y0; y < b.y1; y++)
+		for (uint32_t x = b.x0; x < b.x1; x++)
+			dst->px[static_cast<size_t>(y) * dst->w + x] =
+				src.px[static_cast<size_t>(y) * src.w + x];
+}
+
+static void test_ring_damage_accumulation(void)
+{
+	constexpr uint32_t W = 64, H = 48, N = 3;
+	struct macrdna_display_ring ring;
+	macrdna_display_ring_init(&ring, N);
+
+	Canvas newest(W, H, 0u);
+	std::vector<Canvas> slot(N, Canvas(W, H, 0xDEADBEEFu));
+	/* What each slot still owes the newest frame, tracked independently of the ring. */
+	bool owed_stale[N] = {true, true, true};
+	bool owed_any[N]   = {false, false, false};
+	struct macrdna_display_box owed[N] = {};
+
+	uint32_t rng = 7u, expect_next = 0u, partial_blits = 0u, whole_blits = 0u;
+	for (uint32_t frame = 1; frame <= 600u; frame++) {
+		/* The captured frame changes inside one box (every 50th frame: everywhere). */
+		struct macrdna_display_box dmg = mkbox(0, 0, W, H);
+		if (frame % 50u != 0u) {
+			const uint32_t x0 = lcg(&rng) % W;
+			const uint32_t y0 = lcg(&rng) % H;
+			const uint32_t dx = lcg(&rng) % (W - x0);
+			const uint32_t dy = lcg(&rng) % (H - y0);
+			dmg               = mkbox(x0, y0, x0 + 1u + dx, y0 + 1u + dy);
+		}
+		for (uint32_t y = dmg.y0; y < dmg.y1; y++)
+			for (uint32_t x = dmg.x0; x < dmg.x1; x++)
+				newest.px[y * W + x] = (frame * 0x01010101u) ^ ((x << 8) | y);
+
+		for (uint32_t s = 0; s < N; s++) {
+			if (owed_stale[s])
+				continue;
+			owed[s]     = owed_any[s] ? macrdna_display_box_union(owed[s], dmg) : dmg;
+			owed_any[s] = true;
+		}
+		macrdna_display_ring_add_damage(&ring, dmg);
+
+		/* An up-to-date slot differs from the newest frame only inside what it owes. */
+		for (uint32_t s = 0; s < N; s++) {
+			if (owed_stale[s])
+				continue;
+			for (uint32_t y = 0; y < H; y++)
+				for (uint32_t x = 0; x < W; x++)
+					if (slot[s].px[y * W + x] != newest.px[y * W + x])
+						CHECK(owed_any[s] && box_has(owed[s], x, y));
+		}
+
+		uint32_t idx = 0;
+		CHECK(macrdna_display_ring_acquire(&ring, &idx));
+		CHECK(idx == expect_next);
+		expect_next = (idx + 1u) % N;
+
+		struct macrdna_display_box region;
+		const bool partial = macrdna_display_ring_region(&ring, idx, &region);
+		CHECK(partial == !owed_stale[idx]);
+		if (partial) {
+			CHECK(box_eq(region, owed[idx]));
+			canvas_copy(&slot[idx], newest, region);
+			partial_blits++;
+		} else {
+			canvas_copy(&slot[idx], newest, mkbox(0, 0, W, H));
+			whole_blits++;
+		}
+
+		if (frame % 41u == 0u) {
+			/* The blit failed: no slot can be trusted to hold the newest frame. */
+			macrdna_display_ring_invalidate(&ring);
+			for (uint32_t s = 0; s < N; s++) {
+				owed_stale[s] = true;
+				owed_any[s]   = false;
+			}
+			continue;
+		}
+		macrdna_display_ring_written(&ring, idx);
+		owed_stale[idx] = false;
+		owed_any[idx]   = false;
+		CHECK(slot[idx].px == newest.px);
+	}
+	CHECK(partial_blits > 300u);
+	CHECK(whole_blits >= 3u);
+
+	std::printf("  [ring_damage_accumulation] PASS\n");
+}
+
+/* ------------------------------------------------------------------------- */
+/* Suite 5: staging-ring in-flight tracking                                   */
+/* ------------------------------------------------------------------------- */
+
+/*
+ * macrdnad's present path as the ring has to see it: a one-frame mailbox in
+ * front of a worker that takes a frame, copies it, and flips it, in arrival
+ * order, with at most two frames taken and not yet flipped.
+ */
+struct DaemonModel {
+	int             mailbox = -1;
+	std::deque<int> flight; /* taken, not flipped yet: oldest first */
+	uint64_t        received = 0, flipped = 0, replaced = 0;
+
+	struct macrdna_display_stats_wire stats() const
+	{
+		return stats_of(received, flipped, replaced);
+	}
+	void present(int slot)
+	{
+		if (mailbox >= 0)
+			replaced++;
+		mailbox = slot;
+		received++;
+	}
+	bool take()
+	{
+		if (mailbox < 0 || flight.size() >= 2)
+			return false;
+		flight.push_back(mailbox);
+		mailbox = -1;
+		return true;
+	}
+	bool flip()
+	{
+		if (flight.empty())
+			return false;
+		flight.pop_front();
+		flipped++;
+		return true;
+	}
+	/* The daemon holds this slot's surface: waiting in the mailbox or being copied. */
+	bool reads(int slot) const
+	{
+		return mailbox == slot || std::find(flight.begin(), flight.end(), slot) != flight.end();
+	}
+};
+
+static void run_ring_model(uint32_t nslots, uint32_t arrival_weight, uint32_t seed)
+{
+	struct macrdna_display_ring ring;
+	macrdna_display_ring_init(&ring, nslots);
+	DaemonModel dm;
+	uint32_t rng = seed, waits = 0u;
+
+	/* Each step: a frame arrives, the worker takes or flips one, or the host polls. */
+	const uint32_t total = arrival_weight + 8u + 8u + 2u;
+	for (uint32_t step = 0; step < 100000u; step++) {
+		const uint32_t ev = lcg(&rng) % total;
+		if (ev < arrival_weight) {
+			uint32_t idx = 0u;
+			bool got = macrdna_display_ring_acquire(&ring, &idx);
+			if (!got) {
+				/* Saturated: poll the counters and let the daemon run, as the agent does. */
+				waits++;
+				for (uint32_t spin = 0; !got && spin < 64u; spin++) {
+					const struct macrdna_display_stats_wire st = dm.stats();
+					CHECK(macrdna_display_ring_observe(&ring, &st));
+					got = macrdna_display_ring_acquire(&ring, &idx);
+					if (!got && !dm.flip())
+						CHECK(dm.take());
+				}
+				CHECK(got);
+			}
+			/* The property: never rewrite a slot the daemon can still read. */
+			CHECK(!dm.reads(static_cast<int>(idx)));
+			dm.present(static_cast<int>(idx));
+			const struct macrdna_display_stats_wire st = dm.stats();
+			CHECK(macrdna_display_ring_presented(&ring, idx, &st));
+		} else if (ev < arrival_weight + 8u) {
+			(void)dm.take();
+		} else if (ev < arrival_weight + 16u) {
+			(void)dm.flip();
+		} else {
+			const struct macrdna_display_stats_wire st = dm.stats();
+			CHECK(macrdna_display_ring_observe(&ring, &st));
+		}
+	}
+
+	/* Once the daemon has drained and the host has looked, every slot is free again. */
+	while (dm.flip() || dm.take()) {
+	}
+	const struct macrdna_display_stats_wire st = dm.stats();
+	CHECK(macrdna_display_ring_observe(&ring, &st));
+	std::vector<bool> seen(nslots, false);
+	for (uint32_t i = 0; i < nslots; i++) {
+		uint32_t idx = 0u;
+		CHECK(macrdna_display_ring_acquire(&ring, &idx));
+		CHECK(idx < nslots && !seen[idx]);
+		seen[idx] = true;
+	}
+	/*
+	 * The daemon holds at most three frames (one in the mailbox, two in the worker), so a
+	 * ring of four never has to wait, while a shallower one must have been saturated by
+	 * the busier schedules, with frames dropped from the mailbox along the way.
+	 */
+	if (nslots >= 4u)
+		CHECK(waits == 0u);
+	else if (arrival_weight >= 8u)
+		CHECK(waits > 0u && dm.replaced > 0u);
+}
+
+static void test_ring_in_flight_model(void)
+{
+	for (uint32_t nslots = 2; nslots <= 4; nslots++)
+		for (uint32_t weight : {3u, 8u, 16u})
+			run_ring_model(nslots, weight, 99u + nslots * 31u + weight);
+	std::printf("  [ring_in_flight_model] PASS\n");
+}
+
+static void test_ring_in_flight_scenarios(void)
+{
+	uint32_t idx = 0u;
+
+	/*
+	 * Frame 2 is replaced in the mailbox while frame 1 is still being copied.
+	 * The counters then read received=3 flipped=0 replaced=1, but the replaced credit
+	 * belongs to frame 2: slot 0 stays off limits and slot 1 is free at once.
+	 */
+	{
+		struct macrdna_display_ring ring;
+		macrdna_display_ring_init(&ring, 3);
+		DaemonModel dm;
+		struct macrdna_display_stats_wire st;
+
+		CHECK(macrdna_display_ring_acquire(&ring, &idx) && idx == 0u);
+		dm.present(0);
+		st = dm.stats();
+		CHECK(macrdna_display_ring_presented(&ring, 0, &st));
+		CHECK(dm.take());
+
+		CHECK(macrdna_display_ring_acquire(&ring, &idx) && idx == 1u);
+		dm.present(1);
+		st = dm.stats();
+		CHECK(macrdna_display_ring_presented(&ring, 1, &st));
+
+		CHECK(macrdna_display_ring_acquire(&ring, &idx) && idx == 2u);
+		dm.present(2);
+		st = dm.stats();
+		CHECK(st.frames_received == 3u && st.frames_flipped == 0u && st.frames_replaced == 1u);
+		CHECK(macrdna_display_ring_presented(&ring, 2, &st));
+
+		CHECK(macrdna_display_ring_acquire(&ring, &idx) && idx == 1u);
+
+		/* The worker finishes frame 1: its slot frees, the mailbox frame's does not. */
+		CHECK(dm.flip());
+		st = dm.stats();
+		CHECK(macrdna_display_ring_observe(&ring, &st));
+		CHECK(macrdna_display_ring_acquire(&ring, &idx) && idx == 0u);
+	}
+
+	/* With the worker one flip behind and three frames in the daemon, no slot is free. */
+	{
+		struct macrdna_display_ring ring;
+		macrdna_display_ring_init(&ring, 3);
+		DaemonModel dm;
+		struct macrdna_display_stats_wire st;
+		for (uint32_t s = 0; s < 3u; s++) {
+			CHECK(macrdna_display_ring_acquire(&ring, &idx) && idx == s);
+			dm.present(static_cast<int>(s));
+			st = dm.stats();
+			CHECK(macrdna_display_ring_presented(&ring, s, &st));
+			if (s < 2u)
+				CHECK(dm.take());
+		}
+		CHECK(st.frames_received == 3u && st.frames_flipped == 0u && st.frames_replaced == 0u);
+		CHECK(!macrdna_display_ring_acquire(&ring, &idx));
+
+		CHECK(dm.flip());
+		st = dm.stats();
+		CHECK(macrdna_display_ring_observe(&ring, &st));
+		CHECK(macrdna_display_ring_acquire(&ring, &idx) && idx == 0u); /* only the oldest frees */
+	}
+
+	/* Counters that cannot describe the pipeline are refused and leave the ring untouched. */
+	{
+		struct macrdna_display_ring ring;
+		macrdna_display_ring_init(&ring, 3);
+		struct macrdna_display_stats_wire st;
+
+		st = stats_of(1, 2, 0); /* more flipped than received */
+		CHECK(!macrdna_display_ring_presented(&ring, 0, &st));
+		st = stats_of(2, 1, 2); /* more replaced than are left unflipped */
+		CHECK(!macrdna_display_ring_presented(&ring, 0, &st));
+		st = stats_of(2, 0, 2); /* the frame just accepted cannot already be replaced */
+		CHECK(!macrdna_display_ring_presented(&ring, 0, &st));
+		st = stats_of(0, 0, 0); /* a successful present always counts itself */
+		CHECK(!macrdna_display_ring_presented(&ring, 0, &st));
+
+		st = stats_of(5, 3, 1);
+		CHECK(macrdna_display_ring_presented(&ring, 0, &st));
+		st = stats_of(4, 3, 1); /* received went backwards: the output restarted */
+		CHECK(!macrdna_display_ring_observe(&ring, &st));
+		st = stats_of(5, 2, 1);
+		CHECK(!macrdna_display_ring_observe(&ring, &st));
+		st = stats_of(5, 3, 0);
+		CHECK(!macrdna_display_ring_observe(&ring, &st));
+		CHECK(macrdna_display_ring_acquire(&ring, &idx) && idx == 1u); /* slot 0 still held */
+		st = stats_of(6, 4, 1);
+		CHECK(macrdna_display_ring_observe(&ring, &st));
+		CHECK(macrdna_display_ring_acquire(&ring, &idx) && idx == 2u);
+		CHECK(macrdna_display_ring_acquire(&ring, &idx) && idx == 0u); /* frame 4 flipped: free */
+	}
+
+	/*
+	 * Another presenter slipped a frame in (received advanced by two): the frame that was
+	 * replaced is not necessarily ours, so the previous slot waits for the flip counter.
+	 * Without the intruder the same counters free it at once.
+	 */
+	for (uint32_t intruder = 0; intruder <= 1u; intruder++) {
+		struct macrdna_display_ring ring;
+		macrdna_display_ring_init(&ring, 3);
+		struct macrdna_display_stats_wire st = stats_of(10, 8, 0);
+		CHECK(macrdna_display_ring_presented(&ring, 0, &st));
+		st = stats_of(11 + intruder, 8, 1);
+		CHECK(macrdna_display_ring_presented(&ring, 1, &st));
+		CHECK(macrdna_display_ring_acquire(&ring, &idx));
+		CHECK(idx == (intruder ? 2u : 0u));
+	}
+
+	/* The slot count is clamped to what the ring can hold. */
+	{
+		struct macrdna_display_ring ring;
+		macrdna_display_ring_init(&ring, 0);
+		CHECK(ring.nslots == 1u);
+		macrdna_display_ring_init(&ring, 1000);
+		CHECK(ring.nslots == MACRDNA_DISPLAY_RING_MAX);
+	}
+
+	std::printf("  [ring_in_flight_scenarios] PASS\n");
+}
+
+/* ------------------------------------------------------------------------- */
+/* Suite 6: mirrored refresh rate                                             */
+/* ------------------------------------------------------------------------- */
+
+static void mode_at(struct macrdna_display_modes_wire *m, uint32_t i, uint16_t w, uint16_t h,
+		    uint32_t mhz, uint32_t flags)
+{
+	m->mode[i].width       = w;
+	m->mode[i].height      = h;
+	m->mode[i].refresh_mhz = mhz;
+	m->mode[i].flags       = flags;
+}
+
+static void test_resolve_refresh(void)
+{
+	struct macrdna_display_modes_wire m;
+	std::memset(&m, 0, sizeof(m));
+
+	/* A connector that reports its rate wins: whole Hz are scaled, mHz are kept. */
+	CHECK(macrdna_display_resolve_refresh_mhz(60, nullptr, 1920, 1080) == 60000u);
+	CHECK(macrdna_display_resolve_refresh_mhz(144, &m, 2560, 1440) == 144000u);
+	CHECK(macrdna_display_resolve_refresh_mhz(59940, nullptr, 1920, 1080) == 59940u);
+
+	/* Unreported: the progressive mode of that size, the preferred one first. */
+	m.count = 5;
+	mode_at(&m, 0, 1920, 1080, 30000, MACRDNA_DISPLAY_MODE_INTERLACE);
+	mode_at(&m, 1, 1280, 720, 75000, MACRDNA_DISPLAY_MODE_PREFERRED);
+	mode_at(&m, 2, 1920, 1080, 50000, 0);
+	mode_at(&m, 3, 1920, 1080, 120000, MACRDNA_DISPLAY_MODE_PREFERRED);
+	mode_at(&m, 4, 1920, 1080, 60000, 0);
+	CHECK(macrdna_display_resolve_refresh_mhz(0, &m, 1920, 1080) == 120000u);
+	m.mode[3].flags = 0;
+	CHECK(macrdna_display_resolve_refresh_mhz(0, &m, 1920, 1080) == 50000u); /* first match */
+	CHECK(macrdna_display_resolve_refresh_mhz(0, &m, 1280, 720) == 75000u);
+
+	/* No usable mode of that size: 60 Hz. Interlaced and zero-rate modes never count. */
+	CHECK(macrdna_display_resolve_refresh_mhz(0, &m, 3840, 2160) == 60000u);
+	CHECK(macrdna_display_resolve_refresh_mhz(0, nullptr, 1920, 1080) == 60000u);
+	m.count = 1;
+	CHECK(macrdna_display_resolve_refresh_mhz(0, &m, 1920, 1080) == 60000u);
+	mode_at(&m, 0, 1920, 1080, 0, 0);
+	CHECK(macrdna_display_resolve_refresh_mhz(0, &m, 1920, 1080) == 60000u);
+
+	/* A count past the table is bounded, not trusted. */
+	std::memset(&m, 0, sizeof(m));
+	m.count = 0xFFFFFFFFu;
+	CHECK(macrdna_display_resolve_refresh_mhz(0, &m, 1920, 1080) == 60000u);
+
+	/* The result is always a valid frame interval: 1..1000 Hz. */
+	CHECK(macrdna_display_resolve_refresh_mhz(1, nullptr, 1, 1) == 1000u);
+	CHECK(macrdna_display_resolve_refresh_mhz(1001, nullptr, 1, 1) == 1001u);
+	CHECK(macrdna_display_resolve_refresh_mhz(0xFFFFFFFFu, nullptr, 1, 1) == 1000000u);
+	CHECK(macrdna_display_resolve_refresh_mhz(2000000u, nullptr, 1, 1) == 1000000u);
+
+	std::printf("  [resolve_refresh] PASS\n");
+}
+
+/* ------------------------------------------------------------------------- */
+/* Suite 7: client rejects an inconsistent surface reply                      */
+/* ------------------------------------------------------------------------- */
+
+struct FakeDaemon {
+	int fd;
+	int frees;
+};
+
+/* Answers SURFACE_ALLOC with a stride of 64 bytes whatever the width, and counts frees. */
+static void fake_on_req(struct macrdna_peer *peer, const struct macrdna_msg_hdr *hdr,
+			const uint8_t *, void *user_ctx)
+{
+	FakeDaemon *fd = static_cast<FakeDaemon *>(user_ctx);
+	if (hdr->op == MACRDNA_OP_DISPLAY_SURFACE_ALLOC) {
+		struct macrdna_display_surface_alloc_resp resp;
+		std::memset(&resp, 0, sizeof(resp));
+		resp.surface_id = 9;
+		resp.stride     = 64;
+		resp.size       = 16384;
+		resp.nextents   = 1;
+		struct macrdna_mmap_extent ext;
+		std::memset(&ext, 0, sizeof(ext));
+		ext.backing = MACRDNA_RANGE_CPU;
+		ext.bytes   = 16384;
+		struct macrdna_reply_spec spec;
+		std::memset(&spec, 0, sizeof(spec));
+		spec.op        = hdr->op;
+		spec.req_id    = hdr->req_id;
+		spec.part0     = &resp;
+		spec.part0_len = sizeof(resp);
+		spec.part1     = &ext;
+		spec.part1_len = sizeof(ext);
+		(void)macrdna_peer_reply(peer, &spec);
+		return;
+	}
+	if (hdr->op == MACRDNA_OP_DISPLAY_SURFACE_FREE)
+		fd->frees++;
+	(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, 0, nullptr, 0);
+}
+
+static void *fake_srv_main(void *arg)
+{
+	FakeDaemon *fd = static_cast<FakeDaemon *>(arg);
+	struct macrdna_peer_callbacks cb;
+	std::memset(&cb, 0, sizeof(cb));
+	cb.on_request = fake_on_req;
+	(void)macrdna_peer_serve(fd->fd, nullptr, &cb, fd);
+	return nullptr;
+}
+
+static void test_client_rejects_inconsistent_stride(void)
+{
+	int sv[2];
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+	FakeDaemon fake = {sv[0], 0};
+	pthread_t th;
+	CHECK(pthread_create(&th, nullptr, fake_srv_main, &fake) == 0);
+	macrdna_disp_client_t *cli = nullptr;
+	CHECK(macrdna_disp_client_open_fd(sv[1], 5000, &cli) == 0);
+
+	/*
+	 * 0x40000001 * 4 wraps to 4 in 32 bits, so a 64-byte stride looked wide enough for a
+	 * row; in 64 bits it is far too narrow and the reply is a protocol error.
+	 */
+	struct macrdna_disp_surface s;
+	CHECK(macrdna_disp_client_surface_alloc(cli, 0x40000001u, 1, &s) == -MACRDNA_LX_EPROTO);
+	CHECK(s.surface_id == 0u && s.cpu_ptr == nullptr);
+
+	macrdna_disp_client_close(cli);
+	pthread_join(th, nullptr);
+	CHECK(fake.frees == 1); /* the rejected surface is released in the daemon */
+
+	std::printf("  [client_rejects_inconsistent_stride] PASS\n");
+}
+
 int main(void)
 {
 	test_client_round_trip();
 	test_metal_dirty_rect_blit();
-	std::printf("ALL MACRDNA DISPLAY AGENT SUITES PASSED (2/2)\n");
+	test_box_clip();
+	test_damage_coalescing();
+	test_ring_damage_accumulation();
+	test_ring_in_flight_model();
+	test_ring_in_flight_scenarios();
+	test_resolve_refresh();
+	test_client_rejects_inconsistent_stride();
+	std::printf("ALL MACRDNA DISPLAY AGENT SUITES PASSED (9/9)\n");
 	return 0;
 }
