@@ -321,6 +321,9 @@ if (( STAGE_CORE )); then
   stage_file core "$ROOT/src/macrdna_metal_hip.h"  "include/macrdna/metal_hip.h"
   stage_file core "$ROOT/src/macrdna_metal_hsa.h"  "include/macrdna/metal_hsa.h"
   stage_file core "$ROOT/src/macrdna_mlg_ext.h"    "include/macrdna/mlg_ext.h"
+  stage_file core "$ROOT/src/macrdna_discover.h"   "include/macrdna/discover.h"
+  # Zero-dependency Python discovery helper
+  stage_file core "$ROOT/scripts/macrdna_discover.py" "share/macrdna/python/macrdna_discover.py"
   # Compatibility header names referenced internally by metal.h / metal_hip.h / metal_hsa.h
   stage_file core "$ROOT/src/macrdna_metal.h"      "include/macrdna/macrdna_metal.h"
   stage_file core "$ROOT/src/macrdna_metal_ring.h" "include/macrdna/macrdna_metal_ring.h"
@@ -375,7 +378,15 @@ if has_extra "hip"; then
     rm -rf "$PREFIX/share/macrdna/rocm-sysroot"
     mkdir -p "$PREFIX/share/macrdna/rocm-sysroot/opt"
     cp -R "$ROOT/build/rocm-sysroot/opt/rocm-7.0.0" "$PREFIX/share/macrdna/rocm-sysroot/opt/"
-    ln -sf "../../../../../bin/macrdna-hipcc" "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/bin/hipcc"
+    mkdir -p "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/bin" \
+             "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/lib"
+    ln -sf "../../../../../../bin/macrdna-hipcc" "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/bin/hipcc"
+    ln -sf "../../../../../../lib/libamdhip64.dylib" "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/lib/libamdhip64.dylib"
+    ln -sf "../../../../../../lib/libamdhip64.7.dylib" "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/lib/libamdhip64.7.dylib"
+    if [[ -e "$PREFIX/lib/libhsa-runtime64.dylib" ]]; then
+      ln -sf "../../../../../../lib/libhsa-runtime64.dylib" "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/lib/libhsa-runtime64.dylib"
+      ln -sf "../../../../../../lib/libhsa-runtime64.1.dylib" "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/lib/libhsa-runtime64.1.dylib"
+    fi
     record_file hip "share/macrdna/rocm-sysroot"
   fi
 fi
@@ -410,6 +421,13 @@ if has_extra "hsa"; then
     ln -sf "libhsa-runtime64.1.dylib" "$PREFIX/lib/libhsa-runtime64.dylib"
     record_file hsa "lib/libhsa-runtime64.1.dylib"
     record_file hsa "lib/libhsa-runtime64.dylib"
+    if [[ -d "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0" ]]; then
+      mkdir -p "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/lib"
+      ln -sf "../../../../../../lib/libhsa-runtime64.dylib" "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/lib/libhsa-runtime64.dylib"
+      ln -sf "../../../../../../lib/libhsa-runtime64.1.dylib" "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/lib/libhsa-runtime64.1.dylib"
+      record_file hsa "share/macrdna/rocm-sysroot/opt/rocm-7.0.0/lib/libhsa-runtime64.dylib"
+      record_file hsa "share/macrdna/rocm-sysroot/opt/rocm-7.0.0/lib/libhsa-runtime64.1.dylib"
+    fi
   fi
 fi
 

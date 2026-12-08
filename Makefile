@@ -482,6 +482,10 @@ $(ASAN_DIR)/test_macrdna_firmware: tests/test_macrdna_firmware.c src/macrdna_fir
 $(ASAN_DIR)/test_macrdna_kfd_sysfs: tests/test_macrdna_kfd_sysfs.c src/macrdna_kfd_sysfs.c src/macrdna_kfd_sysfs.h src/macrdna_wire.h
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_kfd_sysfs.c src/macrdna_kfd_sysfs.c -o $@
+
+$(ASAN_DIR)/test_macrdna_discover: tests/test_macrdna_discover.c src/macrdna_discover.h
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_discover.c -o $@
 $(ASAN_DIR)/test_macrdna_wire: tests/test_macrdna_wire.c src/macrdna_wire.c src/macrdna_wire.h
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_wire.c src/macrdna_wire.c -lpthread -o $@
@@ -602,6 +606,7 @@ ASAN_TEST_BINS := \
 	$(ASAN_DIR)/test_macrdna_bar_trap \
 	$(ASAN_DIR)/test_macrdna_firmware \
 	$(ASAN_DIR)/test_macrdna_kfd_sysfs \
+	$(ASAN_DIR)/test_macrdna_discover \
 	$(ASAN_DIR)/test_macrdna_wire \
 	$(ASAN_DIR)/test_tinygpu_bridge_select \
 	$(ASAN_DIR)/test_macrdna_power \

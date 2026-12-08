@@ -14,8 +14,10 @@
 #   MACRDNA_VK_ICD_FILENAME
 #   MACRDNA_ROCM_PATH
 
-get_filename_component(_macrdna_cmake_dir "${CMAKE_CURRENT_LIST_FILE}" PATH)
+get_filename_component(_macrdna_cmake_file "${CMAKE_CURRENT_LIST_FILE}" REALPATH)
+get_filename_component(_macrdna_cmake_dir "${_macrdna_cmake_file}" PATH)
 get_filename_component(MACRDNA_PREFIX "${_macrdna_cmake_dir}/../../.." ABSOLUTE)
+unset(_macrdna_cmake_file)
 unset(_macrdna_cmake_dir)
 
 set(MACRDNA_VERSION "@MACRDNA_VERSION@")
