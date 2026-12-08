@@ -370,6 +370,34 @@ static int macrdna_gone(void *ctx)
 	return (cli != NULL && macrdna_client_is_gone(cli)) ? 1 : 0;
 }
 
+static int macrdna_scanout(void *ctx, const struct mlg_lx_scanout *req,
+			   struct mlg_lx_scanout_state *state, int64_t *result)
+{
+	(void)ctx;
+	if (!req || !state || !result)
+		return -MACRDNA_LX_EINVAL;
+	int err = 0;
+	struct macrdna_client *cli = ensure_client(&err);
+	if (!cli)
+		return err;
+
+	struct macrdna_lx_scanout_req wreq;
+	_Static_assert(sizeof(wreq) == sizeof(*req), "scanout req layout mismatch");
+	memcpy(&wreq, req, sizeof(wreq));
+
+	struct macrdna_lx_scanout_resp wresp;
+	memset(&wresp, 0, sizeof(wresp));
+	_Static_assert(sizeof(wresp.state) == sizeof(*state), "scanout state layout mismatch");
+	int32_t r = macrdna_client_call(cli, MACRDNA_OP_LX_SCANOUT,
+					&wreq, (uint32_t)sizeof(wreq),
+					&wresp, (uint32_t)sizeof(wresp));
+	if (r != 0)
+		return r;
+	*result = wresp.driver_result;
+	memcpy(state, &wresp.state, sizeof(*state));
+	return 0;
+}
+
 int mlg_default_transport(struct mlg_transport *out)
 {
 	if (!out)
@@ -381,6 +409,7 @@ int mlg_default_transport(struct mlg_transport *out)
 	out->mmap     = macrdna_mmap;
 	out->munmap   = macrdna_munmap;
 	out->identity = macrdna_identity;
+	out->scanout  = macrdna_scanout;
 	out->gone     = macrdna_gone;
 	return 0;
 }

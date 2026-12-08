@@ -8,6 +8,7 @@
 #include "cli/json.h"
 #include "cli/macrdna_app.h"
 #include "cli/macrdna_daemon_check.h"
+#include "cli/macrdna_display.h"
 #include "cli/macrdna_doctor.h"
 #include "cli/macrdna_gpu.h"
 #include "cli/macrdna_hipcc.h"
@@ -52,6 +53,7 @@ void print_usage()
 		"  status  [flags...]             Show live GPU sensors, VRAM, DART & clients (alias: stat)\n"
 		"  doctor  [--json]               Verify SIP, TinyGPU.app, PCIe/TB5, firmware, macrdnad, and prefix\n"
 		"  power   [show|set|reset] ...   View or set GPU power cap and OverDrive fan/acoustic limits\n"
+		"  display <status|probe|...>     Inspect or drive monitors attached to the AMD GPU\n"
 		"  gpu     <status|run|submit|...> Schedule Metal & AMD GPU workloads (FIFO + auto-yield)\n"
 		"  service <install|status|...>   Manage macOS launchd LaunchAgents\n"
 		"  logs    [service] [-n N] [-f]  View LaunchAgent logs under ~/Library/Logs/macrdna\n"
@@ -95,13 +97,50 @@ int exec_binary(const std::string &bin_path, const std::vector<std::string> &arg
 int cmd_exec(const InstallPaths &paths, const std::vector<std::string> &args)
 {
 	if (args.empty() || args[0] == "-h" || args[0] == "--help") {
-		std::printf("Usage: macrdna exec <vulkan|hip|hsa|drm> -- <command> [args...]\n");
+		std::printf(
+			"Usage: macrdna exec <vulkan|hip|hsa|drm> [options] -- <command> [args...]\n"
+			"\n"
+			"Vulkan options (before --):\n"
+			"  --output <DP-1|auto>   Present directly on an AMD GPU display connector (MLG_WSI_OUTPUT)\n"
+			"  --mode <fullscreen|windowed>\n"
+			"                         Force direct-scanout presentation mode (MLG_WSI_MODE)\n");
 		return 0;
 	}
 	const std::string &rt = args[0];
+	std::string wsi_output;
+	std::string wsi_mode;
 	size_t cmd_idx = 1u;
-	if (cmd_idx < args.size() && args[cmd_idx] == "--")
-		++cmd_idx;
+	while (cmd_idx < args.size()) {
+		if (args[cmd_idx] == "--") {
+			++cmd_idx;
+			break;
+		}
+		if (rt == "vulkan" && args[cmd_idx] == "--output") {
+			if (cmd_idx + 1u >= args.size()) {
+				std::fprintf(stderr, "macrdna exec vulkan: --output requires a connector name\n");
+				return 2;
+			}
+			wsi_output = args[cmd_idx + 1u];
+			cmd_idx += 2u;
+			continue;
+		}
+		if (rt == "vulkan" && args[cmd_idx] == "--mode") {
+			if (cmd_idx + 1u >= args.size()) {
+				std::fprintf(stderr, "macrdna exec vulkan: --mode requires fullscreen or windowed\n");
+				return 2;
+			}
+			wsi_mode = args[cmd_idx + 1u];
+			if (wsi_mode != "fullscreen" && wsi_mode != "windowed") {
+				std::fprintf(stderr,
+					     "macrdna exec vulkan: invalid --mode '%s' (expected fullscreen or windowed)\n",
+					     wsi_mode.c_str());
+				return 2;
+			}
+			cmd_idx += 2u;
+			continue;
+		}
+		break;
+	}
 	if (cmd_idx >= args.size()) {
 		std::fprintf(stderr, "macrdna exec: missing command after '%s'\n", rt.c_str());
 		return 2;
@@ -120,6 +159,23 @@ int cmd_exec(const InstallPaths &paths, const std::vector<std::string> &args)
 		}
 		::setenv("VK_ICD_FILENAMES", icd.c_str(), 0);
 		::setenv("VK_DRIVER_FILES", icd.c_str(), 0);
+		if (!wsi_output.empty())
+			::setenv("MLG_WSI_OUTPUT", wsi_output.c_str(), 1);
+		if (!wsi_mode.empty())
+			::setenv("MLG_WSI_MODE", wsi_mode.c_str(), 1);
+		/* Point SDL2/SDL3 apps at the Khronos Vulkan loader so bundled MoltenVK is bypassed. */
+		if (!std::getenv("SDL_VULKAN_LIBRARY")) {
+			static const char *const kLoaderCandidates[] = {
+				"/opt/homebrew/lib/libvulkan.1.dylib",
+				"/usr/local/lib/libvulkan.1.dylib",
+			};
+			for (const char *cand : kLoaderCandidates) {
+				if (::access(cand, R_OK) == 0) {
+					::setenv("SDL_VULKAN_LIBRARY", cand, 0);
+					break;
+				}
+			}
+		}
 	} else if (rt == "hip") {
 		std::string hip = find_hip_library(paths);
 		if (hip.empty()) {
@@ -228,6 +284,8 @@ int run_cli(int argc, char **argv)
 		return cmd_doctor(paths, args);
 	if (cmd == "power")
 		return cmd_power(paths, args);
+	if (cmd == "display")
+		return cmd_display(paths, args);
 	if (cmd == "service")
 		return cmd_service(paths, args);
 	if (cmd == "logs")

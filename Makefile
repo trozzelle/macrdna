@@ -541,6 +541,7 @@ CLI_LIB_SRCS := \
 	src/cli/json.cpp \
 	src/cli/macrdna_paths.cpp \
 	src/cli/macrdna_daemon_check.cpp \
+	src/cli/macrdna_display.cpp \
 	src/cli/macrdna_doctor.cpp \
 	src/cli/macrdna_power.cpp \
 	src/cli/macrdna_service.cpp \
@@ -609,6 +610,10 @@ $(ASAN_DIR)/macrdnad_power.o: src/macrdnad_power.c src/macrdnad_power.h src/macr
 $(ASAN_DIR)/test_macrdna_power_cli: tests/test_macrdna_power_cli.cpp $(ASAN_CLI_OBJS) $(ASAN_DIR)/macrdna_wire.o $(ASAN_DIR)/macrdna_power_config.o $(ASAN_DIR)/macrdnad_power.o
 	@mkdir -p $(ASAN_DIR)
 	$(CXX) $(ASAN_CXXFLAGS) tests/test_macrdna_power_cli.cpp $(ASAN_CLI_OBJS) $(ASAN_DIR)/macrdna_wire.o $(ASAN_DIR)/macrdna_power_config.o $(ASAN_DIR)/macrdnad_power.o -lpthread -o $@
+$(ASAN_DIR)/test_macrdna_display_cli: tests/test_macrdna_display_cli.cpp $(ASAN_CLI_OBJS) $(ASAN_DIR)/macrdna_wire.o $(ASAN_DIR)/macrdna_power_config.o
+	@mkdir -p $(ASAN_DIR)
+	$(CXX) $(ASAN_CXXFLAGS) tests/test_macrdna_display_cli.cpp $(ASAN_CLI_OBJS) $(ASAN_DIR)/macrdna_wire.o $(ASAN_DIR)/macrdna_power_config.o -lpthread -o $@
+
 ASAN_TEST_BINS := \
 	$(ASAN_DIR)/test_macrdna_slab_pool \
 	$(ASAN_DIR)/test_macrdna_bar_trap \
@@ -624,6 +629,7 @@ ASAN_TEST_BINS := \
 	$(ASAN_DIR)/test_macrdna_cli \
 	$(ASAN_DIR)/test_macrdna_gpu_state \
 	$(ASAN_DIR)/test_macrdna_gpu_cli \
+	$(ASAN_DIR)/test_macrdna_display_cli \
 	$(ASAN_DIR)/test_macrdna_power_cli
 
 test-asan: $(ASAN_TEST_BINS)
