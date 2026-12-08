@@ -214,8 +214,11 @@ static int rt_ops_stats(void *hw_ctx, struct macrdna_display_stats_wire *out)
 
 struct slab_surface_provider_ctx {
 	void *cpu_addr;
+	void (*backing_released)(void *release_ctx);
+	void *release_ctx;
 };
 
+/* Runs once the driver has destroyed the surface's buffer, possibly on a TTM worker. */
 static void slab_surface_provider_release(void *ctx)
 {
 	struct slab_surface_provider_ctx *p = (struct slab_surface_provider_ctx *)ctx;
@@ -223,18 +226,24 @@ static void slab_surface_provider_release(void *ctx)
 		return;
 	if (p->cpu_addr)
 		(void)macrdna_bridge_free_slab(p->cpu_addr);
+	/* The slab is back in the pool: only now do its bytes count as free again. */
+	if (p->backing_released)
+		p->backing_released(p->release_ctx);
 	free(p);
 }
 
 static int rt_ops_surface_alloc(void *hw_ctx, uint32_t width, uint32_t height, uint32_t stride,
-				uint64_t aligned_size, void **cpu_out, void **hw_surface_out)
+				uint64_t aligned_size,
+				void (*backing_released)(void *release_ctx), void *release_ctx,
+				void **cpu_out, void **hw_surface_out)
 {
 	struct pci_dev *pdev = (struct pci_dev *)hw_ctx;
 	void *cpu_addr = NULL;
 	uint64_t iova = 0;
 	int r = macrdna_bridge_alloc_slab((size_t)aligned_size, &cpu_addr, &iova);
+	/* The slab pool reports failure as -1, not as a Linux errno. */
 	if (r != 0 || !cpu_addr)
-		return r != 0 ? r : -MACRDNA_LX_ENOMEM;
+		return -MACRDNA_LX_ENOMEM;
 
 	struct slab_surface_provider_ctx *pctx =
 		(struct slab_surface_provider_ctx *)calloc(1, sizeof(*pctx));
@@ -242,7 +251,9 @@ static int rt_ops_surface_alloc(void *hw_ctx, uint32_t width, uint32_t height, u
 		(void)macrdna_bridge_free_slab(cpu_addr);
 		return -MACRDNA_LX_ENOMEM;
 	}
-	pctx->cpu_addr = cpu_addr;
+	pctx->cpu_addr         = cpu_addr;
+	pctx->backing_released = backing_released;
+	pctx->release_ctx      = release_ctx;
 
 	struct rt_surface_segment seg = {
 		.dma_address = iova,

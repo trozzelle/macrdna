@@ -1340,9 +1340,14 @@ int main(int argc, char **argv)
 		} else if (strcmp(argv[i], "--no-display") == 0) {
 			hcfg.enable_display = false;
 		} else if (strcmp(argv[i], "--display-surface-mib") == 0 && i + 1 < argc) {
-			unsigned long long mb = strtoull(argv[++i], NULL, 0);
-			if (mb == 0 || mb > 1024) {
-				fprintf(stderr, "[macrdnad] invalid --display-surface-mib (expected 1..1024)\n");
+			const char *a = argv[++i];
+			char *end = NULL;
+			unsigned long long mb = 0;
+			errno = 0;
+			if (a[0] >= '0' && a[0] <= '9')
+				mb = strtoull(a, &end, 10);
+			if (!end || *end != '\0' || errno != 0 || mb < 1 || mb > 1024) {
+				fprintf(stderr, "[macrdnad] invalid --display-surface-mib '%s' (expected 1..1024)\n", a);
 				return 2;
 			}
 			display_surface_budget = (uint64_t)mb << 20;
