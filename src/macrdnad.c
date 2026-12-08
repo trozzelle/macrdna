@@ -16,6 +16,7 @@
 #include "macrdnad_device.h"
 #include "macrdnad_hsa.h"
 #include "macrdnad_power.h"
+#include "macrdnad_display.h"
 #include "macrdnad_gaming.h"
 #include "tinygpu_bridge.h"
 
@@ -65,6 +66,7 @@ static struct pci_dev     *g_pdev = NULL;
 static struct rt_drm_info *g_drm_info = NULL;
 static pthread_mutex_t     g_drm_info_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct macrdnad_power *g_power = NULL;
+static struct macrdnad_display *g_display = NULL;
 static uint64_t            g_dart_ceiling_bytes = 0;
 static uint64_t            g_start_ns = 0;
 static int                 g_listen_fd = -1;
@@ -186,6 +188,7 @@ static struct rt_lx_client *ensure_lx_client(struct macrdna_conn *conn, int *err
 			pthread_mutex_unlock(&conn->lx_lock);
 			return NULL;
 		}
+		macrdnad_display_attach_client(g_display, conn->lx);
 		atomic_store_explicit(&conn->has_gpu_session, true, memory_order_release);
 		fprintf(stderr, "[macrdnad] client pid=%d (%s): created rt_lx_client\n",
 			(int)conn->peer_pid, conn->peer_comm);
@@ -580,6 +583,8 @@ static void handle_telemetry(struct macrdna_conn *conn, struct macrdna_peer *pee
 		snprintf(resp.product_name, sizeof(resp.product_name),
 			 "AMD GPU (%04x:%04x)", st.vendor_id, st.device_id);
 	}
+	if (macrdnad_display_is_enabled(g_display))
+		resp.sensor_valid_mask |= MACRDNA_SENSOR_DISPLAY_ENABLED;
 
 	/* Count and list active GPU clients (exclude telemetry-only connections) */
 	size_t pos = 0;
@@ -978,6 +983,53 @@ static void handle_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 		return;
 	}
 
+	case MACRDNA_OP_LX_SCANOUT: {
+		/*
+		 * Refuse a disabled display or a malformed request before it creates
+		 * the connection's rt_lx_client.
+		 */
+		if (!macrdnad_display_is_enabled(g_display)) {
+			(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id,
+						       -MACRDNA_LX_ENODEV, NULL, 0);
+			return;
+		}
+		if (!payload || hdr->payload_len != sizeof(struct macrdna_lx_scanout_req)) {
+			(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id,
+						       -MACRDNA_LX_EINVAL, NULL, 0);
+			return;
+		}
+		int err = 0;
+		struct rt_lx_client *lx = ensure_lx_client(conn, &err);
+		if (!lx) {
+			(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id,
+						       err ? err : -MACRDNA_LX_EBADF, NULL, 0);
+			return;
+		}
+		macrdnad_display_handle_scanout(g_display, peer, lx, hdr->req_id,
+						payload, hdr->payload_len);
+		return;
+	}
+
+	case MACRDNA_OP_DISPLAY_CTRL:
+		macrdnad_display_handle_ctrl(g_display, peer, hdr->req_id,
+					     payload, hdr->payload_len);
+		return;
+
+	case MACRDNA_OP_DISPLAY_SURFACE_ALLOC:
+		macrdnad_display_handle_surface_alloc(g_display, &g_dart_slabs, peer, conn,
+						      hdr->req_id, payload, hdr->payload_len);
+		return;
+
+	case MACRDNA_OP_DISPLAY_SURFACE_FREE:
+		macrdnad_display_handle_surface_free(g_display, peer, conn,
+						     hdr->req_id, payload, hdr->payload_len);
+		return;
+
+	case MACRDNA_OP_DISPLAY_PRESENT:
+		macrdnad_display_handle_present(g_display, peer, conn,
+						hdr->req_id, payload, hdr->payload_len);
+		return;
+
 	default:
 		if (hdr->op >= MACRDNA_OP_HSA_INFO && hdr->op < MACRDNA_OP_IMPORT_IOSURF) {
 			macrdnad_hsa_handle(peer, &g_dart_slabs, &conn->hsa, (int)conn->peer_pid,
@@ -1032,9 +1084,12 @@ static void on_peer_disconnect(struct macrdna_peer *peer, int32_t reason, void *
 	conn->lx = NULL;
 	pthread_mutex_unlock(&conn->lx_lock);
 
+	macrdnad_display_cleanup_owner(g_display, conn);
+
 	if (lx) {
 		fprintf(stderr, "[macrdnad] client pid=%d (%s) disconnected; tearing down rt_lx_client\n",
 			(int)conn->peer_pid, conn->peer_comm);
+		macrdnad_display_drain_client(g_display, lx);
 		rt_lx_client_destroy(lx);
 	}
 	if (conn->hsa) {
@@ -1241,6 +1296,9 @@ static void usage(const char *argv0)
 		"  --power-config PATH  power.json path (default: $MACRDNA_POWER_CONFIG, XDG/HOME config)\n"
 		"  --no-power-config    do not load or save power.json\n"
 		"  --no-overdrive       do not enable SMU OverDrive (disables fan/acoustic tuning)\n"
+		"  --display            enable amdgpu Display Core (DCN) and LX_SCANOUT (or $MACRDNA_DISPLAY=1)\n"
+		"  --no-display         disable Display Core (default)\n"
+		"  --display-surface-mib M  max DART memory reserved for display surfaces (default: 256 MiB)\n"
 		"  --device SEL         GPU selector: auto | index:N | pci:1002:XXXX (default: $MACRDNA_DEVICE or auto)\n"
 		"  --version            print version and build ID, then exit\n"
 		"  -h, --help           show this help\n",
@@ -1259,6 +1317,7 @@ int main(int argc, char **argv)
 	hcfg.bridge.irq_poll_us     = 50;
 	hcfg.enable_overdrive       = true;
 
+	uint64_t display_surface_budget = MACRDNA_DISPLAY_DEFAULT_SURFACE_BUDGET_BYTES;
 	uint32_t cli_power_limit_w = 0;
 	bool     use_power_config  = true;
 	const char *power_config_arg = NULL;
@@ -1268,6 +1327,9 @@ int main(int argc, char **argv)
 	const char *env_sock = getenv("MACRDNA_SOCKET");
 	if (env_sock && env_sock[0])
 		snprintf(g_sock_path, sizeof(g_sock_path), "%s", env_sock);
+	const char *env_disp = getenv("MACRDNA_DISPLAY");
+	if (env_disp && (strcmp(env_disp, "1") == 0 || strcmp(env_disp, "true") == 0))
+		hcfg.enable_display = true;
 
 	for (int i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--socket") == 0 && i + 1 < argc) {
@@ -1312,6 +1374,22 @@ int main(int argc, char **argv)
 			use_power_config = false;
 		} else if (strcmp(argv[i], "--no-overdrive") == 0) {
 			hcfg.enable_overdrive = false;
+		} else if (strcmp(argv[i], "--display") == 0) {
+			hcfg.enable_display = true;
+		} else if (strcmp(argv[i], "--no-display") == 0) {
+			hcfg.enable_display = false;
+		} else if (strcmp(argv[i], "--display-surface-mib") == 0 && i + 1 < argc) {
+			const char *a = argv[++i];
+			char *end = NULL;
+			unsigned long long mb = 0;
+			errno = 0;
+			if (a[0] >= '0' && a[0] <= '9')
+				mb = strtoull(a, &end, 10);
+			if (!end || *end != '\0' || errno != 0 || mb < 1 || mb > 1024) {
+				fprintf(stderr, "[macrdnad] invalid --display-surface-mib '%s' (expected 1..1024)\n", a);
+				return 2;
+			}
+			display_surface_budget = (uint64_t)mb << 20;
 		} else if (strcmp(argv[i], "--device") == 0 && i + 1 < argc) {
 			const char *spec = argv[++i];
 			if (macrdna_parse_device_selector(spec, &hcfg.selector) != 0) {
@@ -1380,6 +1458,15 @@ int main(int argc, char **argv)
 	if (macrdna_gpu_host_open(&hcfg, &host, NULL) != 0)
 		goto err_lock;
 	g_pdev = macrdna_gpu_host_pdev(host);
+	g_display = macrdnad_display_create(macrdnad_display_rt_ops(), g_pdev, hcfg.enable_display);
+	if (!g_display) {
+		fprintf(stderr, "[macrdnad] Failed to initialize display dispatcher\n");
+		macrdna_gpu_host_close(host);
+		goto err_lock;
+	}
+	macrdnad_display_set_surface_budget(g_display, display_surface_budget);
+	if (hcfg.enable_display)
+		fprintf(stderr, "[macrdnad] Display Core (DCN) and LX_SCANOUT enabled\n");
 
 	if (macrdnad_device_init(g_pdev) != 0) {
 		fprintf(stderr, "[macrdnad] Warning: KFD compute device unavailable (DRM-only mode)\n");
@@ -1550,6 +1637,8 @@ int main(int argc, char **argv)
 
 	rt_lx_retire_drain();
 	close_drm_info();
+	macrdnad_display_destroy(g_display);
+	g_display = NULL;
 	macrdnad_power_destroy(g_power);
 	g_power = NULL;
 	macrdnad_device_shutdown();
@@ -1572,6 +1661,8 @@ int main(int argc, char **argv)
 
 err_drm_info:
 	close_drm_info();
+	macrdnad_display_destroy(g_display);
+	g_display = NULL;
 	macrdnad_power_destroy(g_power);
 	g_power = NULL;
 	macrdnad_device_shutdown();
