@@ -15,7 +15,7 @@ Opt-in recipe that stages pinned **DXVK** v2.6.1 (Direct3D 8/9/10/11 → Vulkan)
    macrdna daemon --gaming            # present on the Mac screen through the Metal WSI
    macrdna daemon --gaming --display  # scan out directly on a monitor wired to the AMD GPU
    ```
-3. Install CrossOver or Wine (`brew install --cask wine-stable` or CrossOver.app) and `zstd` (`brew install zstd`), which unpacks the vkd3d-proton archive.
+3. Install CrossOver or Wine (`brew install --cask wine-stable` or CrossOver.app), `zstd` (`brew install zstd`), which unpacks the vkd3d-proton archive, and `cmake` (`brew install cmake`) with the Xcode command line tools, which build the Vulkan loader (skip that step with `--no-vulkan-loader`).
 
 ## Install & Run
 
@@ -30,7 +30,9 @@ CX_BOTTLE=Steam macrdna app run gaming -- game.exe   # an existing CrossOver bot
 
 ## What the installer does
 
-- Downloads both archives and checks them against pinned SHA-256 digests before extracting; a cached archive is checked the same way. Use `MACRDNA_DXVK_URL` / `MACRDNA_DXVK_SHA256` and `MACRDNA_VKD3D_URL` / `MACRDNA_VKD3D_SHA256` together to install from a mirror.
+- Downloads the DXVK, vkd3d-proton, Vulkan-Headers and Vulkan-Loader archives and checks them against pinned SHA-256 digests before extracting; a cached archive is checked the same way. Use `MACRDNA_DXVK_URL` / `MACRDNA_DXVK_SHA256`, `MACRDNA_VKD3D_URL` / `MACRDNA_VKD3D_SHA256`, `MACRDNA_VULKAN_HEADERS_URL` / `MACRDNA_VULKAN_HEADERS_SHA256` and `MACRDNA_VULKAN_LOADER_URL` / `MACRDNA_VULKAN_LOADER_SHA256` together to install from a mirror.
+- Builds the pinned Khronos Vulkan-Loader v1.4.363.0 for `arm64` and `x86_64` and combines the slices into a universal `<prefix>/apps/gaming/lib/libvulkan.1.dylib` (install name `@rpath/libvulkan.1.dylib`, ad-hoc signed, with a `libvulkan.dylib` link). The deployment target is `MACOS_MIN_VERSION` (default `MACOSX_DEPLOYMENT_TARGET`, else 15.0). `--no-vulkan-loader` skips this step and the `cmake` requirement.
+- Builds and unpacks everything in a scratch directory first and only then moves it into `<prefix>/apps/gaming/`, so a failed Vulkan loader build or a bad archive leaves a fresh prefix untouched and an existing installation intact. `--no-vulkan-loader` also removes a `libvulkan.1.dylib` and `libvulkan.dylib` staged by an earlier run, so a bundled loader does not keep overriding the system or SDK loader.
 - Writes the `macrdna-wine` launcher to `<prefix>/apps/gaming/bin/`.
 
 ## What the launcher does
@@ -43,6 +45,8 @@ CX_BOTTLE=Steam macrdna app run gaming -- game.exe   # an existing CrossOver bot
 
 Without `--bottle` the default `~/.wine` prefix is used only once Wine has created it.
 
+Standard Wine (not CrossOver) gets `<prefix>/apps/gaming/lib` at the front of `DYLD_FALLBACK_LIBRARY_PATH` when the staged loader exists, so it resolves the universal Khronos loader ahead of an `arm64`-only `/opt/homebrew/lib/libvulkan.1.dylib`. Under System Integrity Protection (SIP), macOS drops `DYLD_*` variables when it starts a `#!/bin/sh` or `#!/usr/bin/env` script, so point `--wine` / `MACRDNA_WINE_BIN` directly at the Mach-O `wine` or `wine64` binary, not at a wrapper script, to keep `DYLD_FALLBACK_LIBRARY_PATH`.
+
 ### CrossOver
 
 CrossOver's `wine` ignores `WINEPREFIX` and discards `WINEDLLOVERRIDES`, so when `cxbottle` sits next to the `wine` in use the launcher drives CrossOver through its own options instead:
@@ -51,4 +55,6 @@ CrossOver's `wine` ignores `WINEPREFIX` and discards `WINEDLLOVERRIDES`, so when
 - `CX_BOTTLE=<name>` selects an existing bottle by name, looked up in `CX_BOTTLE_PATH` (default `~/Library/Application Support/CrossOver/Bottles`); an absolute path works too. `--bottle` wins when both are given.
 - With neither, CrossOver's `default` bottle is used, and the DLLs are staged only once it exists.
 
-The game then starts as `wine --bottle <bottle> --dll <overrides> -- <args>`: `--bottle` is left out for the default bottle, and the caller's `WINEDLLOVERRIDES` stays in `--dll`.
+The game then starts as `wine --bottle <bottle> --dll <overrides> --env <environment> -- <args>`: `--bottle` is left out for the default bottle, and the caller's `WINEDLLOVERRIDES` stays in `--dll`.
+
+CrossOver loads the Vulkan loader into its `wineloader`, so the launcher looks for a `libvulkan.1.dylib` with that architecture (`x86_64`, unless the `wineloader` next to `wine` has only an `arm64` slice) and passes `CX_GRAPHICS_BACKEND=wined3d` and `CX_LIBVULKAN=<loader>` in `--env`. The backend is `wined3d` because CrossOver's `win32u.so` honors `CX_LIBVULKAN` only under the `wined3d` graphics backend; `dxvk`, `d3dmetal` and `dxmt` make it force MoltenVK (`libMoltenVK.dylib`) or D3DMetal instead. Direct3D 8-12 still runs on the staged native DXVK and vkd3d-proton DLLs, which `--dll ...=n,b` keeps ahead of CrossOver's built-in Direct3D, so `wined3d` only supplies the Vulkan loader path. CrossOver applies `--env` after it reads the bottle's `cxbottle.conf`, so this overrides a per-bottle `CX_GRAPHICS_BACKEND` (such as `d3dmetal`) without changing the bottle. The loader is the first one with the right slice among `<prefix>/apps/gaming/lib`, `<prefix>/lib`, `$VULKAN_SDK/lib`, `/usr/local/lib` and `/opt/homebrew/lib`; when none qualifies the launcher warns that CrossOver falls back to MoltenVK. A `CX_GRAPHICS_BACKEND` or `CX_LIBVULKAN` in the caller's environment is used as given (a `CX_GRAPHICS_BACKEND` other than `wined3d`, such as `dxvk` or `d3dmetal`, makes CrossOver ignore `CX_LIBVULKAN`), and a `CX_ENV` is appended last, so it still overrides both.
