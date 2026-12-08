@@ -95,6 +95,8 @@ macrdna exec vulkan -- vulkaninfo --summary
 
 Compute and offscreen rendering are supported; there is no display scanout.
 
+> **Note for `ggml-vulkan` engines (`llama.cpp`, `stable-diffusion.cpp`, `whisper.cpp`):** macOS has no Resizable BAR API, so the host-visible BAR0 aperture is capped at 256 MiB. When running stock `ggml-vulkan` builds directly against models with tensors larger than 256 MiB, export `GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM=1` so weight uploads stage via DMA rather than failing with `vk::Device::mapMemory: ErrorMemoryMapFailed` (`macrdna app run llama` sets this automatically).
+
 ## HIP 7 and `hipcc`
 
 `libamdhip64.dylib` is a native macOS HIP 7 runtime. Applications either link `macrdna::hip` or `dlopen` the library (`MACRDNA_HIP_LIB` points at it). Device code is compiled to HSACO objects by `macrdna-hipcc`:
