@@ -18,13 +18,13 @@ The macrdna SDK is the installed prefix (`~/.local/macrdna` for `install.sh`, `/
 │   ├── pkgconfig/              macrdna-metal.pc · macrdna-drm.pc · macrdna-hip.pc · macrdna-hsa.pc
 │   └── cmake/macrdna/macrdnaConfig.cmake
 ├── include/
-│   ├── macrdna/                wire.h · metal.h · metal_ring.h · metal_hip.h · metal_hsa.h · mlg_ext.h
+│   ├── macrdna/                discover.h · wire.h · metal.h · metal_ring.h · metal_hip.h · metal_hsa.h · mlg_ext.h
 │   ├── libdrm/                 libdrm and libdrm_amdgpu headers
 │   └── macrdna-uapi/           Linux DRM/KFD UAPI headers
 ├── apps/<app>/bin/             opt-in recipe binaries (llama, sd, loom)
 └── share/
     ├── vulkan/icd.d/radeon_icd.json
-    └── macrdna/                VERSION · install.json · licenses/ · patches/ · firmware/amdgpu/ · rocm-sysroot/
+    └── macrdna/                VERSION · install.json · licenses/ · patches/ · python/ · firmware/amdgpu/ · rocm-sysroot/
 ```
 
 Prebuilt releases and default `./install.sh` source builds stage RADV, HIP 7, and HSA (`--no-radv`, `--no-hip`, `--no-hsa` skip individual runtimes). The `.pc` files for runtimes that are not installed are not generated.
@@ -37,7 +37,7 @@ Every SDK consumer except `macrdna-stat`, `macrdna-hipcc`, and the static helper
 eval "$(macrdna sdk env)"
 ```
 
-exports `MACRDNA_HOME`, `MACRDNA_SOCKET`, `PKG_CONFIG_PATH`, `CMAKE_PREFIX_PATH`, and (when installed) `VK_ICD_FILENAMES`, `ROCM_PATH`, and `MACRDNA_HIP_LIB` for the current prefix. `macrdna sdk prefix` prints just the prefix. Values you already exported for the same variables are the ones to keep in mind when mixing prefixes.
+exports `MACRDNA_HOME`, `MACRDNA_SOCKET`, `PKG_CONFIG_PATH`, `CMAKE_PREFIX_PATH`, and (when installed) `VK_ICD_FILENAMES`, `ROCM_PATH`, `MACRDNA_HIP_LIB`, and `MACRDNA_HSA_LIB` for the current prefix. `macrdna sdk prefix` prints just the prefix, and `macrdna sdk info [--json]` reports resolved paths, discovery registrations, and live daemon status. Values you already exported for the same variables are the ones to keep in mind when mixing prefixes.
 
 ## pkg-config
 
@@ -81,15 +81,16 @@ Imported targets: `macrdna::metal`, `macrdna::drm`, and, when installed, `macrdn
 
 ## Vulkan
 
+Installing macrdna via `.pkg`, Homebrew, `install.sh`, or `macrdna setup` registers a `macrdna_radeon_icd.json` manifest in the Khronos Vulkan Loader search path (`/usr/local/share/vulkan/icd.d`, Homebrew's `share/vulkan/icd.d`, or `~/.local/share/vulkan/icd.d`). Plain Vulkan applications (CLI and GUI) enumerate the AMD GPU alongside MoltenVK whenever `macrdnad` is running, and degrade cleanly when `macrdnad` is stopped or unplugged:
+
 ```sh
-macrdna exec vulkan -- vulkaninfo --summary
+vulkaninfo --summary
 ```
 
-`macrdna exec vulkan` points the Vulkan loader at the RADV ICD only (`VK_DRIVER_FILES` and `VK_ICD_FILENAMES`), so MoltenVK is not used, and sets `MACRDNA_SOCKET`. To do the same by hand:
+To hide MoltenVK and target RADV exclusively, wrap the command with `macrdna exec vulkan` (which sets `VK_DRIVER_FILES` and `VK_ICD_FILENAMES` to the prefix's `radeon_icd.json` and exports `MACRDNA_SOCKET`):
 
 ```sh
-export VK_DRIVER_FILES="$(macrdna sdk prefix)/share/vulkan/icd.d/radeon_icd.json"
-export VK_ICD_FILENAMES="$VK_DRIVER_FILES"
+macrdna exec vulkan -- vulkaninfo --summary
 ```
 
 Compute and offscreen rendering are supported; there is no display scanout.
@@ -139,6 +140,89 @@ macrdna_metal_hip_alloc(ctx, &fns, 1u << 20, 0, &buf);
 macrdna_metal_buf_destroy(buf);
 macrdna_metal_ctx_destroy(ctx);
 ```
+
+## Integrating Third-Party Engines
+
+Third-party C/C++, Rust, and Python engines can locate an active macrdna installation without shelling out or hardcoding install paths.
+
+### Standard build-system discovery (CMake and `pkg-config`)
+
+- **Homebrew and `.pkg` installs** expose `macrdna-*.pc` in `<brew>/lib/pkgconfig` or `/usr/local/lib/pkgconfig`, and symlink `macrdnaConfig.cmake` into `<brew>/lib/cmake/macrdna/` or `/usr/local/lib/cmake/macrdna/`. `macrdnaConfig.cmake` resolves `CMAKE_CURRENT_LIST_FILE` via `REALPATH`, so `find_package(macrdna)` and `pkg-config macrdna-metal` work without setting `CMAKE_PREFIX_PATH` or `PKG_CONFIG_PATH`.
+- **Prefix installs (`install.sh`):** run `eval "$(macrdna sdk env)"` or pass `-DCMAKE_PREFIX_PATH="$(macrdna sdk prefix)"`.
+
+### Self-contained `$ROCM_PATH`
+
+When HIP 7 is installed, `<prefix>/share/macrdna/rocm-sysroot/opt/rocm-7.0.0` provides `include/`, `amdgcn/bitcode/`, and `lib/` symlinks to `libamdhip64.dylib` (and `libhsa-runtime64.dylib` when HSA is installed). macrdna never creates or modifies `/opt/rocm` automatically.
+
+### Canonical discovery pointer (`sdk.json`)
+
+`macrdna sdk register` (run automatically by `install.sh`, the release installer, and `macrdna setup`) writes `~/.config/macrdna/sdk.json`; `.pkg` installs also stage `/Library/Application Support/macrdna/sdk.json`. Both follow `schema_version: 1`:
+
+```json
+{
+  "schema_version": 1,
+  "version": "0.2.0",
+  "prefix": "/opt/macrdna",
+  "socket": "/tmp/macrdnad.sock",
+  "vk_icd": "/opt/macrdna/share/vulkan/icd.d/radeon_icd.json",
+  "rocm_path": "/opt/macrdna/share/macrdna/rocm-sysroot/opt/rocm-7.0.0",
+  "hipcc": "/opt/macrdna/bin/macrdna-hipcc",
+  "pkgconfig_dir": "/opt/macrdna/lib/pkgconfig",
+  "cmake_dir": "/opt/macrdna/lib/cmake/macrdna",
+  "libs": {
+    "vulkan": "/opt/macrdna/lib/libvulkan_radeon.dylib",
+    "hip": "/opt/macrdna/lib/libamdhip64.dylib",
+    "hsa": "/opt/macrdna/lib/libhsa-runtime64.dylib",
+    "drm": "/opt/macrdna/lib/libmlg_drm.dylib",
+    "drm_compat": "/opt/macrdna/lib/libdrm_mlg.dylib",
+    "metal": "/opt/macrdna/lib/libmacrdna_metal.dylib"
+  }
+}
+```
+
+Fields for uninstalled optional runtimes are omitted.
+
+### C / C++ / Rust FFI dynamic discovery (`<macrdna/discover.h>`)
+
+`<macrdna/discover.h>` is a zero-dependency MIT-licensed C11/C++ header (`include/macrdna/discover.h`) that resolves in order:
+
+1. Environment overrides (`MACRDNA_HOME`, `MACRDNA_SOCKET`, `MACRDNA_HIP_LIB`, `MACRDNA_HSA_LIB`, `MACRDNA_ROCM_PATH`, `VK_DRIVER_FILES` / `VK_ICD_FILENAMES`)
+2. `~/.config/macrdna/sdk.json`
+3. `/Library/Application Support/macrdna/sdk.json`
+4. Well-known prefixes (`/opt/macrdna`, `/opt/homebrew/opt/macrdna/libexec`, `/usr/local/opt/macrdna/libexec`, `~/.local/macrdna`)
+
+```c
+#include <dlfcn.h>
+#include <macrdna/discover.h>
+#include <stdio.h>
+
+int main(void) {
+    struct macrdna_discovery d;
+    if (macrdna_discover(&d) != 0)
+        return 1;
+    if (d.hip_lib[0] != '\0' && macrdna_discover_daemon_online(d.socket_path)) {
+        void *hip = dlopen(d.hip_lib, RTLD_NOW | RTLD_GLOBAL);
+        printf("Loaded HIP from %s (%p)\n", d.hip_lib, hip);
+    }
+    return 0;
+}
+```
+
+Rust crates can read `~/.config/macrdna/sdk.json` and `/Library/Application Support/macrdna/sdk.json` directly with `serde_json` or bind `<macrdna/discover.h>` via `bindgen` / `cc`.
+
+### Python discovery (`macrdna_discover.py`)
+
+`<prefix>/share/macrdna/python/macrdna_discover.py` is a pure-stdlib Python 3.8+ module implementing the same 4-tier discovery order:
+
+```python
+import macrdna_discover
+
+inst = macrdna_discover.discover()
+if inst and macrdna_discover.is_daemon_online(inst.socket_path):
+    hip = macrdna_discover.load_hip(inst)
+```
+
+It can also be invoked as a CLI (`python3 <prefix>/share/macrdna/python/macrdna_discover.py --json`).
 
 ## Compatibility
 

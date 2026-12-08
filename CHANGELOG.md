@@ -4,6 +4,13 @@ All notable changes to macrdna are documented here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Added
+- **Automatic Vulkan & third-party engine SDK discovery:**
+  - Zero-dependency C11/C++ `<macrdna/discover.h>` header (`include/macrdna/discover.h`) and pure-stdlib Python `macrdna_discover.py` (`share/macrdna/python/macrdna_discover.py`) implementing 4-tier discovery (env overrides → `~/.config/macrdna/sdk.json` → `/Library/Application Support/macrdna/sdk.json` → well-known prefixes) plus non-blocking daemon liveness probes.
+  - Symlink-safe `macrdnaConfig.cmake` (`REALPATH` resolution) and self-contained `$ROCM_PATH/lib` relative symlinks (`libamdhip64*.dylib`, `libhsa-runtime64*.dylib`) without touching `/opt/rocm`.
+  - CLI discovery commands (`macrdna sdk info [--json]`, `macrdna sdk register [--no-vulkan] [--force]`, `macrdna sdk unregister [--all]`, and `MACRDNA_HSA_LIB` in `macrdna sdk env`), integrated into `macrdna setup [--no-register]`, `macrdna runtime install|remove`, `macrdna doctor` (`vulkan_discovery`), and `macrdna uninstall`.
+  - Automatic Vulkan ICD (`macrdna_radeon_icd.json`), `pkg-config`, CMake, and `sdk.json` registrations across `.pkg`, Homebrew, `install.sh`, and `scripts/install-release.sh` (with `--no-register` opt-out and duplicate-ICD prevention), plus an **Integrating Third-Party Engines** guide in `docs/SDK.md`.
+
 ### Changed
 - **Documentation & licensing notices:** updated `README.md` install examples to `v0.2.0`, clarified Developer ID signing and Apple notarization status, updated `THIRD_PARTY_LICENSES.md` to cover `.pkg` installers and include a GPL-2.0 §3(b) corresponding-source offer, and synced Markdown documentation with the current CLI and SDK.
 
