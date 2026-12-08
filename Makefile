@@ -265,7 +265,7 @@ build/macrdnad_power.o: src/macrdnad_power.c src/macrdnad_power.h src/macrdna_po
 build/macrdnad_power_hw.o: src/macrdnad_power_hw.c src/macrdnad_power.h src/macrdna_wire.h
 	@mkdir -p build
 	$(CC) $(MOD_CFLAGS) -c src/macrdnad_power_hw.c -o $@
-build/macrdnad_gaming.o: src/macrdnad_gaming.c src/macrdnad_gaming.h
+build/macrdnad_gaming.o: src/macrdnad_gaming.c src/macrdnad_gaming.h src/macrdna_slab_pool.h
 	@mkdir -p build
 	$(CC) $(MOD_CFLAGS) -c src/macrdnad_gaming.c -o $@
 
@@ -518,9 +518,25 @@ $(ASAN_DIR)/test_macrdna_power: tests/test_macrdna_power.c src/macrdna_power_con
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_power.c src/macrdna_power_config.c src/macrdnad_power.c src/macrdna_wire.c -lpthread -o $@
 
-$(ASAN_DIR)/test_macrdna_gaming_drm: tests/test_macrdna_gaming_drm.c src/macrdnad_gaming.c src/macrdna_slab_pool.c src/macrdnad_gaming.h src/macrdna_slab_pool.h
+# Gaming DRM suite: the AMDGPU_INFO budget clamps, plus macrdna_mlg_sync_file_watch() driven through
+# libmlg_drm's own sources and a mock transport (the macrdna transport is linked for its extensions;
+# its default transport is never opened).
+GAMING_DRM_ASAN_CFLAGS := $(ASAN_CFLAGS) -DMLG_LX_CLIENT_BUILD \
+	-I$(MLG_DIR)/libmlg_drm/include \
+	-I$(MLG_DIR)/libmlg_drm/compat \
+	-I$(MLG_DIR)/libmlg_drm/src \
+	-I$(LINUX_DIR)/include/uapi \
+	-idirafter $(MLG_INC)
+GAMING_DRM_ASAN_SRCS := tests/test_macrdna_gaming_drm.c \
+	src/macrdnad_gaming.c src/macrdna_slab_pool.c \
+	src/mlg_transport_macrdna.c src/macrdna_wire.c src/macrdna_bar_trap.c src/macrdna_kfd_sysfs.c \
+	$(MLG_DIR)/libmlg_drm/src/mlg_drm.c \
+	$(MLG_DIR)/linuxu/src/amdgpu-rt/lx_frame.c \
+	$(MLG_DIR)/linuxu/src/amdgpu-rt/lx_describe.c
+
+$(ASAN_DIR)/test_macrdna_gaming_drm: $(GAMING_DRM_ASAN_SRCS) src/macrdnad_gaming.h src/macrdna_slab_pool.h src/macrdna_mlg_ext.h src/macrdna_wire.h src/macrdna_bar_trap.h src/macrdna_kfd_sysfs.h | $(MLG_LINUX_READY)
 	@mkdir -p $(ASAN_DIR)
-	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_gaming_drm.c src/macrdnad_gaming.c src/macrdna_slab_pool.c -lpthread -o $@
+	$(CC) $(GAMING_DRM_ASAN_CFLAGS) $(GAMING_DRM_ASAN_SRCS) -lpthread -o $@
 
 $(ASAN_DIR)/macrdna_metal_ring.o: src/macrdna_metal_ring.c src/macrdna_metal_ring.h
 	@mkdir -p $(ASAN_DIR)

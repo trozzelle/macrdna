@@ -26,9 +26,37 @@ int   macrdna_mlg_munmap(void *addr, size_t length);
 /* Like mlg_ioctl(), plus SYNC_IOC_FILE_INFO emulation on driver sync_file fds. */
 int   macrdna_mlg_ioctl(int fd, uint32_t linux_cmd, void *arg);
 
-/* Arm a non-blocking background waiter on a driver sync_file fd: writes 1 byte
- * to wake_write_fd (taking ownership and closing wake_write_fd on completion)
- * once the GPU fence signals so POSIX poll()/select()/kqueue() on the peer fd wakes. */
+/* Arm a background watch on the driver sync_file descriptor driver_sync_fd, so that
+ * poll()/select()/kqueue() on the peer of wake_write_fd (the read end of a pipe or
+ * socketpair) wakes when the GPU fence signals.
+ *
+ * The fence is imported into a driver syncobj before this returns: a bad
+ * driver_sync_fd fails here, and after a 0 return the caller may close
+ * driver_sync_fd at once, because the watch keeps its own reference to the fence.
+ *
+ * When the watch ends the library closes wake_write_fd, so the reader sees:
+ *   - fence signaled: one byte (value 1), then EOF
+ *   - timeout_ns elapsed first, or the watch could not complete (the driver
+ *     restarted or failed): EOF with no byte
+ * A caller MUST therefore check read(read_fd, &b, 1) == 1 to tell a signaled fence
+ * from a timeout. If the reader closes its end first, the watch is dropped without
+ * waiting for the fence.
+ *
+ * Ownership: wake_write_fd transfers to the library only when this returns 0. The
+ * library then writes to it and closes it, and the caller must not use or close it
+ * again. On -1 the caller keeps both descriptors, nothing is armed, and errno says
+ * why: EINVAL for a negative descriptor or a driver_sync_fd the driver rejects, the
+ * fcntl(F_SETNOSIGPIPE) error (EBADF for a closed descriptor) for a wake_write_fd
+ * that cannot be used, ENOMEM, or the error of the failed driver call (ENODEV when
+ * no driver is running).
+ *
+ * timeout_ns is relative: 0 looks at the fence once, UINT64_MAX never times out.
+ *
+ * All watches of a process share one lazily started thread and one blocking driver
+ * wait, so any number of watches uses at most one of the driver's MLG_LX_MAX_ASYNC
+ * concurrent blocking calls. A fence armed while a wait is in flight joins the next
+ * wait. Waits last at most about 25 ms, which is also how promptly a timeout or a
+ * closed read end is noticed. */
 int   macrdna_mlg_sync_file_watch(int driver_sync_fd, int wake_write_fd, uint64_t timeout_ns);
 
 /* Fetch MACRDNA_OP_LX_KFD_TOPOLOGY from macrdnad and materialize a temp sysfs

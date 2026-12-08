@@ -16,6 +16,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -23,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <linux/types.h>
@@ -580,6 +582,43 @@ int macrdna_mlg_munmap(void *addr, size_t length)
 	return -1;
 }
 
+/* Linux CLOCK_MONOTONIC time: the clock of every DRM wait deadline. */
+static uint64_t monotonic_ns(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+static void sync_destroy(int dev, uint32_t handle)
+{
+	struct drm_syncobj_destroy ds = { .handle = handle };
+	(void)mlg_ioctl(dev, DRM_IOCTL_SYNCOBJ_DESTROY, &ds);
+}
+
+/* Import the fence of the driver sync_file sync_fd into a new syncobj of dev.
+ * Returns 0 with *handle, or -1 with errno set and no syncobj left behind. */
+static int sync_import(int dev, int sync_fd, uint32_t *handle)
+{
+	struct drm_syncobj_create cr = {0};
+	if (mlg_ioctl(dev, DRM_IOCTL_SYNCOBJ_CREATE, &cr) != 0)
+		return -1;
+
+	struct drm_syncobj_handle imp = {
+		.handle = cr.handle,
+		.flags  = DRM_SYNCOBJ_FD_TO_HANDLE_FLAGS_IMPORT_SYNC_FILE,
+		.fd     = sync_fd,
+	};
+	if (mlg_ioctl(dev, DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE, &imp) != 0) {
+		int e = errno;
+		sync_destroy(dev, cr.handle);
+		errno = e;
+		return -1;
+	}
+	*handle = cr.handle;
+	return 0;
+}
+
 static int emulate_sync_file_info(int sync_fd, struct sync_file_info *info)
 {
 	if (!info) {
@@ -590,41 +629,24 @@ static int emulate_sync_file_info(int sync_fd, struct sync_file_info *info)
 	if (dev < 0)
 		return -1;
 
-	struct drm_syncobj_create cr = {0};
-	int r = mlg_ioctl(dev, DRM_IOCTL_SYNCOBJ_CREATE, &cr);
-	if (r != 0) {
+	uint32_t handle = 0;
+	if (sync_import(dev, sync_fd, &handle) != 0) {
 		int e = errno;
-		(void)mlg_close(dev);
-		errno = e;
-		return -1;
-	}
-
-	struct drm_syncobj_handle imp = {
-		.handle = cr.handle,
-		.flags  = DRM_SYNCOBJ_FD_TO_HANDLE_FLAGS_IMPORT_SYNC_FILE,
-		.fd     = sync_fd,
-	};
-	r = mlg_ioctl(dev, DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE, &imp);
-	if (r != 0) {
-		int e = errno;
-		struct drm_syncobj_destroy ds = { .handle = cr.handle };
-		(void)mlg_ioctl(dev, DRM_IOCTL_SYNCOBJ_DESTROY, &ds);
 		(void)mlg_close(dev);
 		errno = e;
 		return -1;
 	}
 
 	struct drm_syncobj_wait w = {
-		.handles       = (uintptr_t)&cr.handle,
+		.handles       = (uintptr_t)&handle,
 		.timeout_nsec  = 0,
 		.count_handles = 1,
 		.flags         = DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL,
 	};
-	r = mlg_ioctl(dev, DRM_IOCTL_SYNCOBJ_WAIT, &w);
+	int r = mlg_ioctl(dev, DRM_IOCTL_SYNCOBJ_WAIT, &w);
 	int wait_err = (r == 0) ? 0 : errno;
 
-	struct drm_syncobj_destroy ds = { .handle = cr.handle };
-	(void)mlg_ioctl(dev, DRM_IOCTL_SYNCOBJ_DESTROY, &ds);
+	sync_destroy(dev, handle);
 	(void)mlg_close(dev);
 
 	if (wait_err != 0 && wait_err != ETIME && wait_err != ETIMEDOUT) {
@@ -655,53 +677,229 @@ int macrdna_mlg_ioctl(int fd, uint32_t linux_cmd, void *arg)
 	return mlg_ioctl(fd, linux_cmd, arg);
 }
 
-struct sync_watch_ctx {
-	int      driver_sync_fd;
-	int      wake_write_fd;
-	uint64_t timeout_ns;
+/* ------------------------------------------------------------------------- */
+/* sync_file watches: one thread and one driver wait serve every armed watch  */
+/* ------------------------------------------------------------------------- */
+
+/* The longest one DRM_IOCTL_SYNCOBJ_WAIT blocks. A watch armed while a wait is
+ * in flight joins the next wait, so this also bounds how late a new fence is
+ * first waited on, an expired deadline is noticed and an early reader close is
+ * reaped. */
+#define SYNC_WATCH_SLICE_NS (25ULL * 1000000ULL)
+/* Pause after a wait fails for a reason other than a timeout, so the watcher
+ * never spins on a driver that keeps refusing. */
+#define SYNC_WATCH_RETRY_NS (2L * 1000000L)
+
+struct sync_watch {
+	uint32_t handle;        /* syncobj on the shared watch device */
+	int      wake_write_fd; /* the reader's pipe, owned by the watch until it ends */
+	uint64_t deadline_ns;   /* CLOCK_MONOTONIC; UINT64_MAX never expires */
 };
 
-static void *sync_file_watch_thread(void *arg)
+/* All armed watches share one render-node descriptor and one thread, started
+ * with the first watch, that waits on every syncobj at once. The driver admits
+ * MLG_LX_MAX_ASYNC (16) blocking calls per client, so a thread per watch would
+ * take the application's slots; this takes one, however many watches are armed.
+ * Only the watcher removes a watch; registrations append. */
+static struct {
+	pthread_mutex_t    lock;
+	pthread_cond_t     armed;   /* a watch was added */
+	int                dev;     /* the shared descriptor, -1 until first used */
+	bool               started; /* the watcher thread exists */
+	struct sync_watch *watch;
+	size_t             count, cap;
+} g_sync = {
+	.lock  = PTHREAD_MUTEX_INITIALIZER,
+	.armed = PTHREAD_COND_INITIALIZER,
+	.dev   = -1,
+};
+
+/* g_sync.lock held. End watch i and remove it: the reader gets a wake byte if
+ * its fence signaled, then EOF in every case, and the syncobj is destroyed. */
+static void sync_watch_end(size_t i, bool signaled)
 {
-	struct sync_watch_ctx *ctx = (struct sync_watch_ctx *)arg;
-	int dev = mlg_open("/dev/dri/renderD128", O_RDWR);
-	if (dev >= 0) {
-		struct drm_syncobj_create cr = { .flags = 0 };
-		if (mlg_ioctl(dev, DRM_IOCTL_SYNCOBJ_CREATE, &cr) == 0) {
-			struct drm_syncobj_handle imp = {
-				.handle = cr.handle,
-				.flags  = DRM_SYNCOBJ_FD_TO_HANDLE_FLAGS_IMPORT_SYNC_FILE,
-				.fd     = ctx->driver_sync_fd,
-			};
-			if (mlg_ioctl(dev, DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE, &imp) == 0) {
-				struct timespec ts;
-				clock_gettime(CLOCK_MONOTONIC, &ts);
-				uint64_t now = (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
-				int64_t deadline = (ctx->timeout_ns >= (uint64_t)INT64_MAX - now)
-							   ? INT64_MAX
-							   : (int64_t)(now + ctx->timeout_ns);
-				struct drm_syncobj_wait w = {
-					.handles       = (uintptr_t)&cr.handle,
-					.timeout_nsec  = deadline,
-					.count_handles = 1,
-					.flags         = DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL,
-				};
-				int wr = mlg_ioctl(dev, DRM_IOCTL_SYNCOBJ_WAIT, &w);
-				if (wr == 0) {
-					(void)fcntl(ctx->wake_write_fd, F_SETNOSIGPIPE, 1);
-					uint8_t byte = 1u;
-					ssize_t n = write(ctx->wake_write_fd, &byte, 1);
-					(void)n;
-				}
-			}
-			struct drm_syncobj_destroy ds = { .handle = cr.handle };
-			(void)mlg_ioctl(dev, DRM_IOCTL_SYNCOBJ_DESTROY, &ds);
-		}
-		(void)mlg_close(dev);
+	const struct sync_watch w = g_sync.watch[i];
+	memmove(&g_sync.watch[i], &g_sync.watch[i + 1],
+		(g_sync.count - i - 1) * sizeof(g_sync.watch[0]));
+	g_sync.count--;
+
+	if (signaled) {
+		const uint8_t byte = 1u;
+		ssize_t n;
+		do {
+			n = write(w.wake_write_fd, &byte, 1);
+		} while (n < 0 && errno == EINTR); /* EPIPE: the reader just left, nothing to wake */
 	}
-	close(ctx->wake_write_fd);
-	free(ctx);
+	(void)close(w.wake_write_fd);
+	sync_destroy(g_sync.dev, w.handle);
+}
+
+/* g_sync.lock held. A reader that closed its end before the fence signaled has
+ * nobody left to wake: end its watch now instead of waiting the fence out. */
+static void sync_watch_reap_readers(void)
+{
+	for (size_t i = 0; i < g_sync.count;) {
+		struct pollfd p = { .fd = g_sync.watch[i].wake_write_fd, .events = POLLOUT };
+		if (poll(&p, 1, 0) > 0 && (p.revents & (POLLHUP | POLLERR)))
+			sync_watch_end(i, false);
+		else
+			i++;
+	}
+}
+
+/* g_sync.lock held. End, without a wake byte, every watch past its deadline. */
+static void sync_watch_expire(uint64_t now)
+{
+	for (size_t i = 0; i < g_sync.count;) {
+		if (g_sync.watch[i].deadline_ns <= now)
+			sync_watch_end(i, false);
+		else
+			i++;
+	}
+}
+
+/* One non-blocking look at a syncobj: 0 once its fence has signaled, else the
+ * errno (ETIME while it is pending). Restarts after EINTR. */
+static int sync_poll(int dev, uint32_t handle)
+{
+	struct drm_syncobj_wait one = {
+		.handles       = (uintptr_t)&handle,
+		.timeout_nsec  = 0,
+		.count_handles = 1,
+	};
+	for (;;) {
+		if (mlg_ioctl(dev, DRM_IOCTL_SYNCOBJ_WAIT, &one) == 0)
+			return 0;
+		if (errno != EINTR)
+			return errno;
+	}
+}
+
+/* g_sync.lock held. Settle each watch on its own with non-blocking looks, which
+ * take no async slot: a signaled fence wakes its reader, a syncobj the driver
+ * rejects ends, and so does an expired deadline. */
+static void sync_watch_settle(uint64_t now)
+{
+	for (size_t i = 0; i < g_sync.count;) {
+		int err = sync_poll(g_sync.dev, g_sync.watch[i].handle);
+		if ((err == ETIME || err == ETIMEDOUT) && g_sync.watch[i].deadline_ns > now)
+			i++;
+		else
+			sync_watch_end(i, err == 0);
+	}
+}
+
+/* g_sync.lock held. The wait failed for a reason other than a timeout or a
+ * signal: most often EAGAIN, every async slot taken. Ask each syncobj on its
+ * own, then pause so a driver that keeps refusing is not spun on. */
+static void sync_wait_failed(void)
+{
+	sync_watch_settle(monotonic_ns());
+	pthread_mutex_unlock(&g_sync.lock);
+	(void)nanosleep(&(struct timespec){ .tv_nsec = SYNC_WATCH_RETRY_NS }, NULL);
+	pthread_mutex_lock(&g_sync.lock);
+}
+
+static void *sync_watch_thread(void *unused)
+{
+	(void)unused;
+	uint32_t *handles = NULL; /* the armed syncobjs, copied for one wait */
+	size_t    room    = 0;
+
+	pthread_mutex_lock(&g_sync.lock);
+	for (;;) {
+		while (g_sync.count == 0)
+			pthread_cond_wait(&g_sync.armed, &g_sync.lock);
+
+		sync_watch_reap_readers();
+		if (g_sync.count == 0)
+			continue;
+		if (g_sync.count > room) {
+			uint32_t *grown = (uint32_t *)realloc(handles, g_sync.cap * sizeof(*grown));
+			if (!grown) { /* they cannot be waited on: end them all as if timed out */
+				while (g_sync.count > 0)
+					sync_watch_end(0, false);
+				continue;
+			}
+			handles = grown;
+			room    = g_sync.cap;
+		}
+
+		const int    dev   = g_sync.dev;
+		const size_t n     = g_sync.count;
+		uint64_t     until = monotonic_ns() + SYNC_WATCH_SLICE_NS;
+		for (size_t i = 0; i < n; i++) {
+			handles[i] = g_sync.watch[i].handle;
+			if (g_sync.watch[i].deadline_ns < until)
+				until = g_sync.watch[i].deadline_ns;
+		}
+		struct drm_syncobj_wait w = {
+			.handles       = (uintptr_t)handles,
+			.timeout_nsec  = (int64_t)until,
+			.count_handles = (uint32_t)n,
+			.flags         = 0, /* return when any one signals */
+		};
+
+		pthread_mutex_unlock(&g_sync.lock);
+		int r   = mlg_ioctl(dev, DRM_IOCTL_SYNCOBJ_WAIT, &w);
+		int err = (r == 0) ? 0 : errno;
+		pthread_mutex_lock(&g_sync.lock);
+
+		/* Registrations only append, so the first n watches are the ones that were waited on. */
+		if (err == 0 && w.first_signaled < n) {
+			sync_watch_end(w.first_signaled, true);
+		} else if (err == ETIME || err == ETIMEDOUT) {
+			sync_watch_expire(monotonic_ns());
+		} else if (err != EINTR) {
+			sync_wait_failed();
+		}
+	}
 	return NULL;
+}
+
+static bool sync_watch_grow(void)
+{
+	size_t cap = g_sync.cap ? g_sync.cap * 2 : 8;
+	struct sync_watch *grown = (struct sync_watch *)realloc(g_sync.watch, cap * sizeof(*grown));
+	if (!grown)
+		return false;
+	g_sync.watch = grown;
+	g_sync.cap   = cap;
+	return true;
+}
+
+/* g_sync.lock held. Import sync_fd's fence into a syncobj of the shared
+ * device, make sure the watcher runs, and add the watch. */
+static int sync_watch_arm(int sync_fd, struct sync_watch *w)
+{
+	if (g_sync.dev < 0) {
+		g_sync.dev = mlg_open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
+		if (g_sync.dev < 0)
+			return -1;
+	}
+	if (sync_import(g_sync.dev, sync_fd, &w->handle) != 0)
+		return -1;
+
+	int err = 0;
+	if (g_sync.count == g_sync.cap && !sync_watch_grow()) {
+		err = ENOMEM;
+	} else if (!g_sync.started) {
+		pthread_attr_t attr;
+		pthread_t      th;
+		pthread_attr_init(&attr);
+		pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+		err = pthread_create(&th, &attr, sync_watch_thread, NULL);
+		pthread_attr_destroy(&attr);
+		g_sync.started = (err == 0);
+	}
+	if (err != 0) {
+		sync_destroy(g_sync.dev, w->handle);
+		errno = err;
+		return -1;
+	}
+	g_sync.watch[g_sync.count++] = *w;
+	pthread_cond_signal(&g_sync.armed);
+	return 0;
 }
 
 int macrdna_mlg_sync_file_watch(int driver_sync_fd, int wake_write_fd, uint64_t timeout_ns)
@@ -710,27 +908,22 @@ int macrdna_mlg_sync_file_watch(int driver_sync_fd, int wake_write_fd, uint64_t 
 		errno = EINVAL;
 		return -1;
 	}
-	struct sync_watch_ctx *ctx = (struct sync_watch_ctx *)calloc(1, sizeof(*ctx));
-	if (!ctx) {
-		errno = ENOMEM;
+	/* Waking a reader that already left must fail with EPIPE, never raise
+	 * SIGPIPE in the host application. This also rejects an unusable descriptor. */
+	if (fcntl(wake_write_fd, F_SETNOSIGPIPE, 1) != 0)
 		return -1;
-	}
-	ctx->driver_sync_fd = driver_sync_fd;
-	ctx->wake_write_fd  = wake_write_fd;
-	ctx->timeout_ns     = timeout_ns;
 
-	pthread_attr_t attr;
-	pthread_attr_init(&attr);
-	pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-	pthread_t th;
-	int rc = pthread_create(&th, &attr, sync_file_watch_thread, ctx);
-	pthread_attr_destroy(&attr);
-	if (rc != 0) {
-		free(ctx);
-		errno = rc;
-		return -1;
-	}
-	return 0;
+	const uint64_t now = monotonic_ns();
+	struct sync_watch w = {
+		.wake_write_fd = wake_write_fd,
+		.deadline_ns   = (timeout_ns >= UINT64_MAX - now) ? UINT64_MAX : now + timeout_ns,
+	};
+	pthread_mutex_lock(&g_sync.lock);
+	int rc    = sync_watch_arm(driver_sync_fd, &w);
+	int saved = errno;
+	pthread_mutex_unlock(&g_sync.lock);
+	errno = saved;
+	return rc;
 }
 
 int macrdna_mlg_materialize_kfd_sysfs(char *dir_out, size_t dir_cap, uint32_t *gpu_id_out)

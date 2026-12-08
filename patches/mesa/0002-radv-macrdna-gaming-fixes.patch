@@ -27,3 +27,15 @@
        .EXT_memory_budget = true,
        .EXT_memory_priority = true,
        .EXT_mesh_shader = radv_taskmesh_enabled(pdev),
+@@ -1291,9 +1295,9 @@ radv_physical_device_get_features(const struct radv_physical_device *pdev, struc
+       .shaderSubgroupUniformControlFlow = true,
+ 
+       /* VK_EXT_map_memory_placed */
+-      .memoryMapPlaced = true,
++      .memoryMapPlaced = pdev->vk.supported_extensions.EXT_map_memory_placed,
+       .memoryMapRangePlaced = false,
+-      .memoryUnmapReserve = true,
++      .memoryUnmapReserve = pdev->vk.supported_extensions.EXT_map_memory_placed,
+ 
+       /* VK_EXT_multi_draw */
+       .multiDraw = true,
