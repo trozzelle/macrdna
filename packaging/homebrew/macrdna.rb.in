@@ -18,6 +18,36 @@ class Macrdna < Formula
     bin.install_symlink libexec/"bin/macrdna" => "macrdna"
     bin.install_symlink libexec/"bin/macrdna-stat" => "macrdna-stat"
     bin.install_symlink libexec/"bin/macrdna-hipcc" => "macrdna-hipcc"
+
+    if (libexec/"lib/libvulkan_radeon.dylib").exist?
+      api_ver = "1.4.335"
+      icd_src = libexec/"share/vulkan/icd.d/radeon_icd.json"
+      if icd_src.exist? && (m = icd_src.read.match(/"api_version"\s*:\s*"([0-9][0-9.]*)"/))
+        api_ver = m[1]
+      end
+      (share/"vulkan/icd.d").mkpath
+      (share/"vulkan/icd.d/macrdna_radeon_icd.json").write <<~JSON
+        {
+            "file_format_version": "1.0.0",
+            "ICD": {
+                "api_version": "#{api_ver}",
+                "library_path": "#{opt_libexec}/lib/libvulkan_radeon.dylib"
+            }
+        }
+      JSON
+    end
+
+    if (libexec/"lib/pkgconfig").directory?
+      (lib/"pkgconfig").mkpath
+      Dir[libexec/"lib/pkgconfig/macrdna-*.pc"].each do |pc|
+        content = File.read(pc).sub(/^prefix=.*$/, "prefix=#{opt_libexec}")
+        (lib/"pkgconfig/#{File.basename(pc)}").write(content)
+      end
+    end
+
+    if (libexec/"lib/cmake/macrdna/macrdnaConfig.cmake").exist?
+      (lib/"cmake/macrdna").install_symlink libexec/"lib/cmake/macrdna/macrdnaConfig.cmake"
+    end
   end
 
   def caveats

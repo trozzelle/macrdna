@@ -30,6 +30,7 @@ PREFIX="${MACRDNA_HOME:-$HOME/.local/macrdna}"
 BIN_DIR="${HOME}/.local/bin"
 NO_SYMLINK=0
 DRY_RUN=0
+REGISTER=1
 
 step() { printf '\n==> %s\n' "$*"; }
 die()  { printf 'macrdna-install: error: %s\n' "$*" >&2; exit 1; }
@@ -45,6 +46,7 @@ Options:
   --prefix PATH     Installation prefix (default: \$MACRDNA_HOME or ~/.local/macrdna)
   --bin-dir PATH    Directory for 'macrdna' symlink (default: ~/.local/bin)
   --no-symlink      Do not create <bin-dir>/macrdna symlink
+  --no-register     Skip post-install 'macrdna sdk register' (Vulkan ICD & sdk.json)
   --dry-run         Print planned installation actions without modifying the system
   -h, --help        Show this help
 EOF
@@ -62,6 +64,7 @@ while [ "$#" -gt 0 ]; do
     --prefix)     require_arg "$1" "$#"; PREFIX="$2"; shift 2 ;;
     --bin-dir)    require_arg "$1" "$#"; BIN_DIR="$2"; shift 2 ;;
     --no-symlink) NO_SYMLINK=1; shift ;;
+    --no-register) REGISTER=0; shift ;;
     --dry-run)    DRY_RUN=1; shift ;;
     -h|--help)    usage; exit 0 ;;
     *)            die "unknown option: $1" ;;
@@ -161,6 +164,11 @@ if [ "$DRY_RUN" -eq 1 ]; then
   else
     printf '  Symlink:    %s/macrdna -> %s/bin/macrdna\n' "$BIN_DIR" "$PREFIX"
   fi
+  if [ "$REGISTER" -eq 1 ]; then
+    printf '  Discovery:  ~/.config/macrdna/sdk.json + Vulkan ICD (macrdna sdk register)\n'
+  else
+    printf '  Discovery:  skipped (--no-register)\n'
+  fi
   exit 0
 fi
 
@@ -237,6 +245,10 @@ if [ "$NO_SYMLINK" -eq 0 ]; then
   mkdir -p "$BIN_DIR"
   BIN_DIR="$(cd "$BIN_DIR" && pwd)"
   ln -sfn "${PREFIX}/bin/macrdna" "${BIN_DIR}/macrdna"
+fi
+if [ "$REGISTER" -eq 1 ] && [ -x "${PREFIX}/bin/macrdna" ]; then
+  "${PREFIX}/bin/macrdna" sdk register ||
+    printf 'macrdna-install: warning: SDK auto-discovery registration failed (run "%s/bin/macrdna sdk register" later)\n' "$PREFIX" >&2
 fi
 INSTALLED_VER="$("${PREFIX}/bin/macrdna" --version 2>/dev/null || echo "macrdna ${VERSION}")"
 

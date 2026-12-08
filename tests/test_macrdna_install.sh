@@ -71,6 +71,9 @@ dry_nodeps="$(bash "$ROOT/install.sh" --dry-run --no-deps)"
 grep -q "skipped (--no-deps)" <<<"$dry_nodeps" || fail "--no-deps not honored"
 bash "$ROOT/install.sh" --help | grep -q -- "--no-hsa" || fail "install.sh --help missing --no-hsa"
 bash "$ROOT/install.sh" --help | grep -q -- "--with-hsa" || fail "install.sh --help missing --with-hsa"
+bash "$ROOT/install.sh" --help | grep -q -- "--no-register" || fail "install.sh --help missing --no-register"
+dry_noreg="$(bash "$ROOT/install.sh" --dry-run --no-register)"
+grep -q "skipped (--no-register)" <<<"$dry_noreg" || fail "install.sh --no-register not honored in dry-run"
 if bash "$ROOT/install.sh" --bogus >/dev/null 2>&1; then fail "install.sh should reject unknown options"; fi
 if bash "$ROOT/install.sh" --prefix >/dev/null 2>&1; then fail "install.sh should reject --prefix without a value"; fi
 
@@ -107,6 +110,9 @@ grep -q "sha256 \"${SHA}\"" "$RENDERED" || fail "rendered formula missing lowerc
 grep -q 'depends_on macos: :sequoia' "$RENDERED" || fail "rendered formula missing depends_on macos: :sequoia"
 grep -q 'license :cannot_represent' "$RENDERED" || fail "rendered formula missing license :cannot_represent"
 grep -q 'class Macrdna < Formula' "$RENDERED" || fail "rendered formula missing class Macrdna"
+grep -q 'macrdna_radeon_icd.json' "$RENDERED" || fail "rendered formula missing Vulkan ICD registration"
+grep -q 'lib/"pkgconfig"' "$RENDERED" || fail "rendered formula missing pkg-config registration"
+grep -q 'lib/"cmake/macrdna"' "$RENDERED" || fail "rendered formula missing CMake registration"
 if command -v ruby >/dev/null 2>&1; then
   ruby -c "$RENDERED" >/dev/null || fail "rendered formula failed ruby -c"
 fi
@@ -167,7 +173,13 @@ REL_VER="0.1.0-test"
 REL_NAME="macrdna-${REL_VER}-macos-arm64"
 REL_DIST="$TMP_ROOT/dist"
 mkdir -p "$REL_DIST" "$TMP_ROOT/archive_src/$REL_NAME/bin"
-printf '#!/bin/sh\necho "macrdna %s"\n' "$REL_VER" > "$TMP_ROOT/archive_src/$REL_NAME/bin/macrdna"
+cat > "$TMP_ROOT/archive_src/$REL_NAME/bin/macrdna" <<EOF
+#!/bin/sh
+if [ "\${1:-}" = "sdk" ] && [ "\${2:-}" = "register" ] && [ -n "\${TEST_REG_LOG:-}" ]; then
+  printf 'registered\n' >> "\$TEST_REG_LOG"
+fi
+echo "macrdna ${REL_VER}"
+EOF
 chmod +x "$TMP_ROOT/archive_src/$REL_NAME/bin/macrdna"
 COPYFILE_DISABLE=1 tar -czf "$REL_DIST/$REL_NAME.tar.gz" -C "$TMP_ROOT/archive_src" "$REL_NAME"
 (cd "$REL_DIST" && shasum -a 256 "$REL_NAME.tar.gz" > SHA256SUMS)
@@ -179,13 +191,23 @@ sh -n "$RENDERED_INSTALL" || fail "rendered install-release.sh failed sh -n"
 if grep -qE '@[A-Z0-9_]+@' "$RENDERED_INSTALL"; then fail "rendered install-release.sh still has placeholders"; fi
 rel_dry="$(sh "$RENDERED_INSTALL" --dry-run)"
 grep -q "$REL_NAME.tar.gz" <<<"$rel_dry" || fail "release dry-run missing archive name"
+grep -q "macrdna sdk register" <<<"$rel_dry" || fail "release dry-run missing discovery registration plan"
+rel_dry_noreg="$(sh "$RENDERED_INSTALL" --dry-run --no-register)"
+grep -q "skipped (--no-register)" <<<"$rel_dry_noreg" || fail "release --no-register not honored in dry-run"
 
 REL_BIN="$TMP_ROOT/rel_bin"
 mkdir -p "$TMP_ROOT/rel_cwd" "$REL_BIN" "$TMP_ROOT/dummy_dir"
 ln -s "$TMP_ROOT/dummy_dir" "$REL_BIN/macrdna"
+REL_REG_LOG="$TMP_ROOT/rel_reg.log"
 (cd "$TMP_ROOT/rel_cwd" && \
+  TEST_REG_LOG="$REL_REG_LOG" \
   MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
   sh "$RENDERED_INSTALL" --prefix "./rel_prefix" --bin-dir "$REL_BIN" >/dev/null)
+[[ -s "$REL_REG_LOG" ]] || fail "install-release.sh did not invoke 'macrdna sdk register' by default"
+REL_NOREG_LOG="$TMP_ROOT/rel_noreg.log"
+TEST_REG_LOG="$REL_NOREG_LOG" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
+  sh "$RENDERED_INSTALL" --prefix "$TMP_ROOT/rel_noreg_prefix" --no-symlink --no-register >/dev/null
+[[ ! -e "$REL_NOREG_LOG" ]] || fail "install-release.sh --no-register must skip 'macrdna sdk register'"
 REL_PREFIX="$TMP_ROOT/rel_cwd/rel_prefix"
 [[ -L "$REL_BIN/macrdna" ]] || fail "install-release.sh did not create symlink"
 [[ "$(readlink "$REL_BIN/macrdna")" == /* ]] || fail "relative --prefix produced non-absolute symlink target"
@@ -473,11 +495,25 @@ PKG_STUB_DIR="$TMP_ROOT/pkg_stubs"
 PKG_SANDBOX="$TMP_ROOT/pkg_tmp_sandbox"
 PKG_SRC="$TMP_ROOT/pkg_src/macrdna-0.1.0-macos-arm64"
 PKG_ARCHIVE="$TMP_ROOT/pkg_src/macrdna-0.1.0-macos-arm64.tar.gz"
-mkdir -p "$PKG_STUB_DIR" "$PKG_SANDBOX" "$PKG_SRC/bin" "$PKG_SRC/libexec/macrdna" "$PKG_SRC/lib/pkgconfig"
+mkdir -p "$PKG_STUB_DIR" "$PKG_SANDBOX" "$PKG_SRC/bin" "$PKG_SRC/libexec/macrdna" \
+  "$PKG_SRC/lib/pkgconfig" "$PKG_SRC/lib/cmake/macrdna" "$PKG_SRC/share/vulkan/icd.d"
 printf '#!/bin/sh\necho "macrdna 0.1.0"\n' > "$PKG_SRC/bin/macrdna"
 printf '#!/bin/sh\nexit 0\n' > "$PKG_SRC/bin/macrdna-stat"
 printf '#!/bin/sh\nexit 0\n' > "$PKG_SRC/bin/macrdna-hipcc"
 printf '#!/bin/sh\nexit 0\n' > "$PKG_SRC/libexec/macrdna/macrdnad"
+printf 'fake-vk\n' > "$PKG_SRC/lib/libvulkan_radeon.dylib"
+printf 'fake-metal\n' > "$PKG_SRC/lib/libmacrdna_metal.dylib"
+printf 'prefix=${pcfiledir}/../..\nName: macrdna-metal\nVersion: 0.1.0\n' > "$PKG_SRC/lib/pkgconfig/macrdna-metal.pc"
+printf '# fake cmake config\n' > "$PKG_SRC/lib/cmake/macrdna/macrdnaConfig.cmake"
+cat > "$PKG_SRC/share/vulkan/icd.d/radeon_icd.json" <<'ICDEOF'
+{
+  "file_format_version": "1.0.0",
+  "ICD": {
+    "api_version": "1.4.340",
+    "library_path": "../../../lib/libvulkan_radeon.dylib"
+  }
+}
+ICDEOF
 chmod 0755 "$PKG_SRC/bin/macrdna" "$PKG_SRC/bin/macrdna-stat" "$PKG_SRC/bin/macrdna-hipcc" "$PKG_SRC/libexec/macrdna/macrdnad"
 tar -czf "$PKG_ARCHIVE" -C "$TMP_ROOT/pkg_src" "macrdna-0.1.0-macos-arm64"
 
@@ -500,6 +536,33 @@ grep -q 'com.macrdna.pkg.core' "$PKG_EXPAND/Distribution" || fail "Distribution 
   fail "expanded .pkg missing /opt/macrdna/bin/macrdna"
 [[ "$(cat "$PKG_EXPAND/macrdna-core-0.1.0.pkg/Payload/etc/paths.d/macrdna")" == "/opt/macrdna/bin" ]] ||
   fail "expanded .pkg /etc/paths.d/macrdna content mismatch"
+PKG_PAYLOAD="$PKG_EXPAND/macrdna-core-0.1.0.pkg/Payload"
+[[ -f "$PKG_PAYLOAD/usr/local/share/vulkan/icd.d/macrdna_radeon_icd.json" ]] ||
+  fail "expanded .pkg missing /usr/local/share/vulkan/icd.d/macrdna_radeon_icd.json"
+[[ -f "$PKG_PAYLOAD/usr/local/lib/pkgconfig/macrdna-metal.pc" ]] ||
+  fail "expanded .pkg missing /usr/local/lib/pkgconfig/macrdna-metal.pc"
+grep -q '^prefix=/opt/macrdna$' "$PKG_PAYLOAD/usr/local/lib/pkgconfig/macrdna-metal.pc" ||
+  fail "expanded .pkg macrdna-metal.pc missing concrete prefix=/opt/macrdna"
+[[ -L "$PKG_PAYLOAD/usr/local/lib/cmake/macrdna/macrdnaConfig.cmake" ]] ||
+  fail "expanded .pkg missing /usr/local/lib/cmake/macrdna/macrdnaConfig.cmake symlink"
+[[ "$(readlink "$PKG_PAYLOAD/usr/local/lib/cmake/macrdna/macrdnaConfig.cmake")" == "/opt/macrdna/lib/cmake/macrdna/macrdnaConfig.cmake" ]] ||
+  fail "expanded .pkg cmake symlink target mismatch"
+[[ -f "$PKG_PAYLOAD/Library/Application Support/macrdna/sdk.json" ]] ||
+  fail "expanded .pkg missing /Library/Application Support/macrdna/sdk.json"
+python3 - "$PKG_PAYLOAD" <<'PYEOF'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+icd = json.loads((p / "usr/local/share/vulkan/icd.d/macrdna_radeon_icd.json").read_text())
+assert icd["ICD"]["api_version"] == "1.4.340", icd
+assert icd["ICD"]["library_path"] == "/opt/macrdna/lib/libvulkan_radeon.dylib", icd
+sdk = json.loads((p / "Library/Application Support/macrdna/sdk.json").read_text())
+assert sdk["schema_version"] == 1, sdk
+assert sdk["version"] == "0.1.0", sdk
+assert sdk["prefix"] == "/opt/macrdna", sdk
+assert sdk["libs"]["vulkan"] == "/opt/macrdna/lib/libvulkan_radeon.dylib", sdk
+assert sdk["libs"]["metal"] == "/opt/macrdna/lib/libmacrdna_metal.dylib", sdk
+assert "hip" not in sdk["libs"], sdk
+PYEOF
 grep -q 'macrdna setup' "$PKG_EXPAND/Resources/conclusion.html" ||
   fail "conclusion.html missing macrdna setup guidance"
 
