@@ -192,7 +192,7 @@ if (( STAGE_EXISTING == 0 )); then
   NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 8)"
   if (( STAGE_CORE )); then
     step "Building core macrdna daemon, libraries, and CLI"
-    core_targets=(macrdnad macrdna-probe macrdna-stat libdrm-mlg metal)
+    core_targets=(macrdnad macrdna-probe macrdna-stat libdrm-mlg metal display-agent)
     if [[ -f "$ROOT/src/cli/macrdna_main.cpp" ]]; then
       core_targets+=(macrdna)
     fi
@@ -364,6 +364,7 @@ if (( STAGE_CORE )); then
   step "Staging core binaries, dylibs, and public SDK headers"
   [[ -x "$ROOT/build/macrdnad" ]] && stage_exec core "$ROOT/build/macrdnad" "libexec/macrdna/macrdnad"
   [[ -x "$ROOT/build/macrdna-probe" ]] && stage_exec core "$ROOT/build/macrdna-probe" "libexec/macrdna/macrdna-probe"
+  [[ -x "$ROOT/build/macrdna-display-agent" ]] && stage_exec core "$ROOT/build/macrdna-display-agent" "libexec/macrdna/macrdna-display-agent"
   [[ -x "$ROOT/build/macrdna-stat" ]] && stage_exec core "$ROOT/build/macrdna-stat" "bin/macrdna-stat"
   [[ -x "$ROOT/build/macrdna" ]] && stage_exec core "$ROOT/build/macrdna" "bin/macrdna"
   [[ -x "$ROOT/scripts/macrdna-hipcc.sh" ]] && stage_exec core "$ROOT/scripts/macrdna-hipcc.sh" "bin/macrdna-hipcc"

@@ -16,6 +16,7 @@
 #include "cli/macrdna_setup.h"
 #include "cli/macrdna_uninstall.h"
 
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -24,6 +25,7 @@
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <vector>
 
 namespace fs = std::filesystem;
 using namespace macrdna::cli;
@@ -162,6 +164,172 @@ static void test_service_plist_render()
 	CHECK(xml.find("com.macrdna.macrdnad") != std::string::npos, "plist missing label");
 	CHECK(xml.find("macrdnad") != std::string::npos, "plist missing daemon path");
 	CHECK(xml.find("/tmp/macrdnad.sock") != std::string::npos, "plist missing socket");
+}
+
+/* Count of occurrences of a whole <string>value</string> element. */
+static size_t plist_string_count(const std::string &xml, const std::string &value)
+{
+	const std::string needle = "<string>" + value + "</string>";
+	size_t n = 0u;
+	for (size_t at = xml.find(needle); at != std::string::npos; at = xml.find(needle, at + needle.size()))
+		++n;
+	return n;
+}
+
+static bool plist_has_arg(const std::string &xml, const std::string &value)
+{
+	return plist_string_count(xml, value) > 0u;
+}
+
+static void test_service_gaming_display_flags()
+{
+	const InstallPaths p = resolve_install_paths_from_exe("/Users/example/.local/macrdna/bin/macrdna");
+	const std::string logs = "/Users/example/Library/Logs/macrdna";
+	std::string err;
+
+	/* Defaults: no gaming/display flags, classic slab geometry. */
+	{
+		ServiceInstallConfig cfg;
+		CHECK(parse_service_install_args({}, cfg, err) == 0, "empty args must parse: %s", err.c_str());
+		CHECK(!cfg.gaming && !cfg.display && !cfg.desktop, "gaming/display/desktop default off");
+		CHECK(cfg.desktop_connector == "auto" && cfg.desktop_poll_ms == 250u, "desktop defaults");
+		const std::string xml = render_macrdnad_plist(p, cfg, logs);
+		CHECK(!plist_has_arg(xml, "--gaming") && !plist_has_arg(xml, "--display"),
+		      "default plist must not carry --gaming/--display");
+		CHECK(plist_has_arg(xml, "--slabs") && plist_has_arg(xml, "--max-slabs") &&
+		      plist_has_arg(xml, "--slab-mib"), "default plist keeps slab flags");
+	}
+
+	/* --gaming: macrdnad's own preset is used; no implicit slab flags. */
+	{
+		ServiceInstallConfig cfg;
+		CHECK(parse_service_install_args({"--gaming"}, cfg, err) == 0, "--gaming parses: %s", err.c_str());
+		CHECK(cfg.gaming && !cfg.display, "--gaming sets gaming only");
+		const std::string xml = render_macrdnad_plist(p, cfg, logs);
+		CHECK(plist_string_count(xml, "--gaming") == 1u, "--gaming forwarded once");
+		CHECK(!plist_has_arg(xml, "--slabs") && !plist_has_arg(xml, "--max-slabs") &&
+		      !plist_has_arg(xml, "--slab-mib"), "gaming must not downgrade the preset with slab flags");
+		CHECK(!plist_has_arg(xml, "--display"), "--display absent without request");
+	}
+
+	/* --gaming with an explicit slab count: only that flag follows --gaming. */
+	{
+		ServiceInstallConfig cfg;
+		CHECK(parse_service_install_args({"--gaming", "--slabs", "28"}, cfg, err) == 0,
+		      "--gaming --slabs 28 parses: %s", err.c_str());
+		const std::string xml = render_macrdnad_plist(p, cfg, logs);
+		const size_t g = xml.find("<string>--gaming</string>");
+		const size_t s = xml.find("<string>--slabs</string>");
+		CHECK(g != std::string::npos && s != std::string::npos && g < s,
+		      "--gaming must precede explicit --slabs so the override wins");
+		CHECK(plist_has_arg(xml, "28"), "explicit slab count forwarded");
+		CHECK(!plist_has_arg(xml, "--max-slabs") && !plist_has_arg(xml, "--slab-mib"),
+		      "unset slab flags stay at the gaming preset");
+	}
+
+	/* Explicit max below explicit slabs is still rejected under --gaming. */
+	{
+		ServiceInstallConfig cfg;
+		CHECK(parse_service_install_args({"--gaming", "--slabs", "12", "--max-slabs", "6"}, cfg, err) ==
+		      -EINVAL && err.find("--max-slabs") != std::string::npos,
+		      "explicit max < slabs must be rejected");
+	}
+
+	/* --display */
+	{
+		ServiceInstallConfig cfg;
+		CHECK(parse_service_install_args({"--display"}, cfg, err) == 0, "--display parses");
+		CHECK(cfg.display && !cfg.desktop, "--display does not imply desktop");
+		const std::string xml = render_macrdnad_plist(p, cfg, logs);
+		CHECK(plist_string_count(xml, "--display") == 1u && !plist_has_arg(xml, "--gaming"),
+		      "--display forwarded, --gaming not");
+		ServiceInstallConfig off;
+		CHECK(parse_service_install_args({"--display", "--no-display", "--gaming", "--no-gaming"}, off, err) == 0 &&
+		      !off.display && !off.gaming, "--no-* flags turn options back off");
+	}
+
+	/* --desktop implies --display */
+	{
+		ServiceInstallConfig cfg;
+		CHECK(parse_service_install_args({"--desktop"}, cfg, err) == 0, "--desktop parses");
+		CHECK(cfg.desktop && cfg.display, "--desktop implies --display");
+		const std::string xml = render_macrdnad_plist(p, cfg, logs);
+		CHECK(plist_string_count(xml, "--display") == 1u, "macrdnad display engine enabled by --desktop");
+		ServiceInstallConfig off;
+		CHECK(parse_service_install_args({"--desktop", "--no-desktop"}, off, err) == 0 &&
+		      !off.desktop && !off.display, "--no-desktop clears desktop without enabling display");
+	}
+
+	/* --desktop conflicts with an explicit --no-display, in either order */
+	for (const auto &args : {std::vector<std::string>{"--desktop", "--no-display"},
+				 std::vector<std::string>{"--no-display", "--desktop"}}) {
+		ServiceInstallConfig cfg;
+		CHECK(parse_service_install_args(args, cfg, err) == -EINVAL, "--desktop --no-display must fail");
+		CHECK(err.find("--no-display") != std::string::npos, "error names --no-display: %s", err.c_str());
+	}
+
+	/* --desktop-connector / --desktop-poll-ms validation */
+	{
+		ServiceInstallConfig cfg;
+		CHECK(parse_service_install_args({"--desktop-connector", "DP-1.a_b", "--desktop-poll-ms", "500"},
+						 cfg, err) == 0, "valid desktop options parse: %s", err.c_str());
+		CHECK(cfg.desktop_connector == "DP-1.a_b" && cfg.desktop_poll_ms == 500u, "desktop options stored");
+		CHECK(!cfg.desktop, "desktop options alone do not enable desktop");
+
+		const std::vector<std::vector<std::string>> bad = {
+			{"--desktop-connector"},
+			{"--desktop-connector", ""},
+			{"--desktop-connector", "DP 1"},
+			{"--desktop-connector", "a/b"},
+			{"--desktop-connector", "<x>"},
+			{"--desktop-connector", std::string(32, 'a')},
+			{"--desktop-poll-ms"},
+			{"--desktop-poll-ms", "49"},
+			{"--desktop-poll-ms", "5001"},
+			{"--desktop-poll-ms", "abc"},
+			{"--desktop-poll-ms", "-5"},
+		};
+		for (const auto &args : bad) {
+			ServiceInstallConfig c;
+			CHECK(parse_service_install_args(args, c, err) == -EINVAL,
+			      "invalid desktop option must be rejected: %s", args[0].c_str());
+		}
+		ServiceInstallConfig lo, hi;
+		CHECK(parse_service_install_args({"--desktop-poll-ms", "50"}, lo, err) == 0 && lo.desktop_poll_ms == 50u,
+		      "poll lower bound accepted");
+		CHECK(parse_service_install_args({"--desktop-poll-ms", "5000"}, hi, err) == 0 && hi.desktop_poll_ms == 5000u,
+		      "poll upper bound accepted");
+	}
+}
+
+static void test_display_agent_plist_render()
+{
+	const InstallPaths p = resolve_install_paths_from_exe("/Users/example/.local/macrdna/bin/macrdna");
+	ServiceInstallConfig cfg;
+	cfg.socket_path       = "/tmp/custom.sock";
+	cfg.desktop           = true;
+	cfg.desktop_connector = "DP-2";
+	cfg.desktop_poll_ms   = 125u;
+	const std::string xml = render_display_agent_plist(p, cfg, "/Users/example/Library/Logs/macrdna");
+
+	CHECK(plist_has_arg(xml, "com.macrdna.display-agent"), "label present");
+	CHECK(xml.find("macrdna-display-agent</string>") != std::string::npos, "agent binary is first argument");
+	CHECK(xml.find("<string>--socket</string>\n\t\t<string>/tmp/custom.sock</string>") != std::string::npos,
+	      "socket argument pair");
+	CHECK(xml.find("<string>--connector</string>\n\t\t<string>DP-2</string>") != std::string::npos,
+	      "connector argument pair");
+	CHECK(xml.find("<string>--poll-ms</string>\n\t\t<string>125</string>") != std::string::npos,
+	      "poll argument pair");
+	CHECK(xml.find("<key>ProcessType</key>\n\t<string>Interactive</string>") != std::string::npos,
+	      "display agent runs as an Interactive process (needs the GUI session)");
+	CHECK(xml.find("<key>RunAtLoad</key>\n\t<true/>") != std::string::npos &&
+	      xml.find("<key>KeepAlive</key>\n\t<true/>") != std::string::npos, "RunAtLoad and KeepAlive set");
+	CHECK(xml.find("/Users/example/Library/Logs/macrdna/display-agent.log") != std::string::npos, "log path");
+
+	CHECK(std::string(display_agent_service_label()) == "com.macrdna.display-agent", "exported label");
+	CHECK(is_valid_display_connector("auto") && is_valid_display_connector("HDMI-A-1") &&
+	      !is_valid_display_connector("") && !is_valid_display_connector("a b"),
+	      "connector validation helper");
 }
 
 static void test_setup_args_and_flow()
@@ -1327,6 +1495,8 @@ int main()
 	test_gpu_device_amd_and_both();
 	test_app_lifecycle_isolation();
 	test_service_plist_render();
+	test_service_gaming_display_flags();
+	test_display_agent_plist_render();
 	test_setup_args_and_flow();
 	test_uninstall_args_and_flow();
 	test_sdk_registration_and_info();

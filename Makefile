@@ -156,7 +156,7 @@ ASAN_WSI_METAL_DYLIB := $(ASAN_DIR)/libmacrdna_wsi_metal.dylib
 	install dist test-drm test-kfd-lx test-hsa test-hip test-metal-dual test-macrdna-install test test-asan test-asan-bins coverage fuzz \
 	lint lint-sh lint-py lint-ci lint-docs format format-check clean
 
-all: macrdna macrdnad macrdna-probe macrdna-stat libdrm-mlg metal
+all: macrdna macrdnad macrdna-probe macrdna-stat libdrm-mlg metal display-agent
 
 $(MLG_DIR)/Makefile:
 	@bash scripts/fetch-mac-linuxgpu.sh

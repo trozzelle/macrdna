@@ -7,6 +7,7 @@
  */
 #include "cli/macrdna_display.h"
 #include "cli/json.h"
+#include "cli/macrdna_service.h"
 
 #include <cerrno>
 #include <cmath>
@@ -14,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <sstream>
+#include <unistd.h>
 
 namespace macrdna::cli {
 namespace {
@@ -67,11 +69,36 @@ void print_display_usage()
 		"  pattern [connector|auto] [bars|white|gradient]\n"
 		"                                          Display a static KMS test pattern\n"
 		"  stats  [--json]                         Show display presentation statistics\n"
+		"  desktop [on|off|status] [--connector NAME] [--poll-ms MS] [--foreground]\n"
+		"                                          Mirror the macOS desktop to the eGPU display\n"
+		"                                          (LaunchAgent com.macrdna.display-agent; default: status)\n"
 		"\n"
 		"Global options:\n"
 		"  --socket PATH                           Daemon Unix socket (default: $MACRDNA_SOCKET)\n"
 		"  --json                                  Emit JSON output\n"
 		"  -h, --help                              Show this help\n");
+}
+
+void print_desktop_usage()
+{
+	std::printf(
+		"Usage: macrdna display desktop [on|off|status] [options]\n"
+		"\n"
+		"Mirror the macOS desktop to a monitor on the eGPU through the display agent.\n"
+		"Requires macrdnad running with --display (macrdna service install --desktop does both).\n"
+		"\n"
+		"Actions:\n"
+		"  status                Show whether the display agent LaunchAgent is loaded (default)\n"
+		"  on                    Install and start the display agent LaunchAgent\n"
+		"  off                   Stop and remove the display agent LaunchAgent\n"
+		"\n"
+		"Options:\n"
+		"  --connector NAME      Connector to mirror to, or \"auto\" (default: auto)\n"
+		"  --poll-ms MS          Hotplug poll interval, 50-5000 (default: 250)\n"
+		"  --foreground          With 'on': run the agent in this terminal instead of launchd\n"
+		"  --socket PATH         Daemon Unix socket (default: $MACRDNA_SOCKET)\n"
+		"  --json                Emit JSON for 'status'\n"
+		"  -h, --help            Show this help\n");
 }
 
 bool parse_u32_strict(std::string_view sv, uint32_t *out)
@@ -484,9 +511,201 @@ std::string format_display_resp_json(const struct macrdna_display_ctrl_resp &res
 	return json_stringify(JsonValue(std::move(root))) + "\n";
 }
 
+namespace {
+
+struct DesktopCliArgs {
+	enum class Action : uint8_t { Status, On, Off, Help };
+	Action      action     = Action::Status;
+	std::string socket_path;
+	std::string connector  = "auto";
+	uint32_t    poll_ms    = 250u;
+	bool        foreground = false;
+	bool        json_out   = false;
+};
+
+/* True when the first positional argument is "desktop" (global options may precede it). */
+bool is_desktop_invocation(const std::vector<std::string> &args)
+{
+	for (size_t i = 0u; i < args.size(); ++i) {
+		const std::string &a = args[i];
+		if (a == "--socket") {
+			++i;
+			continue;
+		}
+		if (!a.empty() && a[0] == '-')
+			continue;
+		return a == "desktop";
+	}
+	return false;
+}
+
+int parse_desktop_args(const std::vector<std::string> &args, DesktopCliArgs &out, std::string &err)
+{
+	out = DesktopCliArgs{};
+	std::vector<std::string> pos;
+	for (size_t i = 0u; i < args.size(); ++i) {
+		const std::string &a = args[i];
+		if (a == "-h" || a == "--help") {
+			out.action = DesktopCliArgs::Action::Help;
+			return 0;
+		}
+		if (a == "--json") {
+			out.json_out = true;
+		} else if (a == "--foreground") {
+			out.foreground = true;
+		} else if (a == "--socket") {
+			if (i + 1u >= args.size() || args[i + 1u].empty()) {
+				err = "--socket requires a non-empty path";
+				return -EINVAL;
+			}
+			out.socket_path = args[++i];
+		} else if (a == "--connector") {
+			if (i + 1u >= args.size()) {
+				err = "--connector requires a name";
+				return -EINVAL;
+			}
+			out.connector = args[++i];
+			if (!is_valid_display_connector(out.connector)) {
+				err = "invalid --connector '" + out.connector +
+				      "' (expected 1-31 characters from [A-Za-z0-9._-])";
+				return -EINVAL;
+			}
+		} else if (a == "--poll-ms") {
+			if (i + 1u >= args.size()) {
+				err = "--poll-ms requires a value";
+				return -EINVAL;
+			}
+			const std::string &v = args[++i];
+			if (!parse_u32_strict(v, &out.poll_ms) ||
+			    out.poll_ms < kDisplayPollMsMin || out.poll_ms > kDisplayPollMsMax) {
+				err = "invalid --poll-ms '" + v + "' (expected " + std::to_string(kDisplayPollMsMin) +
+				      "-" + std::to_string(kDisplayPollMsMax) + ")";
+				return -EINVAL;
+			}
+		} else if (!a.empty() && a[0] == '-') {
+			err = "unknown option '" + a + "'";
+			return -EINVAL;
+		} else {
+			pos.push_back(a);
+		}
+	}
+
+	/* pos[0] is the literal "desktop"; pos[1], when present, is the action. */
+	if (pos.size() > 2u) {
+		err = "desktop takes at most one action (on, off, status)";
+		return -EINVAL;
+	}
+	if (pos.size() == 2u) {
+		if (pos[1] == "on")
+			out.action = DesktopCliArgs::Action::On;
+		else if (pos[1] == "off")
+			out.action = DesktopCliArgs::Action::Off;
+		else if (pos[1] == "status")
+			out.action = DesktopCliArgs::Action::Status;
+		else {
+			err = "unknown desktop action '" + pos[1] + "' (expected on, off, or status)";
+			return -EINVAL;
+		}
+	}
+	if (out.foreground && out.action != DesktopCliArgs::Action::On) {
+		err = "--foreground is only valid with 'on'";
+		return -EINVAL;
+	}
+	return 0;
+}
+
+void print_desktop_status(const InstallPaths &paths, bool json_out)
+{
+	const std::string label     = display_agent_service_label();
+	const std::string agent_bin = find_libexec_binary(paths, "macrdna-display-agent");
+	const bool loaded           = is_managed_service_loaded(label);
+	const bool installed        = ::access(agent_bin.c_str(), X_OK) == 0;
+
+	if (json_out) {
+		JsonValue::Object root;
+		root["service"]         = JsonValue(label);
+		root["loaded"]          = JsonValue(loaded);
+		root["agent_binary"]    = JsonValue(agent_bin);
+		root["agent_installed"] = JsonValue(installed);
+		std::fputs((json_stringify(JsonValue(std::move(root))) + "\n").c_str(), stdout);
+		return;
+	}
+	std::printf("Desktop mirror: %s (%s %s)\n", loaded ? "on" : "off", label.c_str(),
+		    loaded ? "loaded" : "not loaded");
+	std::printf("Display agent:  %s%s\n", agent_bin.c_str(), installed ? "" : " (not found; run: make display-agent)");
+}
+
+int cmd_display_desktop(const InstallPaths &paths, const std::vector<std::string> &args)
+{
+	DesktopCliArgs d;
+	std::string err;
+	if (parse_desktop_args(args, d, err) != 0) {
+		std::fprintf(stderr, "macrdna display desktop: %s\n", err.c_str());
+		return 2;
+	}
+	if (d.action == DesktopCliArgs::Action::Help) {
+		print_desktop_usage();
+		return 0;
+	}
+	const std::string sock = d.socket_path.empty() ? default_socket_path() : d.socket_path;
+
+	if (d.action == DesktopCliArgs::Action::Status) {
+		print_desktop_status(paths, d.json_out);
+		return 0;
+	}
+
+	if (d.action == DesktopCliArgs::Action::Off) {
+		if (int rc = disable_display_agent_service(err); rc != 0) {
+			std::fprintf(stderr, "macrdna display desktop: %s\n", err.c_str());
+			return 1;
+		}
+		print_desktop_status(paths, d.json_out);
+		return 0;
+	}
+
+	const std::string agent_bin = find_libexec_binary(paths, "macrdna-display-agent");
+	if (::access(agent_bin.c_str(), X_OK) != 0) {
+		std::fprintf(stderr,
+			     "macrdna display desktop: macrdna-display-agent not found at %s (build with: make display-agent)\n",
+			     agent_bin.c_str());
+		return 1;
+	}
+
+	if (d.foreground) {
+		const std::string poll = std::to_string(d.poll_ms);
+		std::vector<char *> argv = {
+			const_cast<char *>(agent_bin.c_str()),
+			const_cast<char *>("--socket"),    const_cast<char *>(sock.c_str()),
+			const_cast<char *>("--connector"), const_cast<char *>(d.connector.c_str()),
+			const_cast<char *>("--poll-ms"),   const_cast<char *>(poll.c_str()),
+			nullptr,
+		};
+		std::fflush(nullptr);
+		::execv(agent_bin.c_str(), argv.data());
+		std::fprintf(stderr, "macrdna display desktop: cannot run %s: %s\n", agent_bin.c_str(),
+			     std::strerror(errno));
+		return 127;
+	}
+
+	if (int rc = enable_display_agent_service(paths, sock, d.connector, d.poll_ms, err); rc != 0) {
+		std::fprintf(stderr, "macrdna display desktop: %s\n", err.c_str());
+		return 1;
+	}
+	print_desktop_status(paths, d.json_out);
+	if (!d.json_out) {
+		std::printf("Note: macOS may ask for Screen Recording permission the first time the display agent runs.\n"
+			    "The display engine must be enabled in macrdnad (macrdna service install --display).\n");
+	}
+	return 0;
+}
+
+} /* namespace */
+
 int cmd_display(const InstallPaths &paths, const std::vector<std::string> &args)
 {
-	(void)paths;
+	if (is_desktop_invocation(args))
+		return cmd_display_desktop(paths, args);
+
 	DisplayCliParsed parsed;
 	std::string err;
 	if (parse_display_cli_args(args, parsed, err) != 0) {
