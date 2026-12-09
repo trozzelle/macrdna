@@ -4,6 +4,12 @@ All notable changes to macrdna are documented here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-09
+
+### Fixed
+- **Self-contained `macrdna runtime install firmware-all`:** implemented pinned `linux-firmware` sparse-checkout, exact commit + 36-entry SHA-256 verification, and atomic staging natively inside `macrdna runtime` so Homebrew, `.pkg`, and tarball installs work with no source checkout. Installed firmware lives in `$XDG_DATA_HOME/macrdna/firmware/amdgpu/` (default `~/.local/share/macrdna/firmware/amdgpu/`), survives package upgrades, is resolved ahead of the bundled prefix firmware by `macrdnad` and `macrdna doctor`, and is cleaned up by `macrdna runtime remove firmware-all` and `macrdna uninstall --purge`.
+- **Offline daemon diagnostics (`macrdna status`, `macrdna service status`, `macrdna-stat`):** when `macrdnad` is unreachable, interactive status output now reports LaunchAgent state, PCIe AMD GPU presence, the sanitized last informative line from `~/Library/Logs/macrdna/macrdnad.log`, and concrete next steps instead of raw `No such file or directory`, while preserving `--json`, `--gfx-target`, `--watch`, and exit code `1` for scripts.
+
 ## [0.3.1] - 2026-12-09
 
 ### Fixed
@@ -74,7 +80,8 @@ Initial release.
 - Hardware-verified target: AMD Radeon AI PRO R9700 (`1002:7551`, `gfx1201`) over Thunderbolt 5 (verified on both the signed/notarized release archive and a cold source build).
 - RDNA 3 and other RDNA 4 GPUs are experimental / community-tested.
 
-[Unreleased]: https://github.com/trozzelle/macrdna/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/trozzelle/macrdna/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/trozzelle/macrdna/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/trozzelle/macrdna/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/trozzelle/macrdna/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/trozzelle/macrdna/compare/v0.2.0...v0.2.2
