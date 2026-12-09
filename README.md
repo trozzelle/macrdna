@@ -74,13 +74,13 @@ Homebrew installs into its `libexec`, links `macrdna` / `macrdna-stat` / `macrdn
 curl -fsSL https://github.com/trozzelle/macrdna/releases/latest/download/install.sh | sh
 ```
 
-This downloads the release archive, verifies it against `SHA256SUMS`, installs into `~/.local/macrdna`, links `~/.local/bin/macrdna`, and registers `~/.config/macrdna/sdk.json` and user Vulkan ICD auto-discovery. Pass `sh -s -- --prefix /path --version 0.3.0` to customize, `--no-register` to skip discovery registration, or `--dry-run` to preview.
+This downloads the release archive, verifies it against `SHA256SUMS`, installs into `~/.local/macrdna`, links `~/.local/bin/macrdna`, and registers `~/.config/macrdna/sdk.json` and user Vulkan ICD auto-discovery. Pass `sh -s -- --prefix /path --version 0.3.1` to customize, `--no-register` to skip discovery registration, or `--dry-run` to preview.
 
 <details>
 <summary>Manual tarball install &amp; checksum verification</summary>
 
 ```sh
-VERSION="0.3.0"
+VERSION="0.3.1"
 curl -fSLO "https://github.com/trozzelle/macrdna/releases/download/v${VERSION}/macrdna-${VERSION}-macos-arm64.tar.gz"
 curl -fSLO "https://github.com/trozzelle/macrdna/releases/download/v${VERSION}/SHA256SUMS"
 shasum -a 256 -c SHA256SUMS --ignore-missing
