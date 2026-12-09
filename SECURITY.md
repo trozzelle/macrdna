@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | --- | --- |
-| `0.2.x` (latest release) | Yes |
-| `< 0.2.0` | No |
+| `0.3.x` (latest release) | Yes |
+| `< 0.3.0` | No |
 
 Security fixes land on `main` and the latest tagged `0.x` release.
 
