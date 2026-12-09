@@ -4,6 +4,14 @@ All notable changes to macrdna are documented here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-09
+
+### Fixed
+- **Homebrew Mach-O relocation (`-Wl,-headerpad_max_install_names`):** linked every Makefile-built Mach-O dylib and executable (`libhsa-runtime64.0.1.0.dylib`, `libmlg_drm.dylib`, `libdrm_mlg.dylib`, `libmacrdna_metal.dylib`, `macrdnad`, `macrdna`, `macrdna-probe`, `macrdna-stat`) with `-Wl,-headerpad_max_install_names` so Homebrew's `fix_dynamic_linkage` and `install_name_tool` relocations succeed without `MachO::HeaderPadError`, with a regression test in `tests/test_sdk_consumer.sh`.
+
+### Changed
+- **Repository layout cleanup:** inlined `lychee` flags in `Makefile` (removing `.lychee.toml`) and moved `THIRD_PARTY_LICENSES.md` into `LICENSES/THIRD_PARTY_LICENSES.md` (preserving the staged `share/macrdna/licenses/THIRD_PARTY_LICENSES.md` output path).
+
 ## [0.3.0] - 2026-12-08
 
 ### Added
@@ -66,7 +74,8 @@ Initial release.
 - Hardware-verified target: AMD Radeon AI PRO R9700 (`1002:7551`, `gfx1201`) over Thunderbolt 5 (verified on both the signed/notarized release archive and a cold source build).
 - RDNA 3 and other RDNA 4 GPUs are experimental / community-tested.
 
-[Unreleased]: https://github.com/trozzelle/macrdna/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/trozzelle/macrdna/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/trozzelle/macrdna/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/trozzelle/macrdna/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/trozzelle/macrdna/compare/v0.2.0...v0.2.2
 [0.2.0]: https://github.com/trozzelle/macrdna/compare/v0.1.0...v0.2.0
