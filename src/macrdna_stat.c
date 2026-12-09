@@ -317,6 +317,12 @@ int main(int argc, char **argv)
 			} else {
 				fprintf(stderr, "macrdna-stat: failed to query %s: %s\n",
 					sock_path, emsg);
+				if (!watch && (r == -ENOENT || r == -ECONNREFUSED)) {
+					fprintf(stderr,
+					        "hint: macrdnad is not running; plug in your "
+					        "Thunderbolt AMD GPU "
+					        "or run 'macrdna doctor' / 'macrdna logs'.\n");
+				}
 			}
 			if (!watch)
 				return 1;

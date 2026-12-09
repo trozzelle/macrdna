@@ -42,6 +42,9 @@ struct DoctorProbes {
 
 DoctorProbes make_default_doctor_probes();
 
+/* Parse `ioreg -r -c IOPCIDevice -l` output for an AMD display-class PCI device ID. */
+bool find_amd_pci_device(const std::string &ioreg_out, std::string &dev_hex);
+
 std::vector<DoctorCheck> run_doctor_checks(const InstallPaths &paths,
 					   const std::string &sock_path,
 					   const DoctorProbes &probes);

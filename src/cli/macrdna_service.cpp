@@ -4,9 +4,10 @@
 
 #include "cli/macrdna_service.h"
 #include "cli/macrdna_daemon_check.h"
+#include "cli/macrdna_doctor.h"
 
+#include <algorithm>
 #include <cerrno>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
@@ -444,6 +445,79 @@ int bootstrap_label(const std::string &agents_dir, const char *label)
 	return 0;
 }
 
+std::string read_tail_file(const std::string &path, size_t max_bytes)
+{
+	int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return {};
+	struct stat st = {};
+	if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) {
+		::close(fd);
+		return {};
+	}
+	off_t off = 0;
+	if (static_cast<uint64_t>(st.st_size) > max_bytes)
+		off = st.st_size - static_cast<off_t>(max_bytes);
+	if (off > 0 && ::lseek(fd, off, SEEK_SET) < 0) {
+		::close(fd);
+		return {};
+	}
+	std::string out;
+	char buf[4096];
+	while (out.size() < max_bytes) {
+		size_t want = std::min<size_t>(sizeof(buf), max_bytes - out.size());
+		ssize_t n = ::read(fd, buf, want);
+		if (n > 0) {
+			out.append(buf, static_cast<size_t>(n));
+		} else if (n < 0 && errno == EINTR) {
+			continue;
+		} else {
+			break;
+		}
+	}
+	::close(fd);
+	return out;
+}
+
+std::string sanitize_single_line(std::string_view raw)
+{
+	std::string s;
+	s.reserve(raw.size());
+	for (unsigned char c : raw) {
+		if (c >= 0x20u && c < 0x7fu)
+			s.push_back(static_cast<char>(c));
+		else if (c == '\t')
+			s.push_back(' ');
+	}
+	size_t lo = 0u;
+	while (lo < s.size() && s[lo] == ' ')
+		++lo;
+	size_t hi = s.size();
+	while (hi > lo && s[hi - 1u] == ' ')
+		--hi;
+	s = s.substr(lo, hi - lo);
+	constexpr size_t kMaxHintLen = 200u;
+	if (s.size() > kMaxHintLen) {
+		s.resize(kMaxHintLen - 3u);
+		s += "...";
+	}
+	return s;
+}
+
+bool is_daemon_banner_line(std::string_view line)
+{
+	return line.rfind("=== macrdnad", 0u) == 0u || line.rfind("[macrdnad] version ", 0u) == 0u;
+}
+
+bool detect_amd_pcie_gpu_live()
+{
+	std::string pci_out;
+	if (run_cmd_capture({"/usr/sbin/ioreg", "-r", "-c", "IOPCIDevice", "-l"}, pci_out) != 0)
+		return false;
+	std::string dev_hex;
+	return find_amd_pci_device(pci_out, dev_hex);
+}
+
 int write_text_file(const std::string &path, const std::string &content)
 {
 	const std::string tmp = path + ".tmp." + std::to_string(static_cast<unsigned long>(::getpid()));
@@ -478,6 +552,18 @@ std::string extract_launchctl_field(const std::string &text, const std::string &
 	while (!val.empty() && (val.back() == ' ' || val.back() == '\t'))
 		val.pop_back();
 	return val;
+}
+std::string query_macrdnad_service_state(const std::string &agents_dir)
+{
+	std::string out;
+	if (run_cmd_capture({"/bin/launchctl", "print", gui_domain() + "/" + kLabelmacrdnad},
+	                    out) == 0) {
+		std::string state = extract_launchctl_field(out, "state");
+		return state.empty() ? std::string("unknown") : state;
+	}
+	if (file_exists(plist_path_for(agents_dir, kLabelmacrdnad)))
+		return "installed (stopped)";
+	return "not installed";
 }
 
 void print_service_usage()
@@ -701,7 +787,8 @@ std::string render_macrdnad_plist(const InstallPaths &raw_paths,
 	}
 	if (cfg.no_overdrive)
 		spec.program_args.push_back("--no-overdrive");
-	for (const char *name : {"MACRDNA_TINYGPU_APP", "MACRDNA_FW_DIR", "MACRDNA_POWER_CONFIG", "XDG_CONFIG_HOME"}) {
+	for (const char *name : {"MACRDNA_TINYGPU_APP", "MACRDNA_FW_DIR", "MACRDNA_POWER_CONFIG",
+	                         "XDG_CONFIG_HOME", "XDG_DATA_HOME"}) {
 		if (const char *val = std::getenv(name); val && val[0] != '\0')
 			spec.env_vars.emplace_back(name, val);
 	}
@@ -1118,16 +1205,21 @@ int cmd_service(const InstallPaths &paths, const std::vector<std::string> &args)
 
 		std::printf("=== launchd services ===\n");
 		const std::string dom = gui_domain();
+		std::string macrdnad_state = "not installed";
 		for (const char *lbl : kServicesUp) {
 			std::string out;
 			if (run_cmd_capture({"/bin/launchctl", "print", dom + "/" + lbl}, out) == 0) {
 				std::string state = extract_launchctl_field(out, "state");
 				std::string pid   = extract_launchctl_field(out, "pid");
+				if (std::strcmp(lbl, kLabelmacrdnad) == 0)
+					macrdnad_state = state.empty() ? "unknown" : state;
 				std::printf("  %-24s state=%-10s pid=%s\n",
 					    lbl,
 					    state.empty() ? "unknown" : state.c_str(),
 					    pid.empty() ? "-" : pid.c_str());
 			} else if (file_exists(plist_path_for(agents_dir, lbl))) {
+				if (std::strcmp(lbl, kLabelmacrdnad) == 0)
+					macrdnad_state = "installed (stopped)";
 				std::printf("  %-24s installed (stopped)\n", lbl);
 			} else {
 				std::printf("  %-24s not installed\n", lbl);
@@ -1143,7 +1235,26 @@ int cmd_service(const InstallPaths &paths, const std::vector<std::string> &args)
 			std::printf("  online  VRAM=%.2f/%.2f GiB  clients=%u\n",
 				    vram_used_gib, vram_total_gib, resp.active_clients);
 		} else {
-			std::printf("  offline (%s)\n", std::strerror(-rc));
+			const bool egpu_detected = detect_amd_pcie_gpu_live();
+			const std::string log_hint = extract_last_daemon_log_hint(
+				read_tail_file(logs_dir + "/macrdnad.log", 8192u));
+			const int errnum = (rc < 0) ? -rc : rc;
+			if (!egpu_detected && macrdnad_state == "spawn scheduled") {
+				std::printf("  offline (waiting for Thunderbolt AMD GPU; no AMD "
+				            "PCIe device detected)\n");
+			} else {
+				std::printf("  offline (%s)\n", std::strerror(errnum));
+			}
+			if (!log_hint.empty())
+				std::printf("  last log: %s\n", log_hint.c_str());
+			if (!egpu_detected) {
+				std::printf(
+					"  next:     Plug in your Thunderbolt AMD GPU enclosure, "
+					"or run 'macrdna doctor' / 'macrdna logs'.\n");
+			} else {
+				std::printf("  next:     Run 'macrdna doctor' and 'macrdna logs' "
+				            "to inspect startup errors.\n");
+			}
 		}
 		return 0;
 	}
@@ -1188,6 +1299,76 @@ int start_managed_service(const std::string &label)
 	if (!file_exists(plist))
 		return -ENOENT;
 	return bootstrap_label(agents_dir, label.c_str());
+}
+
+std::string extract_last_daemon_log_hint(const std::string &log_tail)
+{
+	std::vector<std::string> lines;
+	size_t pos = 0u;
+	while (pos <= log_tail.size()) {
+		size_t nl = log_tail.find('\n', pos);
+		std::string_view raw = (nl == std::string::npos)
+		                               ? std::string_view(log_tail).substr(pos)
+		                               : std::string_view(log_tail).substr(pos, nl - pos);
+		std::string cleaned = sanitize_single_line(raw);
+		if (!cleaned.empty())
+			lines.push_back(std::move(cleaned));
+		if (nl == std::string::npos)
+			break;
+		pos = nl + 1u;
+	}
+	for (size_t i = lines.size(); i > 0u; --i) {
+		const std::string &line = lines[i - 1u];
+		if (!is_daemon_banner_line(line))
+			return line;
+	}
+	return {};
+}
+
+std::string format_daemon_offline_summary(const std::string &sock_path, int probe_err,
+                                          const std::string &service_state,
+                                          const std::string &log_hint, bool egpu_detected)
+{
+	const int errnum = (probe_err < 0) ? -probe_err : probe_err;
+	const char *emsg = (errnum > 0) ? std::strerror(errnum) : "offline";
+	std::ostringstream oss;
+	oss << "macrdnad is offline (" << sock_path << ": " << emsg << ")\n";
+	if (service_state == "spawn scheduled") {
+		if (!egpu_detected) {
+			oss << "  service:  " << kLabelmacrdnad
+			    << " (waiting to respawn; no AMD GPU detected on PCIe)\n";
+		} else {
+			oss << "  service:  " << kLabelmacrdnad
+			    << " (waiting to respawn; launchd ThrottleInterval)\n";
+		}
+	} else if (service_state == "installed (stopped)") {
+		oss << "  service:  " << kLabelmacrdnad
+		    << " installed (stopped; run 'macrdna service start')\n";
+	} else if (service_state.empty() || service_state == "not installed") {
+		oss << "  service:  " << kLabelmacrdnad
+		    << " not installed (run 'macrdna service install' or 'macrdna daemon')\n";
+	} else {
+		oss << "  service:  " << kLabelmacrdnad << " (" << service_state << ")\n";
+	}
+	if (!log_hint.empty())
+		oss << "  last log: " << log_hint << "\n";
+	if (!egpu_detected) {
+		oss << "  next:     Plug in your Thunderbolt AMD GPU enclosure, or run 'macrdna "
+		       "doctor' / 'macrdna logs'.\n";
+	} else {
+		oss << "  next:     Run 'macrdna doctor' and 'macrdna logs' to inspect startup "
+		       "errors.\n";
+	}
+	return oss.str();
+}
+
+std::string describe_daemon_offline(const std::string &sock_path, int probe_err)
+{
+	const std::string state = query_macrdnad_service_state(default_agents_dir());
+	const std::string log_hint = extract_last_daemon_log_hint(
+		read_tail_file(default_logs_dir() + "/macrdnad.log", 8192u));
+	const bool egpu_detected = detect_amd_pcie_gpu_live();
+	return format_daemon_offline_summary(sock_path, probe_err, state, log_hint, egpu_detected);
 }
 
 } /* namespace macrdna::cli */
