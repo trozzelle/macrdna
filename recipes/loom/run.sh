@@ -48,7 +48,7 @@ die() { printf 'run.sh (%s): error: %s\n' "$APP" "$*" >&2; exit 1; }
 default_prefix() {
   if [[ -n "${MACRDNA_HOME:-}" ]]; then printf '%s\n' "$MACRDNA_HOME"; return; fi
   local installed
-  installed="$(cd "$SCRIPT_DIR/../../../.." 2>/dev/null && pwd || true)"
+  installed="$(if cd "$SCRIPT_DIR/../../../.." 2>/dev/null; then pwd; fi)"
   if [[ -n "$installed" && -x "$installed/bin/macrdna" ]]; then printf '%s\n' "$installed"; return; fi
   printf '%s\n' "$HOME/.local/macrdna"
 }

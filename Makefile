@@ -673,7 +673,7 @@ lint: lint-sh lint-py lint-ci
 format:
 	@command -v "$(CLANG_FORMAT)" >/dev/null 2>&1 || { echo "error: clang-format not found (brew install llvm@22 or clang-format)" >&2; exit 1; }
 	@if [ "$(FORMAT_ALL)" = "1" ]; then \
-		files=$$(git ls-files -- '*.c' '*.h' '*.cpp' '*.hpp' '*.cc' '*.mm' '*.m' ':!:third_party/**'); \
+		files=$$(git ls-files -- $(FORMAT_CPP_PATHS) | grep -E '\.(c|h|cpp|hpp|cc|mm|m)$$'); \
 		[ -z "$$files" ] || printf '%s\n' "$$files" | xargs "$(CLANG_FORMAT)" -i; \
 	else \
 		command -v "$(GIT_CLANG_FORMAT)" >/dev/null 2>&1 || { echo "error: git-clang-format not found (brew install llvm@22 or clang-format)" >&2; exit 1; }; \
@@ -684,7 +684,11 @@ format:
 			else ref="HEAD~1"; fi; \
 		fi; \
 		base=$$(git merge-base HEAD "$$ref" 2>/dev/null || echo "$$ref"); \
-		"$(GIT_CLANG_FORMAT)" --binary "$(CLANG_FORMAT)" --force --extensions "$(FORMAT_CPP_EXTS)" "$$base" -- $(FORMAT_CPP_PATHS); \
+		if ! git rev-parse --verify "$$base^{commit}" >/dev/null 2>&1; then \
+			echo "==> git-clang-format skipped (base ref '$$base' unavailable)"; \
+		else \
+			"$(GIT_CLANG_FORMAT)" --binary "$(CLANG_FORMAT)" --force --extensions "$(FORMAT_CPP_EXTS)" "$$base" -- $(FORMAT_CPP_PATHS); \
+		fi; \
 	fi
 	@if command -v "$(RUFF)" >/dev/null 2>&1; then \
 		"$(RUFF)" format $(LINT_PY_FILES); \
@@ -693,7 +697,7 @@ format:
 format-check:
 	@command -v "$(CLANG_FORMAT)" >/dev/null 2>&1 || { echo "error: clang-format not found (brew install llvm@22 or clang-format)" >&2; exit 1; }
 	@if [ "$(FORMAT_ALL)" = "1" ]; then \
-		files=$$(git ls-files -- '*.c' '*.h' '*.cpp' '*.hpp' '*.cc' '*.mm' '*.m' ':!:third_party/**'); \
+		files=$$(git ls-files -- $(FORMAT_CPP_PATHS) | grep -E '\.(c|h|cpp|hpp|cc|mm|m)$$'); \
 		[ -z "$$files" ] || printf '%s\n' "$$files" | xargs "$(CLANG_FORMAT)" --dry-run --Werror; \
 	else \
 		command -v "$(GIT_CLANG_FORMAT)" >/dev/null 2>&1 || { echo "error: git-clang-format not found (brew install llvm@22 or clang-format)" >&2; exit 1; }; \
