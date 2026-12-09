@@ -78,4 +78,4 @@ Firmware is never linked into the binary. `macrdnad` resolves `amdgpu/*.bin` fro
 
 ## Licensing boundary
 
-`macrdnad` statically links GPL-2.0-only Linux kernel sources, so the binary is GPL-2.0-only. `macrdna`, `macrdna-stat`, and `libmacrdna_metal` do not link that code; they talk to `macrdnad` over the socket. See [THIRD_PARTY_LICENSES.md](../THIRD_PARTY_LICENSES.md).
+`macrdnad` statically links GPL-2.0-only Linux kernel sources, so the binary is GPL-2.0-only. `macrdna`, `macrdna-stat`, and `libmacrdna_metal` do not link that code; they talk to `macrdnad` over the socket. See [LICENSES/THIRD_PARTY_LICENSES.md](../LICENSES/THIRD_PARTY_LICENSES.md).

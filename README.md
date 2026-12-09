@@ -198,4 +198,4 @@ Details: [docs/RECIPES.md](docs/RECIPES.md).
 
 ## License
 
-macrdna's own source is MIT-licensed ([LICENSE](LICENSE)). Prebuilt `macrdnad` binaries combine GPL-2.0-only Linux kernel code, and the SDK bundles Apache-2.0 WITH LLVM-exception, MIT Mesa RADV, NCSA, and redistributable AMD firmware components. See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+macrdna's own source is MIT-licensed ([LICENSE](LICENSE)). Prebuilt `macrdnad` binaries combine GPL-2.0-only Linux kernel code, and the SDK bundles Apache-2.0 WITH LLVM-exception, MIT Mesa RADV, NCSA, and redistributable AMD firmware components. See [LICENSES/THIRD_PARTY_LICENSES.md](LICENSES/THIRD_PARTY_LICENSES.md).

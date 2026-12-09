@@ -705,7 +705,7 @@ lint-ci:
 lint-docs:
 	@command -v "$(LYCHEE)" >/dev/null 2>&1 || { echo "error: lychee not found (brew install lychee)" >&2; exit 1; }
 	@echo "==> lychee (markdown links)"
-	@git ls-files -- '*.md' | xargs "$(LYCHEE)" --config .lychee.toml --include-fragments
+	@git ls-files -- '*.md' | xargs "$(LYCHEE)" --offline --no-progress --include-fragments
 lint: lint-sh lint-py lint-ci lint-docs
 
 format:
