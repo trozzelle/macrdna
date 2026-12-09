@@ -2,6 +2,7 @@ CC ?= clang
 CXX ?= clang++
 MACOS_MIN_VERSION ?= 15.0
 MACOS_MIN_FLAG := -mmacosx-version-min=$(MACOS_MIN_VERSION)
+MACOS_HEADERPAD_FLAG := -Wl,-headerpad_max_install_names
 MACOSX_DEPLOYMENT_TARGET ?= $(MACOS_MIN_VERSION)
 export MACOSX_DEPLOYMENT_TARGET
 
@@ -278,17 +279,17 @@ build/macrdnad.o: src/macrdnad.c src/macrdna_gpu_host.h src/macrdna_kfd_sysfs.h 
 # Core daemon, probe, and stat binaries
 build/macrdnad: build/macrdnad.o build/macrdna_power_config.o build/macrdnad_power.o build/macrdnad_power_hw.o build/macrdnad_device.o build/macrdnad_hsa.o build/macrdna_gpu_host.o build/macrdna_firmware.o build/macrdna_kfd_sysfs.o build/macrdna_wire.o build/macrdna_bar_trap.o build/macrdna_slab_pool.o build/tinygpu_select.o build/tinygpu_bridge.o $(MLG_LIB)
 	@mkdir -p build
-	$(CXX) $(MACOS_MIN_FLAG) build/macrdnad.o build/macrdna_power_config.o build/macrdnad_power.o build/macrdnad_power_hw.o build/macrdnad_device.o build/macrdnad_hsa.o build/macrdna_gpu_host.o build/macrdna_firmware.o build/macrdna_kfd_sysfs.o build/macrdna_wire.o build/macrdna_bar_trap.o build/macrdna_slab_pool.o build/tinygpu_select.o build/tinygpu_bridge.o $(MLG_LIB) $(LDFLAGS) -o $@
+	$(CXX) $(MACOS_MIN_FLAG) $(MACOS_HEADERPAD_FLAG) build/macrdnad.o build/macrdna_power_config.o build/macrdnad_power.o build/macrdnad_power_hw.o build/macrdnad_device.o build/macrdnad_hsa.o build/macrdna_gpu_host.o build/macrdna_firmware.o build/macrdna_kfd_sysfs.o build/macrdna_wire.o build/macrdna_bar_trap.o build/macrdna_slab_pool.o build/tinygpu_select.o build/tinygpu_bridge.o $(MLG_LIB) $(LDFLAGS) -o $@
 	@echo "Built $@"
 
 build/macrdna-probe: src/macrdna_probe.c src/macrdna_gpu_host.h src/tinygpu_bridge.h build/macrdna_gpu_host.o build/macrdna_firmware.o build/tinygpu_select.o build/tinygpu_bridge.o build/macrdna_slab_pool.o build/macrdna_bar_trap.o $(MLG_LIB)
 	@mkdir -p build
-	$(CC) $(CFLAGS) src/macrdna_probe.c build/macrdna_gpu_host.o build/macrdna_firmware.o build/tinygpu_select.o build/tinygpu_bridge.o build/macrdna_slab_pool.o build/macrdna_bar_trap.o $(MLG_LIB) $(LDFLAGS) -o $@
+	$(CC) $(CFLAGS) $(MACOS_HEADERPAD_FLAG) src/macrdna_probe.c build/macrdna_gpu_host.o build/macrdna_firmware.o build/tinygpu_select.o build/tinygpu_bridge.o build/macrdna_slab_pool.o build/macrdna_bar_trap.o $(MLG_LIB) $(LDFLAGS) -o $@
 	@echo "Built $@"
 
 build/macrdna-stat: src/macrdna_stat.c build/macrdna_wire.o src/macrdna_wire.h
 	@mkdir -p build
-	$(CC) $(MOD_CFLAGS) src/macrdna_stat.c build/macrdna_wire.o -lpthread -o $@
+	$(CC) $(MOD_CFLAGS) $(MACOS_HEADERPAD_FLAG) src/macrdna_stat.c build/macrdna_wire.o -lpthread -o $@
 	@echo "Built $@"
 
 # Path 2: libhsa-runtime64.dylib
@@ -310,7 +311,7 @@ $(HSA_OBJ_DIR)/macrdna_bar_trap.o: src/macrdna_bar_trap.c src/macrdna_bar_trap.h
 
 $(HSA_DYLIB): $(HSA_RT_OBJS)
 	@mkdir -p $(HSA_OUT_DIR)
-	$(CXX) $(MACOS_MIN_FLAG) $(HSA_STOP_TOKEN_FLAG) -dynamiclib -install_name @rpath/libhsa-runtime64.1.dylib $(HSA_RT_OBJS) \
+	$(CXX) $(MACOS_MIN_FLAG) $(MACOS_HEADERPAD_FLAG) $(HSA_STOP_TOKEN_FLAG) -dynamiclib -install_name @rpath/libhsa-runtime64.1.dylib $(HSA_RT_OBJS) \
 		-compatibility_version 1.0 -current_version 0.1.0 -lpthread -o $@
 	ln -sf libhsa-runtime64.0.1.0.dylib $(HSA_OUT_DIR)/libhsa-runtime64.1.dylib
 	ln -sf libhsa-runtime64.1.dylib $(HSA_OUT_DIR)/libhsa-runtime64.dylib
@@ -351,7 +352,7 @@ $(MLG_DRM_OBJ_DIR)/libmlg_drm.dylib: $(MLG_DRM_OBJS) | $(MLG_DIR)/Makefile
 	ar rcs $(MLG_DRM_OBJ_DIR)/libmlg_drm.a $(MLG_DRM_OBJS)
 	@abi=$$(sed -n 's/^#define MLG_LX_ABI[[:space:]]*\([0-9][0-9]*\)$$/\1/p' $(MLG_INC)/rt/lx_abi.h 2>/dev/null); \
 	abi=$${abi:-1}; \
-	$(CC) $(MACOS_MIN_FLAG) -dynamiclib -install_name @rpath/libmlg_drm.dylib $(MLG_DRM_OBJS) \
+	$(CC) $(MACOS_MIN_FLAG) $(MACOS_HEADERPAD_FLAG) -dynamiclib -install_name @rpath/libmlg_drm.dylib $(MLG_DRM_OBJS) \
 		-compatibility_version "$$abi.0" -current_version "$$abi.0" \
 		-lpthread -o $@ && \
 	echo "Built $@ (ABI $$abi, zero-SIP macrdnad transport)"
@@ -407,7 +408,7 @@ $(LIBDRM_MLG)/obj/%.o: $(MLG_DIR)/libmlg_drm/libdrm/src/%.c $(LIBDRM_MLG_HEADERS
 $(LIBDRM_MLG)/lib/libdrm_mlg.dylib: $(MLG_DRM_OBJ_DIR)/libmlg_drm.dylib $(LIBDRM_MLG_HEADERS) $(LIBDRM_MLG_OBJS)
 	@mkdir -p $(LIBDRM_MLG)/lib/pkgconfig $(LIBDRM_MLG)/include/libdrm
 	cp $(MLG_DRM_OBJ_DIR)/libmlg_drm.dylib $(LIBDRM_MLG)/lib/
-	$(CC) $(MACOS_MIN_FLAG) -dynamiclib -install_name @rpath/libdrm_mlg.dylib $(LIBDRM_MLG_OBJS) \
+	$(CC) $(MACOS_MIN_FLAG) $(MACOS_HEADERPAD_FLAG) -dynamiclib -install_name @rpath/libdrm_mlg.dylib $(LIBDRM_MLG_OBJS) \
 		-L$(LIBDRM_MLG)/lib -lmlg_drm -Wl,-rpath,@loader_path -framework CoreGraphics \
 		-o $@
 	cp $(MLG_DIR)/libmlg_drm/libdrm/include/xf86drm.h $(LIBDRM_MLG)/include/
@@ -434,7 +435,7 @@ $(METAL_OUT_DIR)/macrdna_metal.o: src/macrdna_metal.mm src/macrdna_metal.h src/m
 
 $(METAL_DYLIB): $(METAL_OUT_DIR)/macrdna_metal.o $(METAL_OUT_DIR)/macrdna_metal_ring.o
 	@mkdir -p $(METAL_OUT_DIR)
-	$(CXX) $(MACOS_MIN_FLAG) -dynamiclib -install_name @rpath/libmacrdna_metal.dylib \
+	$(CXX) $(MACOS_MIN_FLAG) $(MACOS_HEADERPAD_FLAG) -dynamiclib -install_name @rpath/libmacrdna_metal.dylib \
 		$(METAL_OUT_DIR)/macrdna_metal.o $(METAL_OUT_DIR)/macrdna_metal_ring.o \
 		-framework Metal -framework Foundation -o $@
 	@echo "Built $@"
@@ -565,7 +566,7 @@ $(CLI_OBJ_DIR)/%.o: src/cli/%.cpp
 
 build/macrdna: $(CLI_OBJ_DIR)/macrdna_main.o $(CLI_LIB_OBJS) build/macrdna_wire.o build/macrdna_power_config.o
 	@mkdir -p build
-	$(CXX) $(MACOS_MIN_FLAG) $(CLI_OBJ_DIR)/macrdna_main.o $(CLI_LIB_OBJS) build/macrdna_wire.o build/macrdna_power_config.o -lpthread -o $@
+	$(CXX) $(MACOS_MIN_FLAG) $(MACOS_HEADERPAD_FLAG) $(CLI_OBJ_DIR)/macrdna_main.o $(CLI_LIB_OBJS) build/macrdna_wire.o build/macrdna_power_config.o -lpthread -o $@
 	@echo "Built $@"
 
 $(ASAN_DIR)/cli_macrdna_paths.o: src/cli/macrdna_paths.cpp $(MACRDNA_VERSION_STAMP)
