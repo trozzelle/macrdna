@@ -22,6 +22,7 @@ macrdna targets Apple Silicon (`arm64`) on macOS 15.0 or newer with **SIP enable
 ```sh
 make -j"$(sysctl -n hw.ncpu)" all macrdna hsa  # daemon, probe, stat, DRM transports, Metal fabric, HSA, CLI
 make test-asan                              # ASan/UBSan offline suite (no GPU needed)
+make coverage                               # llvm-cov offline coverage report (build/cov/)
 bash tests/test_sdk_consumer.sh             # relocatable prefix, pkg-config, CMake consumers
 make test-macrdna-install                   # installer, packaging, and release tooling
 bash tests/test_recipes_offline.sh          # recipe contracts
