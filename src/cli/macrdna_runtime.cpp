@@ -511,6 +511,440 @@ int install_tinygpu_runtime(std::string *err)
 	return 0;
 }
 
+constexpr const char *kFirmwarePinnedTag = "20260916";
+constexpr const char *kFirmwarePinnedCommit = "ab23307cfe7f9366c819025ca3e4778299bc2db2";
+constexpr const char *kFirmwareRepoUrl = "https://gitlab.com/kernel-firmware/linux-firmware.git";
+constexpr unsigned int kFirmwareMaxDepth = 4u;
+
+/* Pinned anchor entries from third_party/mac_linuxgpu/firmware/firmware.lock. */
+constexpr FirmwareLockEntry kFirmwareLockedEntries[] = {
+	{"WHENCE", "9350832c1e9afc35df50fa8b9793b31d60d78ef963152eec903fc0dbc6b4a559", 474322u},
+	{"LICENSES/LICENSE.amdgpu",
+         "572872598565dc3513470de971a32bf9db301f47afeef3636345eadae33b2eee", 2938u},
+	{"amdgpu/gc_12_0_0_imu.bin",
+         "aa15e5b3156bffc45e0c50bccbcd364fbd3f958531b695b7487a803d780b8328", 132352u},
+	{"amdgpu/gc_12_0_0_me.bin",
+         "17487eb283d479ddb6331bc850a623e3f1217907e25aa5acf89602fb3eaeaf94", 463392u},
+	{"amdgpu/gc_12_0_0_mec.bin",
+         "28b1e5bae440044887bab53a374db7bb971f7cc2780ab2b55c561e19f24d7fac", 455648u},
+	{"amdgpu/gc_12_0_0_mes.bin",
+         "f8d4abff1de7c7c4be111aba44769e69cdae1819ab34800eb27ae25edd1847db", 636048u},
+	{"amdgpu/gc_12_0_0_mes1.bin",
+         "0db493cc00ca19b90278284235e4714f15dc2cc49bb86d276feadeb17a5c6c82", 609840u},
+	{"amdgpu/gc_12_0_0_pfp.bin",
+         "5ec7a4341c22676da98d64cbc8dc5d820f3f13f199ea7e572f4064de406e715c", 354912u},
+	{"amdgpu/gc_12_0_0_rlc.bin",
+         "6436b582734a413456fff3d3c7195e71cc9e78a7ed31ee21c83ffd6fae1ad186", 150704u},
+	{"amdgpu/gc_12_0_0_toc.bin",
+         "edad661e1c7bd350a86285513fbdeeb33ca4e80c06f1ea7f37d344ba1e2761dd", 2048u},
+	{"amdgpu/gc_12_0_0_uni_mes.bin",
+         "ee058438467479d05d3d54ec9b0a592cac50bfa3834e65c6e90bd0e675c087d1", 734432u},
+	{"amdgpu/gc_12_0_1_imu.bin",
+         "b3b301fb636efc77b63ce4d2ced0f90c851d03c19681852faa45598e6f5773fd", 132352u},
+	{"amdgpu/gc_12_0_1_me.bin",
+         "f47fc72ade16f6bd67dc798c8668f620fde1acf6d9e9e9e5627164d312687347", 463424u},
+	{"amdgpu/gc_12_0_1_mec.bin",
+         "b59371dc5185beba02eb2bf53061e2d2dd3792b278bc2199fd51db1b1888677a", 451552u},
+	{"amdgpu/gc_12_0_1_mes.bin",
+         "306c99718564ff613813b0c15a8e0dd1797488fac01de60702fac0d079c1731d", 643536u},
+	{"amdgpu/gc_12_0_1_mes1.bin",
+         "b873c0e354b94e6ae10831dd883013689a4fb04259c4cd46a9b9ddef4c29ddd5", 611920u},
+	{"amdgpu/gc_12_0_1_pfp.bin",
+         "585c0d3aa40378b55d576a667a91209dc72696ea2569b42473d62bc2ff76d60d", 354912u},
+	{"amdgpu/gc_12_0_1_rlc.bin",
+         "6ba4459532246a5c415d3cb33c9b1248294e48f67b827e2accb292a8d1a5c0ec", 150848u},
+	{"amdgpu/gc_12_0_1_toc.bin",
+         "edad661e1c7bd350a86285513fbdeeb33ca4e80c06f1ea7f37d344ba1e2761dd", 2048u},
+	{"amdgpu/gc_12_0_1_uni_mes.bin",
+         "ee058438467479d05d3d54ec9b0a592cac50bfa3834e65c6e90bd0e675c087d1", 734432u},
+	{"amdgpu/psp_14_0_0_ta.bin",
+         "d54846f099aaa5f4f93c024cc64ce476ff569a2eacc033bee022f25391f9b19c", 254976u},
+	{"amdgpu/psp_14_0_0_toc.bin",
+         "da82e510ba90b3939656ecd2092870e5eef1c1b71ad2a4b776bc9e57bae1f05f", 2560u},
+	{"amdgpu/psp_14_0_2_sos.bin",
+         "7b538448b57d4f9dd06b2eea90d4f86a16e65e3027cdecee8db71c2c5f1fa243", 421216u},
+	{"amdgpu/psp_14_0_2_ta.bin",
+         "81d55b4e59bbb91c95ce4edf546c3870275ef426d0279970c3e7e33e62a68115", 274668u},
+	{"amdgpu/psp_14_0_3_sos.bin",
+         "28469a0857c813c54a0492423cdf0b0caf757428400036377e19c47e5af62478", 435632u},
+	{"amdgpu/psp_14_0_3_sos_kicker.bin",
+         "1406eb4c19f2e7a11fa4426736f4f4871e4d9f1f7bd7e569e9cf04062edaad69", 435968u},
+	{"amdgpu/psp_14_0_3_ta.bin",
+         "6ad94a3350a1f2cb04ed1bd962bcb233a64b6dc42a04a6e593167db1539bdda0", 287276u},
+	{"amdgpu/psp_14_0_3_ta_kicker.bin",
+         "b3dbe9a69dfb3df071856927f686c0c8329f338c7d445bb11535cb7509317093", 270624u},
+	{"amdgpu/sdma_7_0_0.bin",
+         "beaafb53993a106edd392392d5896245ae2a957c6d0f495d0002eec72ad8ad38", 47872u},
+	{"amdgpu/sdma_7_0_1.bin",
+         "73c29e1c1714ebc95d2221ba56e187910902891593010653bf9518937e414a59", 47104u},
+	{"amdgpu/smu_14_0_2.bin",
+         "1b2054e3f710d1ab8dbdf6ff35914ad376b51caa6337831260c955add874b2ee", 333236u},
+	{"amdgpu/smu_14_0_3.bin",
+         "7624724231b0986b59f59705e7c854c482193f6b3b591ebdda58cb62af81c010", 333236u},
+	{"amdgpu/smu_14_0_3_kicker.bin",
+         "c9b0cbef51cc2bfcf28238b904b3e9e089e3e43b226b2bae9d5fcd7be76253e5", 327424u},
+	{"amdgpu/vcn_5_0_0.bin", "52180adaa4692d5c84e825b7e6ccc77ff925f87208b85ca49217dca9b65fe0a0",
+         438288u},
+	{"amdgpu/vcn_5_0_1.bin", "b9d53491d5d23a3391a677ff4ff4c7fa8d58b88087a96f990696def92ab48199",
+         217680u},
+	{"amdgpu/dcn_4_0_1_dmcub.bin",
+         "c03367d86e6283b02d25bb3251e1dde8aa3e49d27a1abc7e2437694579e330e4", 368032u},
+};
+
+bool path_exists_dir(const std::string &p)
+{
+	struct stat st{};
+	return !p.empty() && ::stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+int mkdir_p(const std::string &dir)
+{
+	if (dir.empty())
+		return -EINVAL;
+	if (path_exists_dir(dir))
+		return 0;
+	std::string cur;
+	size_t pos = 0u;
+	if (dir[0] == '/') {
+		cur = "/";
+		pos = 1u;
+	}
+	while (pos <= dir.size()) {
+		size_t next = dir.find('/', pos);
+		std::string part =
+			(next == std::string::npos) ? dir.substr(pos) : dir.substr(pos, next - pos);
+		if (!part.empty()) {
+			if (!cur.empty() && cur.back() != '/')
+				cur.push_back('/');
+			cur += part;
+			if (!path_exists_dir(cur)) {
+				if (::mkdir(cur.c_str(), 0755) != 0 && errno != EEXIST)
+					return -errno;
+			}
+		}
+		if (next == std::string::npos)
+			break;
+		pos = next + 1u;
+	}
+	return 0;
+}
+
+bool ends_with_bin(const char *name)
+{
+	size_t len = std::strlen(name);
+	return len > 4u && std::strcmp(name + len - 4u, ".bin") == 0;
+}
+
+int copy_regular_file_nofollow(const std::string &src, const std::string &dst, std::string *err)
+{
+	int in_fd = ::open(src.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+	if (in_fd < 0) {
+		int e = errno;
+		if (err)
+			*err = "open failed for " + src + ": " + std::strerror(e);
+		return -e;
+	}
+	struct stat st{};
+	if (::fstat(in_fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+		::close(in_fd);
+		if (err)
+			*err = "not a regular file: " + src;
+		return -EINVAL;
+	}
+	int out_fd = ::open(dst.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+	if (out_fd < 0) {
+		int e = errno;
+		::close(in_fd);
+		if (err)
+			*err = "create failed for " + dst + ": " + std::strerror(e);
+		return -e;
+	}
+	std::vector<char> buf(1u << 16);
+	int rc = 0;
+	for (;;) {
+		ssize_t n = ::read(in_fd, buf.data(), buf.size());
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			rc = -errno;
+			if (err)
+				*err = "read failed for " + src + ": " + std::strerror(-rc);
+			break;
+		}
+		if (n == 0)
+			break;
+		size_t off = 0u;
+		while (off < static_cast<size_t>(n)) {
+			ssize_t w = ::write(out_fd, buf.data() + off, static_cast<size_t>(n) - off);
+			if (w < 0) {
+				if (errno == EINTR)
+					continue;
+				rc = -errno;
+				if (err)
+					*err = "write failed for " + dst + ": " +
+					       std::strerror(-rc);
+				break;
+			}
+			off += static_cast<size_t>(w);
+		}
+		if (rc != 0)
+			break;
+	}
+	::close(in_fd);
+	if (::close(out_fd) != 0 && rc == 0) {
+		rc = -errno;
+		if (err)
+			*err = "close failed for " + dst + ": " + std::strerror(-rc);
+	}
+	if (rc != 0)
+		(void)::unlink(dst.c_str());
+	return rc;
+}
+
+int copy_amdgpu_bins_recursive(const std::string &src_dir, const std::string &dst_dir,
+                               unsigned int depth, size_t *bin_count, std::string *err)
+{
+	if (depth > kFirmwareMaxDepth)
+		return 0;
+	DIR *dp = ::opendir(src_dir.c_str());
+	if (!dp) {
+		int e = errno;
+		if (err)
+			*err = "opendir failed for " + src_dir + ": " + std::strerror(e);
+		return -e;
+	}
+	int rc = 0;
+	while (struct dirent *ent = ::readdir(dp)) {
+		const char *name = ent->d_name;
+		if (name[0] == '.')
+			continue;
+		const std::string src_child = src_dir + "/" + name;
+		const std::string dst_child = dst_dir + "/" + name;
+		struct stat st{};
+		if (::lstat(src_child.c_str(), &st) != 0)
+			continue;
+		if (S_ISREG(st.st_mode)) {
+			if (!ends_with_bin(name))
+				continue;
+			rc = copy_regular_file_nofollow(src_child, dst_child, err);
+			if (rc != 0)
+				break;
+			if (bin_count)
+				++(*bin_count);
+		} else if (S_ISDIR(st.st_mode) && depth < kFirmwareMaxDepth) {
+			if (::mkdir(dst_child.c_str(), 0755) != 0 && errno != EEXIST) {
+				rc = -errno;
+				if (err)
+					*err = "mkdir failed for " + dst_child + ": " +
+					       std::strerror(-rc);
+				break;
+			}
+			rc = copy_amdgpu_bins_recursive(src_child, dst_child, depth + 1u, bin_count,
+			                                err);
+			if (rc != 0)
+				break;
+		}
+	}
+	::closedir(dp);
+	return rc;
+}
+
+int write_file_atomic(const std::string &path, const std::string &content, std::string *err)
+{
+	const std::string tmp_path = path + ".tmp." + std::to_string(::getpid());
+	int fd = ::open(tmp_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	if (fd < 0) {
+		int e = errno;
+		if (err)
+			*err = "failed to create " + tmp_path + ": " + std::strerror(e);
+		return -e;
+	}
+	size_t off = 0u;
+	while (off < content.size()) {
+		ssize_t w = ::write(fd, content.data() + off, content.size() - off);
+		if (w < 0) {
+			if (errno == EINTR)
+				continue;
+			int e = errno;
+			::close(fd);
+			(void)::unlink(tmp_path.c_str());
+			if (err)
+				*err = "failed to write " + tmp_path + ": " + std::strerror(e);
+			return -e;
+		}
+		off += static_cast<size_t>(w);
+	}
+	if (::close(fd) != 0) {
+		int e = errno;
+		(void)::unlink(tmp_path.c_str());
+		if (err)
+			*err = "failed to close " + tmp_path + ": " + std::strerror(e);
+		return -e;
+	}
+	if (::rename(tmp_path.c_str(), path.c_str()) != 0) {
+		int e = errno;
+		(void)::unlink(tmp_path.c_str());
+		if (err)
+			*err = "failed to rename " + tmp_path + " to " + path + ": " +
+			       std::strerror(e);
+		return -e;
+	}
+	return 0;
+}
+
+std::string read_small_text_file(const std::string &path)
+{
+	int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return {};
+	std::string out;
+	char buf[4096];
+	for (;;) {
+		ssize_t n = ::read(fd, buf, sizeof(buf));
+		if (n > 0) {
+			if (out.size() + static_cast<size_t>(n) > 65536u) {
+				out.clear();
+				break;
+			}
+			out.append(buf, static_cast<size_t>(n));
+		} else if (n < 0 && errno == EINTR) {
+			continue;
+		} else {
+			break;
+		}
+	}
+	::close(fd);
+	return out;
+}
+
+std::string user_firmware_root()
+{
+	const char *xdg = std::getenv("XDG_DATA_HOME");
+	if (xdg && xdg[0] == '/')
+		return strip_trailing_slashes(xdg) + "/macrdna/firmware";
+	const char *home = std::getenv("HOME");
+	if (home && home[0] == '/')
+		return strip_trailing_slashes(home) + "/.local/share/macrdna/firmware";
+	return {};
+}
+
+std::string find_git_executable()
+{
+	for (const char *cand : {"/opt/homebrew/bin/git", "/usr/local/bin/git", "/usr/bin/git"}) {
+		if (::access(cand, X_OK) != 0)
+			continue;
+		std::string out;
+		if (run_subprocess_capture({cand, "--version"}, &out) == 0)
+			return cand;
+	}
+	return {};
+}
+
+std::string trim_ascii_ws(std::string s)
+{
+	size_t lo = 0u;
+	while (lo < s.size() && (s[lo] == ' ' || s[lo] == '\t' || s[lo] == '\r' || s[lo] == '\n'))
+		++lo;
+	size_t hi = s.size();
+	while (hi > lo && (s[hi - 1u] == ' ' || s[hi - 1u] == '\t' || s[hi - 1u] == '\r' ||
+	                   s[hi - 1u] == '\n'))
+		--hi;
+	return s.substr(lo, hi - lo);
+}
+
+int install_firmware_all_runtime(std::string *err)
+{
+	auto fail = [&](const std::string &msg) {
+		if (err)
+			*err = msg;
+		return 1;
+	};
+
+	const std::string fw_root = user_firmware_root();
+	if (fw_root.empty())
+		return fail("cannot determine user firmware directory (HOME and XDG_DATA_HOME are "
+		            "unset or relative)");
+
+	const std::string git_bin = find_git_executable();
+	if (git_bin.empty())
+		return fail("git is required to fetch firmware-all (install Xcode Command Line "
+		            "Tools via "
+		            "'xcode-select --install' or 'brew install git')");
+
+	std::string repo_url = kFirmwareRepoUrl;
+	if (const char *env = std::getenv("MACRDNA_FIRMWARE_REPO_URL"); env && env[0] != '\0') {
+		if (env[0] == '-')
+			return fail("invalid MACRDNA_FIRMWARE_REPO_URL (must not begin with '-')");
+		repo_url = env;
+	}
+
+	ScopedTempDir tmp;
+	if (!tmp.create("macrdna-firmware-all"))
+		return fail("failed to create temporary directory: " +
+		            std::string(std::strerror(errno)));
+	const std::string clone_dir = tmp.path() + "/linux-firmware";
+
+	std::printf("Fetching pinned linux-firmware %s (amdgpu/ sparse checkout)...\n",
+	            kFirmwarePinnedTag);
+	std::fflush(stdout);
+	{
+		std::string out;
+		int rc = run_subprocess_capture({git_bin, "-c", "advice.detachedHead=false",
+		                                 "clone", "--quiet", "--depth", "1",
+		                                 "--filter=blob:none", "--sparse", "--branch",
+		                                 kFirmwarePinnedTag, "--", repo_url, clone_dir},
+		                                &out);
+		if (rc != 0)
+			return fail("git clone of linux-firmware failed (exit " +
+			            std::to_string(rc) + ")" +
+			            (out.empty() ? std::string{} : ": " + trim_ascii_ws(out)));
+	}
+	{
+		std::string out;
+		int rc = run_subprocess_capture({git_bin, "-C", clone_dir, "sparse-checkout", "set",
+		                                 "--no-cone", "/amdgpu/",
+		                                 "/LICENSES/LICENSE.amdgpu", "/WHENCE"},
+		                                &out);
+		if (rc != 0)
+			return fail("git sparse-checkout failed (exit " + std::to_string(rc) + ")" +
+			            (out.empty() ? std::string{} : ": " + trim_ascii_ws(out)));
+	}
+
+	std::printf("Verifying pinned commit (%s) and locked SHA-256 entries...\n",
+	            kFirmwarePinnedCommit);
+	std::fflush(stdout);
+	{
+		std::string head;
+		int rc = run_subprocess_capture({git_bin, "-C", clone_dir, "rev-parse", "HEAD"},
+		                                &head);
+		head = trim_ascii_ws(head);
+		if (rc != 0 || head != kFirmwarePinnedCommit)
+			return fail("linux-firmware commit mismatch (got '" + head +
+			            "', expected '" + kFirmwarePinnedCommit + "')");
+	}
+
+	std::string verify_err;
+	if (verify_firmware_lock_entries(clone_dir, kFirmwareLockedEntries,
+	                                 sizeof(kFirmwareLockedEntries) /
+	                                         sizeof(kFirmwareLockedEntries[0]),
+	                                 &verify_err) != 0) {
+		return fail(verify_err);
+	}
+
+	size_t bin_count = 0u;
+	std::string stage_err;
+	if (stage_firmware_amdgpu_dir(clone_dir, fw_root, kFirmwarePinnedTag, kFirmwarePinnedCommit,
+	                              &bin_count, &stage_err) != 0) {
+		return fail(stage_err);
+	}
+
+	std::printf("Installed firmware-all (linux-firmware %s, %zu .bin files) at %s/amdgpu\n",
+	            kFirmwarePinnedTag, bin_count, fw_root.c_str());
+	std::printf("  Restart macrdnad ('macrdna service restart') if running so it loads the "
+	            "expanded set.\n");
+	return 0;
+}
+
 /* Display path for TinyGPU.app in messages (the default when the env override is invalid). */
 std::string tinygpu_app_display_path()
 {
@@ -519,13 +953,15 @@ std::string tinygpu_app_display_path()
 }
 
 /*
- * Manifest-tracked runtimes are installed iff recorded; tinygpu has no manifest
- * record and is installed iff its app executable exists.
+ * Manifest-tracked runtimes are installed iff recorded; tinygpu is detected
+ * from TinyGPU.app and firmware-all may also be installed in the user data dir.
  */
 bool runtime_installed(const char *name, const RuntimeRecord *rec)
 {
 	if (std::strcmp(name, "tinygpu") == 0)
 		return tinygpu_binary_present(tinygpu_app_path());
+	if (std::strcmp(name, "firmware-all") == 0)
+		return rec != nullptr || user_firmware_all_installed();
 	return rec != nullptr;
 }
 
@@ -619,12 +1055,18 @@ std::string format_runtime_list_json(const InstallPaths &paths, const InstallMan
 	}
 	for (const auto &entry : known_optional_runtimes()) {
 		const RuntimeRecord *rec = find_manifest_runtime(manifest, entry.name);
+		bool installed = runtime_installed(entry.name, rec);
+		std::string ver = rec ? rec->version : std::string{};
+		size_t file_count = rec ? rec->files.size() : 0u;
+		if (std::strcmp(entry.name, "firmware-all") == 0 && rec == nullptr && installed) {
+			(void)user_firmware_all_installed(&ver, &file_count);
+		}
 		JsonValue obj = JsonValue::make_object();
 		obj["name"]        = entry.name;
-		obj["installed"]   = runtime_installed(entry.name, rec);
+		obj["installed"] = installed;
 		obj["optional"]    = true;
-		obj["version"]     = rec ? rec->version : std::string{};
-		obj["file_count"]  = static_cast<int64_t>(rec ? rec->files.size() : 0u);
+		obj["version"] = ver;
+		obj["file_count"] = static_cast<int64_t>(file_count);
 		obj["description"] = entry.description;
 		obj["brew_deps"]   = entry.brew_deps;
 		arr.push_back(std::move(obj));
@@ -668,8 +1110,11 @@ std::string format_runtime_list_text(const InstallPaths &paths, const InstallMan
 		append_row("core", true, core->version, "Core macrdna daemon, DRM/KFD transport, Metal fabric, and CLI");
 	for (const auto &entry : known_optional_runtimes()) {
 		const RuntimeRecord *rec = find_manifest_runtime(manifest, entry.name);
-		append_row(entry.name, runtime_installed(entry.name, rec), rec ? rec->version : std::string{},
-			   entry.description);
+		bool installed = runtime_installed(entry.name, rec);
+		std::string ver = rec ? rec->version : std::string{};
+		if (std::strcmp(entry.name, "firmware-all") == 0 && rec == nullptr && installed)
+			(void)user_firmware_all_installed(&ver, nullptr);
+		append_row(entry.name, installed, ver, entry.description);
 	}
 	return oss.str();
 }
@@ -703,6 +1148,272 @@ int check_removable_runtime(const std::string &name, std::string *err)
 }
 
 } /* namespace */
+
+std::string user_firmware_dir()
+{
+	const std::string root = user_firmware_root();
+	return root.empty() ? std::string{} : (root + "/amdgpu");
+}
+
+bool user_firmware_all_installed(std::string *version_out, size_t *file_count_out)
+{
+	const std::string root = user_firmware_root();
+	if (root.empty())
+		return false;
+	const std::string amdgpu_dir = root + "/amdgpu";
+	const std::string meta_path = root + "/firmware-all.json";
+	if (!path_exists_dir(amdgpu_dir) || !path_exists_file(meta_path))
+		return false;
+
+	const std::string raw = read_small_text_file(meta_path);
+	JsonValue doc;
+	if (raw.empty() || json_parse(raw, doc) != 0 || !doc.is_object())
+		return false;
+
+	if (version_out) {
+		if (const JsonValue *v = doc.find("version"); v && v->is_string())
+			*version_out = v->as_string();
+		else
+			version_out->clear();
+	}
+	if (file_count_out) {
+		if (const JsonValue *fc = doc.find("file_count");
+		    fc && fc->is_number() && fc->as_int() >= 0)
+			*file_count_out = static_cast<size_t>(fc->as_int());
+		else
+			*file_count_out = 0u;
+	}
+	return true;
+}
+
+int verify_firmware_lock_entries(const std::string &repo_root, const FirmwareLockEntry *entries,
+                                 size_t entry_count, std::string *err)
+{
+	if (err)
+		err->clear();
+	if (repo_root.empty() || (!entries && entry_count > 0u)) {
+		if (err)
+			*err = "invalid firmware verification arguments";
+		return -EINVAL;
+	}
+	for (size_t i = 0u; i < entry_count; ++i) {
+		const FirmwareLockEntry &e = entries[i];
+		if (!e.rel_path || !e.sha256 || !is_safe_relative_path(e.rel_path)) {
+			if (err)
+				*err = "invalid firmware lock entry path";
+			return -EINVAL;
+		}
+		const std::string full = repo_root + "/" + e.rel_path;
+		struct stat st{};
+		if (::lstat(full.c_str(), &st) != 0) {
+			int code = errno;
+			if (err)
+				*err = std::string("missing locked firmware file '") + e.rel_path +
+				       "'";
+			return -code;
+		}
+		if (!S_ISREG(st.st_mode)) {
+			if (err)
+				*err = std::string(
+					       "locked firmware entry is not a regular file: ") +
+				       e.rel_path;
+			return -EINVAL;
+		}
+		if (static_cast<uint64_t>(st.st_size) != e.size_bytes) {
+			if (err)
+				*err = std::string("size mismatch for '") + e.rel_path + "' (got " +
+				       std::to_string(st.st_size) + ", expected " +
+				       std::to_string(e.size_bytes) + ")";
+			return -EINVAL;
+		}
+		const std::string got = sha256_file_hex(full);
+		if (got.empty() || got != e.sha256) {
+			if (err)
+				*err = std::string("SHA-256 mismatch for '") + e.rel_path + "'";
+			return -EINVAL;
+		}
+	}
+	return 0;
+}
+
+int stage_firmware_amdgpu_dir(const std::string &src_repo_root, const std::string &dest_fw_root,
+                              const std::string &version, const std::string &commit,
+                              size_t *bin_count_out, std::string *err)
+{
+	if (err)
+		err->clear();
+	if (bin_count_out)
+		*bin_count_out = 0u;
+	if (src_repo_root.empty() || dest_fw_root.empty()) {
+		if (err)
+			*err = "firmware source or destination directory is empty";
+		return -EINVAL;
+	}
+
+	const std::string src_amdgpu = src_repo_root + "/amdgpu";
+	const std::string src_whence = src_repo_root + "/WHENCE";
+	const std::string src_lic = src_repo_root + "/LICENSES/LICENSE.amdgpu";
+	struct stat src_st{};
+	if (::lstat(src_amdgpu.c_str(), &src_st) != 0 || !S_ISDIR(src_st.st_mode)) {
+		if (err)
+			*err = "source repository missing real amdgpu/ directory";
+		return -ENOENT;
+	}
+	if (!path_exists_file(src_whence) || !path_exists_file(src_lic)) {
+		if (err)
+			*err = "source repository missing WHENCE or LICENSES/LICENSE.amdgpu";
+		return -ENOENT;
+	}
+
+	if (int rc = mkdir_p(dest_fw_root); rc != 0) {
+		if (err)
+			*err = "failed to create " + dest_fw_root + ": " + std::strerror(-rc);
+		return rc;
+	}
+
+	std::string stage_tmpl = dest_fw_root + "/amdgpu.stage.XXXXXX";
+	std::vector<char> stage_buf(stage_tmpl.begin(), stage_tmpl.end());
+	stage_buf.push_back('\0');
+	if (!::mkdtemp(stage_buf.data())) {
+		int e = errno;
+		if (err)
+			*err = "mkdtemp failed under " + dest_fw_root + ": " + std::strerror(e);
+		return -e;
+	}
+	const std::string stage_dir = stage_buf.data();
+	auto cleanup_stage = [&]() {
+		std::string ignored;
+		(void)remove_dir_tree_nofollow(stage_dir, &ignored);
+	};
+
+	size_t bin_count = 0u;
+	int rc = copy_amdgpu_bins_recursive(src_amdgpu, stage_dir, 0u, &bin_count, err);
+	if (rc != 0) {
+		cleanup_stage();
+		return rc;
+	}
+	if (bin_count == 0u) {
+		cleanup_stage();
+		if (err)
+			*err = "no .bin firmware files found under " + src_amdgpu;
+		return -ENOENT;
+	}
+	rc = copy_regular_file_nofollow(src_whence, stage_dir + "/WHENCE", err);
+	if (rc != 0) {
+		cleanup_stage();
+		return rc;
+	}
+	rc = copy_regular_file_nofollow(src_lic, stage_dir + "/LICENSE.amdgpu", err);
+	if (rc != 0) {
+		cleanup_stage();
+		return rc;
+	}
+	(void)::chmod(stage_dir.c_str(), 0755);
+
+	const std::string final_dir = dest_fw_root + "/amdgpu";
+	const std::string backup_dir = dest_fw_root + "/amdgpu.old." + std::to_string(::getpid());
+	bool moved_old = false;
+	bool old_was_dir = false;
+	struct stat fst{};
+	if (::lstat(final_dir.c_str(), &fst) == 0) {
+		old_was_dir = S_ISDIR(fst.st_mode);
+		struct stat bst{};
+		if (::lstat(backup_dir.c_str(), &bst) == 0) {
+			if (S_ISDIR(bst.st_mode)) {
+				std::string ignored;
+				(void)remove_dir_tree_nofollow(backup_dir, &ignored);
+			} else {
+				(void)::unlink(backup_dir.c_str());
+			}
+		}
+		if (::rename(final_dir.c_str(), backup_dir.c_str()) != 0) {
+			int e = errno;
+			cleanup_stage();
+			if (err)
+				*err = "failed to replace existing " + final_dir + ": " +
+				       std::strerror(e);
+			return -e;
+		}
+		moved_old = true;
+	}
+	if (::rename(stage_dir.c_str(), final_dir.c_str()) != 0) {
+		int e = errno;
+		if (moved_old)
+			(void)::rename(backup_dir.c_str(), final_dir.c_str());
+		cleanup_stage();
+		if (err)
+			*err = "failed to move staged firmware into " + final_dir + ": " +
+			       std::strerror(e);
+		return -e;
+	}
+	if (moved_old) {
+		if (old_was_dir) {
+			std::string ignored;
+			(void)remove_dir_tree_nofollow(backup_dir, &ignored);
+		} else {
+			(void)::unlink(backup_dir.c_str());
+		}
+	}
+	JsonValue meta = JsonValue::make_object();
+	meta["version"] = version;
+	meta["commit"] = commit;
+	meta["file_count"] = static_cast<int64_t>(bin_count);
+	rc = write_file_atomic(dest_fw_root + "/firmware-all.json", json_stringify(meta) + "\n",
+	                       err);
+	if (rc != 0)
+		return rc;
+
+	if (bin_count_out)
+		*bin_count_out = bin_count;
+	return 0;
+}
+
+int remove_user_firmware_all(std::string *err)
+{
+	if (err)
+		err->clear();
+	const std::string root = user_firmware_root();
+	if (root.empty()) {
+		if (err)
+			*err = "cannot determine user firmware directory";
+		return -EINVAL;
+	}
+	const std::string amdgpu_dir = root + "/amdgpu";
+	const std::string meta_path = root + "/firmware-all.json";
+	struct stat st_dir{};
+	struct stat st_meta{};
+	const bool has_dir = (::lstat(amdgpu_dir.c_str(), &st_dir) == 0);
+	const bool has_meta = (::lstat(meta_path.c_str(), &st_meta) == 0);
+	if (!has_dir && !has_meta) {
+		if (err)
+			*err = "runtime 'firmware-all' is not installed";
+		return -ENOENT;
+	}
+	if (has_meta && ::unlink(meta_path.c_str()) != 0 && errno != ENOENT) {
+		int e = errno;
+		if (err)
+			*err = "failed to unlink " + meta_path + ": " + std::strerror(e);
+		return -e;
+	}
+	if (has_dir) {
+		if (S_ISDIR(st_dir.st_mode)) {
+			int rc = remove_dir_tree_nofollow(amdgpu_dir, err);
+			if (rc != 0)
+				return rc;
+		} else if (::unlink(amdgpu_dir.c_str()) != 0 && errno != ENOENT) {
+			int e = errno;
+			if (err)
+				*err = "failed to unlink " + amdgpu_dir + ": " + std::strerror(e);
+			return -e;
+		}
+	}
+	/* Prune empty macrdna/firmware and macrdna parent dirs without touching XDG_DATA_HOME / .local/share. */
+	(void)::rmdir(root.c_str());
+	const std::string macrdna_dir = parent_dir(root);
+	if (!macrdna_dir.empty())
+		(void)::rmdir(macrdna_dir.c_str());
+	return 0;
+}
 
 int remove_runtime_from_prefix(const std::string &prefix,
 			       const std::string &manifest_path,
@@ -889,8 +1600,8 @@ int cmd_runtime(const InstallPaths &paths, const std::vector<std::string> &args)
 		}
 
 		/*
-		 * TinyGPU.app is a signed binary download, not built from source: handle it
-		 * first so prebuilt/Homebrew installs work without a source tree.
+		 * Self-contained runtimes (tinygpu, firmware-all) fetch pinned upstream
+		 * artifacts directly and do not require a local macrdna source checkout.
 		 */
 		if (std::find(names.begin(), names.end(), "tinygpu") != names.end()) {
 			std::string err;
@@ -902,7 +1613,19 @@ int cmd_runtime(const InstallPaths &paths, const std::vector<std::string> &args)
 			if (names.empty())
 				return 0;
 		}
-
+		if (std::find(names.begin(), names.end(), "firmware-all") != names.end()) {
+			std::string err;
+			if (install_firmware_all_runtime(&err) != 0) {
+				std::fprintf(stderr, "macrdna runtime install: firmware-all: %s\n",
+				             err.c_str());
+				return 1;
+			}
+			names.erase(std::remove(names.begin(), names.end(),
+			                        std::string("firmware-all")),
+			            names.end());
+			if (names.empty())
+				return 0;
+		}
 		InstallManifest manifest;
 		const bool has_manifest = (load_install_manifest(target.manifest_path, manifest) == 0);
 
@@ -990,6 +1713,35 @@ int cmd_runtime(const InstallPaths &paths, const std::vector<std::string> &args)
 		}
 
 		for (const auto &name : names) {
+			if (name == "firmware-all") {
+				std::string uerr;
+				const std::string udir = user_firmware_dir();
+				int urc = remove_user_firmware_all(&uerr);
+				InstallManifest m;
+				const bool in_manifest =
+					(load_install_manifest(target.manifest_path, m) == 0 &&
+				         find_manifest_runtime(&m, "firmware-all") != nullptr);
+				if (urc == 0)
+					std::printf("Removed runtime 'firmware-all' from %s\n",
+					            udir.c_str());
+				if (in_manifest) {
+					std::string perr;
+					int prc = remove_runtime_from_prefix(
+						target.root, target.manifest_path, name, &perr);
+					if (prc != 0) {
+						std::fprintf(stderr, "macrdna runtime remove: %s\n",
+						             perr.c_str());
+						return 1;
+					}
+					std::printf("Removed runtime 'firmware-all' from %s\n",
+					            target.root.c_str());
+				} else if (urc != 0) {
+					std::fprintf(stderr, "macrdna runtime remove: %s\n",
+					             uerr.c_str());
+					return 1;
+				}
+				continue;
+			}
 			std::string err;
 			int rc = remove_runtime_from_prefix(target.root, target.manifest_path, name, &err);
 			if (rc != 0) {

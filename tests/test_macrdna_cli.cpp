@@ -668,7 +668,7 @@ static void test_uninstall_args_and_flow()
 		      cmds[0] == "/usr/bin/sudo /bin/rm -rf -- /opt/macrdna /etc/paths.d/macrdna" &&
 		      cmds[1] == "/usr/bin/sudo /usr/sbin/pkgutil --forget com.macrdna.pkg.core",
 		      "unexpected pkg uninstall commands");
-		CHECK(purged.size() == 3u, "expected 3 purged user directories");
+		CHECK(purged.size() == 4u, "expected 4 purged user directories");
 	}
 
 	/* 6. Prefix install removes only symlinks pointing inside prefix + dry-run makes zero changes */
@@ -1316,6 +1316,187 @@ static void test_discovery_lifecycle_integrations()
 
 	std::fclose(devnull);
 }
+static void test_firmware_all_and_offline_status()
+{
+	std::string prev_xdg = std::getenv("XDG_DATA_HOME") ? std::getenv("XDG_DATA_HOME") : "";
+	bool had_xdg = (std::getenv("XDG_DATA_HOME") != nullptr);
+	std::string prev_home = std::getenv("HOME") ? std::getenv("HOME") : "";
+	bool had_home = (std::getenv("HOME") != nullptr);
+	auto restore_env = [&]() {
+		if (had_xdg)
+			::setenv("XDG_DATA_HOME", prev_xdg.c_str(), 1);
+		else
+			::unsetenv("XDG_DATA_HOME");
+		if (had_home)
+			::setenv("HOME", prev_home.c_str(), 1);
+		else
+			::unsetenv("HOME");
+	};
+
+	char tmpl[] = "/tmp/macrdna_fw_cli_test_XXXXXX";
+	char *raw = ::mkdtemp(tmpl);
+	CHECK(raw != nullptr, "mkdtemp for firmware-all CLI test failed");
+	if (!raw)
+		return;
+	const fs::path root(raw);
+	const fs::path xdg = root / "xdg_data";
+	const fs::path repo = root / "fake_repo";
+	fs::create_directories(xdg);
+	fs::create_directories(repo / "amdgpu/sub");
+	fs::create_directories(repo / "LICENSES");
+
+	::setenv("XDG_DATA_HOME", xdg.c_str(), 1);
+	CHECK(user_firmware_dir() == (xdg / "macrdna/firmware/amdgpu").string(),
+	      "user_firmware_dir should use XDG_DATA_HOME");
+	CHECK(!user_firmware_all_installed(), "firmware-all must start uninstalled");
+
+	/* Relative XDG_DATA_HOME falls back to HOME */
+	::setenv("XDG_DATA_HOME", "relative/xdg", 1);
+	::setenv("HOME", (root / "fake_home").c_str(), 1);
+	CHECK(user_firmware_dir() ==
+	              (root / "fake_home/.local/share/macrdna/firmware/amdgpu").string(),
+	      "relative XDG_DATA_HOME must fall back to HOME");
+	::setenv("XDG_DATA_HOME", xdg.c_str(), 1);
+
+	/* Write synthetic repo files: WHENCE, LICENSE.amdgpu, two .bin files, a dotfile, and a symlink */
+	{
+		std::ofstream(repo / "WHENCE") << "whence-test";
+		std::ofstream(repo / "LICENSES/LICENSE.amdgpu") << "license-test";
+		std::ofstream(repo / "amdgpu/gc_11_0_0_me.bin") << "0123456789abcdef";
+		std::ofstream(repo / "amdgpu/sub/nested.bin") << "fedcba9876543210";
+		std::ofstream(repo / "amdgpu/.hidden.bin") << "hidden0123456789";
+		std::ofstream(repo / "amdgpu/README.txt") << "not-a-bin";
+	}
+	fs::create_symlink(repo / "amdgpu/gc_11_0_0_me.bin", repo / "amdgpu/link.bin");
+
+	/* Verify SHA-256 + size lock check (SHA-256 of "0123456789abcdef") */
+	const FirmwareLockEntry good_entries[] = {
+		{"amdgpu/gc_11_0_0_me.bin",
+	         "9f9f5111f7b27a781f1f1ddde5ebc2dd2b796bfc7365c9c28b548e564176929f", 16u},
+	};
+	std::string err;
+	CHECK(verify_firmware_lock_entries(repo.string(), good_entries, 1u, &err) == 0,
+	      "valid lock entry failed verification: %s", err.c_str());
+
+	const FirmwareLockEntry bad_sha[] = {
+		{"amdgpu/gc_11_0_0_me.bin",
+	         "0000000000000000000000000000000000000000000000000000000000000000", 16u},
+	};
+	CHECK(verify_firmware_lock_entries(repo.string(), bad_sha, 1u, &err) != 0,
+	      "bad SHA-256 must fail verification");
+
+	const FirmwareLockEntry bad_size[] = {
+		{"amdgpu/gc_11_0_0_me.bin",
+	         "9f9f5111f7b27a781f1f1ddde5ebc2dd2b796bfc7365c9c28b548e564176929f", 99u},
+	};
+	CHECK(verify_firmware_lock_entries(repo.string(), bad_size, 1u, &err) != 0,
+	      "bad size must fail verification");
+
+	const FirmwareLockEntry symlink_entry[] = {
+		{"amdgpu/link.bin",
+	         "9f9f5111f7b27a781f1f1ddde5ebc2dd2b796bfc7365c9c28b548e564176929f", 16u},
+	};
+	CHECK(verify_firmware_lock_entries(repo.string(), symlink_entry, 1u, &err) != 0,
+	      "symlink entry must fail verification");
+	const FirmwareLockEntry traversal_entry[] = {
+		{"../etc/passwd",
+	         "0000000000000000000000000000000000000000000000000000000000000000", 1u},
+	};
+	CHECK(verify_firmware_lock_entries(repo.string(), traversal_entry, 1u, &err) != 0,
+	      "path traversal entry must fail verification");
+
+	/* Stage into user firmware root and verify atomic install, list reporting, and removal */
+	const fs::path user_fw_root = xdg / "macrdna/firmware";
+	size_t staged_bins = 0u;
+	CHECK(stage_firmware_amdgpu_dir(repo.string(), user_fw_root.string(), "20260916",
+	                                "ab23307cfe7f9366c819025ca3e4778299bc2db2", &staged_bins,
+	                                &err) == 0,
+	      "stage_firmware_amdgpu_dir failed: %s", err.c_str());
+	CHECK(staged_bins == 2u,
+	      "expected exactly 2 staged .bin files (skipping symlink/dotfile/txt), got %zu",
+	      staged_bins);
+	CHECK(fs::exists(user_fw_root / "amdgpu/gc_11_0_0_me.bin") &&
+	              fs::exists(user_fw_root / "amdgpu/sub/nested.bin") &&
+	              fs::exists(user_fw_root / "amdgpu/WHENCE") &&
+	              fs::exists(user_fw_root / "amdgpu/LICENSE.amdgpu"),
+	      "staged firmware files or license notices missing");
+	CHECK(!fs::exists(user_fw_root / "amdgpu/link.bin") &&
+	              !fs::exists(user_fw_root / "amdgpu/.hidden.bin") &&
+	              !fs::exists(user_fw_root / "amdgpu/README.txt"),
+	      "symlink, dotfile, or non-bin must not be staged");
+
+	std::string ver;
+	size_t fcount = 0u;
+	CHECK(user_firmware_all_installed(&ver, &fcount) && ver == "20260916" && fcount == 2u,
+	      "user_firmware_all_installed metadata mismatch");
+
+	InstallPaths fake_prefix;
+	fake_prefix.mode = LayoutMode::Installed;
+	fake_prefix.root = (root / "prefix").string();
+	fake_prefix.share_dir = fake_prefix.root + "/share/macrdna";
+	fake_prefix.manifest_path = fake_prefix.share_dir + "/install.json";
+	std::string list_txt = format_runtime_list_text(fake_prefix, nullptr);
+	std::string list_json = format_runtime_list_json(fake_prefix, nullptr);
+	CHECK(list_txt.find("firmware-all  installed (20260916)") != std::string::npos,
+	      "runtime list text should show user firmware-all installed: %s", list_txt.c_str());
+	CHECK(list_json.find("\"installed\":true,\"name\":\"firmware-all\"") != std::string::npos,
+	      "runtime list JSON should show user firmware-all installed: %s", list_json.c_str());
+
+	/* Re-staging over an existing directory replaces it cleanly */
+	CHECK(stage_firmware_amdgpu_dir(repo.string(), user_fw_root.string(), "20260916",
+	                                "ab23307cfe7f9366c819025ca3e4778299bc2db2", &staged_bins,
+	                                &err) == 0 &&
+	              staged_bins == 2u,
+	      "atomic restage over existing firmware-all failed");
+
+	/* Removal cleans up user firmware and second removal returns -ENOENT */
+	CHECK(remove_user_firmware_all(&err) == 0, "remove_user_firmware_all failed: %s",
+	      err.c_str());
+	CHECK(!user_firmware_all_installed(), "firmware-all must report uninstalled after remove");
+	CHECK(remove_user_firmware_all(&err) == -ENOENT,
+	      "second remove_user_firmware_all must return -ENOENT");
+
+	/* Offline status log hint extraction & formatting */
+	const std::string log_sample =
+		"=== macrdnad (Zero-SIP AMD RDNA 4 Userspace Daemon) ===\n"
+		"[macrdnad] version 0.3.1 build abc123\n"
+		"[macrdna] Timed out connecting to TinyGPU server at /tmp/tinygpu.sock\x1b[31m\n"
+		"=== macrdnad (Zero-SIP AMD RDNA 4 Userspace Daemon) ===\n"
+		"[macrdnad] version 0.3.1 build abc123\n";
+	const std::string hint = extract_last_daemon_log_hint(log_sample);
+	CHECK(hint == "[macrdna] Timed out connecting to TinyGPU server at /tmp/tinygpu.sock[31m",
+	      "unexpected log hint: '%s'", hint.c_str());
+	CHECK(extract_last_daemon_log_hint("=== macrdnad ===\n[macrdnad] version 0.3.1\n").empty(),
+	      "banner-only log must yield empty hint");
+
+	const std::string no_egpu_msg = format_daemon_offline_summary(
+		"/tmp/macrdnad.sock", -ENOENT, "spawn scheduled", hint, false);
+	CHECK(no_egpu_msg.find("macrdnad is offline (/tmp/macrdnad.sock:") != std::string::npos &&
+	              no_egpu_msg.find("no AMD GPU detected on PCIe") != std::string::npos &&
+	              no_egpu_msg.find("last log: " + hint) != std::string::npos &&
+	              no_egpu_msg.find("Plug in your Thunderbolt AMD GPU enclosure") !=
+	                      std::string::npos,
+	      "offline no-eGPU summary missing expected context: %s", no_egpu_msg.c_str());
+
+	const std::string with_egpu_msg = format_daemon_offline_summary(
+		"/tmp/macrdnad.sock", -ENOENT, "spawn scheduled", hint, true);
+	CHECK(with_egpu_msg.find("ThrottleInterval") != std::string::npos &&
+	              with_egpu_msg.find("inspect startup errors") != std::string::npos,
+	      "offline with-eGPU summary missing expected context: %s", with_egpu_msg.c_str());
+
+	const std::string stopped_msg = format_daemon_offline_summary(
+		"/tmp/macrdnad.sock", -ENOENT, "installed (stopped)", "", false);
+	CHECK(stopped_msg.find("macrdna service start") != std::string::npos,
+	      "stopped service summary should mention start command");
+
+	const std::string uninstalled_msg = format_daemon_offline_summary(
+		"/tmp/macrdnad.sock", -ENOENT, "not installed", "", false);
+	CHECK(uninstalled_msg.find("macrdna service install") != std::string::npos,
+	      "uninstalled service summary should mention install command");
+
+	restore_env();
+	fs::remove_all(root);
+}
 
 int main()
 {
@@ -1328,9 +1509,10 @@ int main()
 	test_uninstall_args_and_flow();
 	test_sdk_registration_and_info();
 	test_discovery_lifecycle_integrations();
+	test_firmware_all_and_offline_status();
 
 	if (g_failures == 0) {
-		std::printf("ALL MACRDNA CLI OFFLINE TESTS PASSED (9/9 suites)\n");
+		std::printf("ALL MACRDNA CLI OFFLINE TESTS PASSED (10/10 suites)\n");
 		return 0;
 	}
 	std::fprintf(stderr, "MACRDNA CLI TESTS FAILED (%d failures)\n", g_failures);

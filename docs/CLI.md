@@ -143,7 +143,7 @@ macrdna runtime install firmware-all # full RDNA 3/4 amdgpu firmware set
 macrdna runtime remove hip
 ```
 
-`tinygpu` installs to `/Applications/TinyGPU.app` (or `$MACRDNA_TINYGPU_APP`) and prints the DriverKit approval step if macOS asks for it. It is not removed by `runtime remove` because it is a system extension.
+`tinygpu` installs to `/Applications/TinyGPU.app` (or `$MACRDNA_TINYGPU_APP`) and prints the DriverKit approval step if macOS asks for it. It is not removed by `runtime remove` because it is a system extension. `firmware-all` is also self-contained (no source checkout required): it sparse-clones the pinned `linux-firmware` commit, verifies the locked SHA-256 entries, and installs into `$XDG_DATA_HOME/macrdna/firmware/amdgpu/` (default `~/.local/share/macrdna/firmware/amdgpu/`), where `macrdnad` loads it ahead of the bundled prefix firmware and across package upgrades.
 
 ### Compile and run
 
@@ -184,7 +184,7 @@ macrdna app remove <app>
 | `MACRDNA_SOCKET` | `/tmp/macrdnad.sock` | `macrdnad` Unix socket |
 | `MACRDNA_LOCK_PATH` | `~/.cache/macrdna/macrdnad.lock` | Single-GPU lockfile |
 | `MACRDNA_DEVICE` | `auto` | GPU selector (`auto`, `index:N`, `pci:1002:XXXX`) |
-| `MACRDNA_FW_DIR` | prefix firmware directory | `amdgpu` firmware directory |
+| `MACRDNA_FW_DIR` | user firmware dir, else prefix firmware dir | `amdgpu` firmware directory |
 | `MACRDNA_POWER_CONFIG` | `~/.config/macrdna/power.json` | Persisted power settings |
 | `MACRDNA_GPU_STATE_DIR` | `~/.cache/macrdna/gpu` | `macrdna gpu` lease state |
 | `MACRDNA_TINYGPU_APP` | `/Applications/TinyGPU.app` | `TinyGPU.app` location |

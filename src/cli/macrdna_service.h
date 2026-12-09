@@ -81,6 +81,17 @@ std::vector<std::string> list_running_managed_servers();
 int stop_managed_service(const std::string &label);
 int start_managed_service(const std::string &label);
 
+/* Extract the last informative line from a macrdnad log tail (sanitizing control chars). */
+std::string extract_last_daemon_log_hint(const std::string &log_tail);
+
+/* Format a clear offline explanation for `macrdna status` when macrdnad is unreachable. */
+std::string format_daemon_offline_summary(const std::string &sock_path, int probe_err,
+                                          const std::string &service_state,
+                                          const std::string &log_hint, bool egpu_detected);
+
+/* Probe launchd, PCIe, and macrdnad.log to build an offline diagnostic summary. */
+std::string describe_daemon_offline(const std::string &sock_path, int probe_err);
+
 } /* namespace macrdna::cli */
 
 #endif /* MACRDNA_CLI_SERVICE_H */

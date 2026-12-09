@@ -74,7 +74,7 @@ Set it with `macrdnad --device` or `MACRDNA_DEVICE`. If no AMD device matches, `
 
 `macrdnad` opens the selected device through `TinyGPU.app`, optionally resets it, maps the BARs, builds the DART slab pool, loads firmware from external files, initializes `amdgpu` with the SMU PCIe DPM feature cleared (see [HARDWARE.md](HARDWARE.md)), starts the interrupt poller, brings up `amdkfd`, and begins accepting clients. Teardown runs in reverse order.
 
-Firmware is never linked into the binary. `macrdnad` resolves `amdgpu/*.bin` from `--firmware-dir`, then `MACRDNA_FW_DIR`, then relative to its own executable: `<prefix>/share/macrdna/firmware/amdgpu/` when installed, or the pinned in-tree firmware directory when run from `build/`. An explicit directory that is invalid is an error; it does not fall through.
+Firmware is never linked into the binary. `macrdnad` resolves `amdgpu/*.bin` from `--firmware-dir`, then `MACRDNA_FW_DIR`, then the user firmware directory (`$XDG_DATA_HOME/macrdna/firmware/amdgpu/`, default `~/.local/share/macrdna/firmware/amdgpu/`), and finally relative to its own executable (`<prefix>/share/macrdna/firmware/amdgpu/` when installed, or the pinned in-tree firmware directory when run from `build/`). An explicit directory that is invalid is an error; it does not fall through.
 
 ## Licensing boundary
 

@@ -223,6 +223,25 @@ int run_cli(int argc, char **argv)
 		std::string stat_bin = (paths.mode == LayoutMode::Installed)
 					   ? (paths.bin_dir + "/macrdna-stat")
 					   : find_libexec_binary(paths, "macrdna-stat");
+		std::string sock = default_socket_path();
+		bool interactive_only = true;
+		for (size_t i = 0u; i < args.size(); ++i) {
+			if (args[i] == "--socket" && i + 1u < args.size()) {
+				sock = args[++i];
+			} else {
+				interactive_only = false;
+				break;
+			}
+		}
+		if (interactive_only) {
+			struct macrdna_telemetry_resp resp{};
+			int rc = probe_macrdnad(sock, &resp);
+			if (rc != 0) {
+				std::string msg = describe_daemon_offline(sock, rc);
+				std::fwrite(msg.data(), 1u, msg.size(), stderr);
+				return 1;
+			}
+		}
 		return exec_binary(stat_bin, args);
 	}
 	if (cmd == "doctor")
