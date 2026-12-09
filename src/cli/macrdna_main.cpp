@@ -234,7 +234,7 @@ int run_cli(int argc, char **argv)
 			}
 		}
 		if (interactive_only) {
-			struct macrdna_telemetry_resp resp{};
+			struct macrdna_telemetry_resp resp = {};
 			int rc = probe_macrdnad(sock, &resp);
 			if (rc != 0) {
 				std::string msg = describe_daemon_offline(sock, rc);

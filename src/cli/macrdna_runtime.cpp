@@ -593,7 +593,7 @@ constexpr FirmwareLockEntry kFirmwareLockedEntries[] = {
 
 bool path_exists_dir(const std::string &p)
 {
-	struct stat st{};
+	struct stat st = {};
 	return !p.empty() && ::stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
 }
 
@@ -644,7 +644,7 @@ int copy_regular_file_nofollow(const std::string &src, const std::string &dst, s
 			*err = "open failed for " + src + ": " + std::strerror(e);
 		return -e;
 	}
-	struct stat st{};
+	struct stat st = {};
 	if (::fstat(in_fd, &st) != 0 || !S_ISREG(st.st_mode)) {
 		::close(in_fd);
 		if (err)
@@ -720,7 +720,7 @@ int copy_amdgpu_bins_recursive(const std::string &src_dir, const std::string &ds
 			continue;
 		const std::string src_child = src_dir + "/" + name;
 		const std::string dst_child = dst_dir + "/" + name;
-		struct stat st{};
+		struct stat st = {};
 		if (::lstat(src_child.c_str(), &st) != 0)
 			continue;
 		if (S_ISREG(st.st_mode)) {
@@ -1204,7 +1204,7 @@ int verify_firmware_lock_entries(const std::string &repo_root, const FirmwareLoc
 			return -EINVAL;
 		}
 		const std::string full = repo_root + "/" + e.rel_path;
-		struct stat st{};
+		struct stat st = {};
 		if (::lstat(full.c_str(), &st) != 0) {
 			int code = errno;
 			if (err)
@@ -1253,7 +1253,7 @@ int stage_firmware_amdgpu_dir(const std::string &src_repo_root, const std::strin
 	const std::string src_amdgpu = src_repo_root + "/amdgpu";
 	const std::string src_whence = src_repo_root + "/WHENCE";
 	const std::string src_lic = src_repo_root + "/LICENSES/LICENSE.amdgpu";
-	struct stat src_st{};
+	struct stat src_st = {};
 	if (::lstat(src_amdgpu.c_str(), &src_st) != 0 || !S_ISDIR(src_st.st_mode)) {
 		if (err)
 			*err = "source repository missing real amdgpu/ directory";
@@ -1314,10 +1314,10 @@ int stage_firmware_amdgpu_dir(const std::string &src_repo_root, const std::strin
 	const std::string backup_dir = dest_fw_root + "/amdgpu.old." + std::to_string(::getpid());
 	bool moved_old = false;
 	bool old_was_dir = false;
-	struct stat fst{};
+	struct stat fst = {};
 	if (::lstat(final_dir.c_str(), &fst) == 0) {
 		old_was_dir = S_ISDIR(fst.st_mode);
-		struct stat bst{};
+		struct stat bst = {};
 		if (::lstat(backup_dir.c_str(), &bst) == 0) {
 			if (S_ISDIR(bst.st_mode)) {
 				std::string ignored;
@@ -1380,8 +1380,8 @@ int remove_user_firmware_all(std::string *err)
 	}
 	const std::string amdgpu_dir = root + "/amdgpu";
 	const std::string meta_path = root + "/firmware-all.json";
-	struct stat st_dir{};
-	struct stat st_meta{};
+	struct stat st_dir = {};
+	struct stat st_meta = {};
 	const bool has_dir = (::lstat(amdgpu_dir.c_str(), &st_dir) == 0);
 	const bool has_meta = (::lstat(meta_path.c_str(), &st_meta) == 0);
 	if (!has_dir && !has_meta) {

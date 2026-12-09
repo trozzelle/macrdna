@@ -450,7 +450,7 @@ std::string read_tail_file(const std::string &path, size_t max_bytes)
 	int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
 	if (fd < 0)
 		return {};
-	struct stat st{};
+	struct stat st = {};
 	if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) {
 		::close(fd);
 		return {};
