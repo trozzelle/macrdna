@@ -26,7 +26,37 @@ macrdna app run gaming -- --output auto --mode fullscreen --bottle ~/Games/prefi
 CX_BOTTLE=Steam macrdna app run gaming -- game.exe   # an existing CrossOver bottle, by name
 ```
 
-`run` is the only mode of this recipe (`macrdna app serve gaming` is rejected). `--output` and `--mode` are passed to `macrdna exec vulkan` when it supports them and are otherwise exported as `MLG_WSI_OUTPUT` and `MLG_WSI_MODE`. `--dry-run` prints the resulting command without starting anything.
+`run` is the default mode of this recipe and `bottle` configures CrossOver bottles (below); `macrdna app serve gaming` is rejected. `--output` and `--mode` are passed to `macrdna exec vulkan` when it supports them and are otherwise exported as `MLG_WSI_OUTPUT` and `MLG_WSI_MODE`. `--dry-run` prints the resulting command without starting anything.
+
+## CrossOver and Steam without a terminal
+
+`macrdna app run gaming` sets the AMD GPU up for one launch. CrossOver.app and Steam started from the GUI never see that environment: CrossOver's `wine` drops `WINEDLLOVERRIDES`, and the bottle's own `cxbottle.conf`, `user.reg` and DLLs are all it reads. `bottle` writes those once, so every later launch from CrossOver.app or Steam runs on the AMD GPU.
+
+```sh
+macrdna app run gaming -- bottle list                  # the bottles CrossOver knows about
+macrdna app run gaming -- bottle enable Steam          # Mac-screen Metal WSI presentation
+macrdna app run gaming -- bottle enable Steam --output auto --mode fullscreen --hud fps
+macrdna app run gaming -- bottle status Steam
+macrdna app run gaming -- bottle disable Steam         # everything back as it was
+```
+
+`recipes/gaming/bottle.sh` takes the same commands directly (`bottle.sh --prefix <dir> enable Steam`). A bottle is a name looked up in `CX_BOTTLE_PATH` or a path that contains a slash, such as `./Steam`. Without `CX_BOTTLE_PATH` the lookup uses the `BottlePath` that CrossOver itself is set to (the `com.codeweavers.CrossOver` preference, then `[CrossOver]` `BottlePath` in `~/Library/Application Support/CrossOver/CrossOver.conf`) when it names an existing directory, else `~/Library/Application Support/CrossOver/Bottles`. `--bottle` and `--wine` do not apply to `bottle` mode: `run.sh --bottle X bottle ...` is rejected, and the bottle goes after `bottle` (`bottle enable X`). Quit CrossOver and every program in the bottle first: `enable` and `disable` refuse to change a bottle that a running `wineserver` holds (found with `lsof`) unless `--force` is given. `--dry-run` prints the plan and changes nothing.
+
+`enable` needs the RADV ICD, the staged DXVK and vkd3d-proton DLLs (`macrdna app install gaming`) and an `x86_64` Khronos `libvulkan.1.dylib`: the one the installer builds, else `$VULKAN_SDK/lib`, `/usr/local/lib` or `/opt/homebrew/lib`, or the file named by `CX_LIBVULKAN`. In the bottle it:
+
+- copies the 64-bit DXVK and vkd3d-proton DLLs into `drive_c/windows/system32` and the 32-bit ones into `syswow64`;
+- sets `"d3d8"`, `"d3d9"`, `"d3d10core"`, `"d3d11"`, `"d3d12"`, `"d3d12core"` and `"dxgi"` to `native,builtin` in the `[Software\\Wine\\DllOverrides]` section of `user.reg`, so CrossOver loads the staged DLLs;
+- sets `CX_GRAPHICS_BACKEND=wined3d` (CrossOver honors `CX_LIBVULKAN` only under that backend), `CX_LIBVULKAN`, `VK_ICD_FILENAMES`, `VK_DRIVER_FILES` and `MACRDNA_SOCKET` (`--socket`, else `$MACRDNA_SOCKET`, else `/tmp/macrdnad.sock`) in the `[EnvironmentVariables]` section of `cxbottle.conf`, plus `MLG_WSI_OUTPUT`, `MLG_WSI_MODE` and `DXVK_HUD` when `--output`, `--mode` and `--hud` are given.
+
+Every other line of both files is left alone. The edits follow CrossOver's own config syntax: `[EnvironmentVariables]` is matched in any letter case, with an optional trailing `; comment`; keys are matched in any letter case, quoted or not; an inline `; comment` after a value is not part of the value; and CRLF line endings, or a missing final newline, are kept. `enable` refuses values that CrossOver would expand or misread when it loads the bottle (a `"`, backslash, line break, `${...}` or a leading or `:`-preceded `~`) instead of writing them. It also refuses a bottle whose `cxbottle.conf`, `user.reg`, state or backup is a symbolic link, or whose `drive_c`, `drive_c/windows`, `system32` or `syswow64` resolves outside the bottle; a link that stays inside the bottle is fine. A `user.reg` that is missing or empty is created with the Wine registry header, and `disable` removes it again unless Wine has added other sections to it since.
+
+The first `enable` saves the values, DLLs and sections it replaces in `<bottle>/.macrdna-gaming.state` and `<bottle>/.macrdna-gaming.backup`, completing both before it changes anything in the bottle, so an interrupted first `enable` leaves the bottle as it was. A DLL that is a symbolic link, live or dangling, is backed up and restored as that link without following it, and `enable` replaces it with a real file rather than writing through it. `disable` restores everything exactly, so a bottle that used `CX_GRAPHICS_BACKEND=d3dmetal` returns to it. Running `enable` again is safe: it updates the settings, drops `--output`, `--mode` and `--hud` settings you leave out (so omitting `--output` returns to Mac-screen presentation) and never overwrites the saved originals. `status` shows the values a bottle currently carries, whether the seven overrides are set and whether the DLLs are staged.
+
+Start `macrdnad` with `macrdna daemon --gaming` (add `--display` for direct scanout) before launching. Games started from the bottle then run on the AMD GPU from the CrossOver.app and Steam interfaces. For direct scanout on one game only, leave `--output` out of `enable` and set the game's Steam Launch Options instead:
+
+```
+MLG_WSI_OUTPUT=auto MLG_WSI_MODE=fullscreen %command%
+```
 
 ## What the installer does
 

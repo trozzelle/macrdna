@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 #
 # tests/test_recipes_offline.sh — offline contract tests for the isolated app
-# recipes (recipes/{llama,sd,loom,gaming}) and for the universal RADV staging the gaming
-# recipe relies on. No network, no GPU, and macrdna itself is not built: the recipes run
-# in --dry-run mode against a mock SDK prefix, run.sh runs against a stub `macrdna` that
-# records its arguments, the gaming installer runs against local fixture archives and
-# stub Wine and CrossOver tools, and install-prefix.sh stages throwaway universal dylibs
-# built with the system toolchain.
+# recipes (recipes/{llama,sd,loom,gaming}), for the gaming recipe's CrossOver bottle setup
+# and for the universal RADV staging the gaming recipe relies on. No network, no GPU, and
+# macrdna itself is not built: the recipes run in --dry-run mode against a mock SDK prefix,
+# run.sh runs against a stub `macrdna` that records its arguments, the gaming installer runs
+# against local fixture archives and stub Wine and CrossOver tools, bottle.sh runs against
+# throwaway CrossOver bottles, and install-prefix.sh stages throwaway universal dylibs built
+# with the system toolchain.
 
 set -uo pipefail
 
@@ -65,6 +66,14 @@ for app in "${APPS[@]}"; do
     if [[ "$out" == *"$flag"* ]]; then ok "$app/install.sh --help documents $flag"; else bad "$app/install.sh --help documents $flag"; fi
   done
 done
+BOTTLE_SH="$RECIPES/gaming/bottle.sh"
+check "gaming/bottle.sh exists and is executable" test -x "$BOTTLE_SH"
+check "gaming/bottle.sh passes bash -n" bash -n "$BOTTLE_SH"
+check "gaming/bottle.sh passes bash -n under /bin/bash" /bin/bash -n "$BOTTLE_SH"
+out="$("$BOTTLE_SH" --help 2>&1)"; rc=$?
+if [[ $rc -eq 0 && "$out" == *Usage:* ]]; then ok "gaming/bottle.sh --help prints usage"; else bad "gaming/bottle.sh --help prints usage (rc=$rc)" "$out"; fi
+"$BOTTLE_SH" --definitely-not-an-option >/dev/null 2>&1; rc=$?
+if [[ $rc -eq 2 ]]; then ok "gaming/bottle.sh rejects unknown options with exit 2"; else bad "gaming/bottle.sh rejects unknown options with exit 2 (rc=$rc)"; fi
 out="$("$RECIPES/gaming/install.sh" --help)"
 for flag in --no-vulkan-loader cmake MACRDNA_VULKAN_HEADERS_URL MACRDNA_VULKAN_HEADERS_SHA256 MACRDNA_VULKAN_LOADER_URL MACRDNA_VULKAN_LOADER_SHA256; do
   if [[ "$out" == *"$flag"* ]]; then ok "gaming/install.sh --help documents $flag"; else bad "gaming/install.sh --help documents $flag"; fi
@@ -91,6 +100,12 @@ for app in "${APPS[@]}"; do
     bad "$app recipe installs under apps/<app>/bin and runs through macrdna exec"
   fi
 done
+
+if grep -nE '\.\./\.\./build/|third_party/mac_linuxgpu/build-macrdna|/build/macrdna|src/macrdna' "$RECIPES/gaming/bottle.sh" >/dev/null; then
+  bad "gaming/bottle.sh never reads the MacRDNA build or source tree" "$(grep -nE '\.\./\.\./build/|third_party/mac_linuxgpu/build-macrdna|/build/macrdna|src/macrdna' "$RECIPES/gaming/bottle.sh")"
+else
+  ok "gaming/bottle.sh never reads the MacRDNA build or source tree"
+fi
 
 legacy="cin""der"
 legacy_hits="$(grep -rniI "$legacy" "$RECIPES" "${BASH_SOURCE[0]}" 2>/dev/null || true)"
@@ -1282,6 +1297,601 @@ $(cat "$STUB_CX_LOG")"
 else
   skip "gaming installer fixture tests (zstd, shasum, cmake, lipo, install_name_tool, codesign and cc are required)"
 fi
+
+# --- 6b. gaming bottle.sh: CrossOver bottle enable/disable/status ---------------------------
+# Throwaway CrossOver-style bottles and a throwaway SDK prefix; no CrossOver and no Wine.
+BS="$RECIPES/gaming/bottle.sh"
+BT="$TMP/bottle-test"
+BP="$BT/prefix"
+mkdir -p "$BP/share/vulkan/icd.d" "$BP/apps/gaming/lib" "$BT/stubbin"
+for dll_dir in dxvk/x64 dxvk/x32 vkd3d-proton/x64 vkd3d-proton/x86; do mkdir -p "$BP/apps/gaming/dlls/$dll_dir"; done
+: > "$BP/share/vulkan/icd.d/radeon_icd.json"
+for dll in d3d8 d3d9 d3d10core d3d11 dxgi; do
+  echo "dxvk-x64-$dll" > "$BP/apps/gaming/dlls/dxvk/x64/$dll.dll"
+  echo "dxvk-x32-$dll" > "$BP/apps/gaming/dlls/dxvk/x32/$dll.dll"
+done
+for dll in d3d12 d3d12core; do
+  echo "vkd3d-x64-$dll" > "$BP/apps/gaming/dlls/vkd3d-proton/x64/$dll.dll"
+  echo "vkd3d-x86-$dll" > "$BP/apps/gaming/dlls/vkd3d-proton/x86/$dll.dll"
+done
+
+# A stub lsof that reports whatever LSOF_STUB_OUT holds, as `lsof -F pcn` would.
+cat > "$BT/stubbin/lsof" <<'EOF'
+#!/usr/bin/env bash
+[[ -z "${LSOF_STUB_OUT:-}" ]] || cat "$LSOF_STUB_OUT"
+exit 1
+EOF
+chmod +x "$BT/stubbin/lsof"
+
+# Khronos loader fixtures: a real x86_64 dylib when the toolchain can build one.
+have_loader_tools=0
+if command -v cc >/dev/null 2>&1 && command -v lipo >/dev/null 2>&1 \
+  && echo 'int mrd_stub(void){return 0;}' | cc -arch x86_64 -dynamiclib -x c - -o "$BP/apps/gaming/lib/libvulkan.1.dylib" 2>/dev/null; then
+  have_loader_tools=1
+  LOADER_WANT="$BP/apps/gaming/lib/libvulkan.1.dylib"
+else
+  : > "$BT/libvulkan.1.dylib"
+  export CX_LIBVULKAN="$BT/libvulkan.1.dylib"
+  LOADER_WANT="$CX_LIBVULKAN"
+fi
+
+# mk_bottle <dir> [full|bare]: a minimal CrossOver bottle. `full` carries the sections and
+# values enable has to replace in place; `bare` carries neither managed section.
+mk_bottle() {
+  local b="$1" kind="${2:-full}"
+  mkdir -p "$b/drive_c/windows/system32" "$b/drive_c/windows/syswow64"
+  : > "$b/system.reg"
+  echo "original-d3d11" > "$b/drive_c/windows/system32/d3d11.dll"
+  if [[ "$kind" == full ]]; then
+    echo "original-dxgi-wow" > "$b/drive_c/windows/syswow64/dxgi.dll"
+    printf '%s\n' '[General]' '; keep this comment' '"Template" = "win10_64"' '' \
+      '[EnvironmentVariables]' '"CX_GRAPHICS_BACKEND" = "d3dmetal"' '"MLG_WSI_MODE" = "windowed"' '"USER_KEY" = "keep me"' '' \
+      '[Tail]' 'z=1' > "$b/cxbottle.conf"
+    printf '%s\n' 'WINE REGISTRY Version 2' ';; All keys relative to \\User\\S-1-5-21' '' '#arch=win64' '' \
+      '[Software\\Wine\\DllOverrides] 1700000000' '#time=1d9a3c0e1f2b3c4' '"d3d11"="builtin"' '"winemenubuilder.exe"=""' '' \
+      '[Software\\Wine\\X11 Driver] 1700000001' '"Decorated"="Y"' '' > "$b/user.reg"
+  else
+    printf '%s\n' '[General]' '"Template" = "win10_64"' > "$b/cxbottle.conf"
+    printf '%s\n' 'WINE REGISTRY Version 2' '' '[Software\\Wine\\X11 Driver] 1700000001' '"Decorated"="Y"' '' > "$b/user.reg"
+  fi
+}
+TAB=$'\t'
+same_tree() { diff -r "$1" "$2" >/dev/null 2>&1; }
+count_in() { grep -cF -- "$2" "$1" 2>/dev/null || true; }
+
+BOTTLES="$BT/Crossover Bottles"
+EXTRA="$BT/Extra Bottles"
+STEAM="$BOTTLES/Steam Test"
+mkdir -p "$BOTTLES" "$EXTRA"
+mk_bottle "$STEAM" full
+mk_bottle "$EXTRA/Plain" bare
+mkdir -p "$BOTTLES/NotABottle"
+cp -Rp "$STEAM" "$BT/steam.orig"
+cp -Rp "$EXTRA/Plain" "$BT/plain.orig"
+export CX_BOTTLE_PATH=":$BOTTLES::$EXTRA:"
+bottle() { "$BS" --prefix "$BP" "$@"; }
+
+# list and status
+out="$(bottle list 2>&1)"; rc=$?
+if [[ $rc -eq 0 && "$out" == *"Steam Test"*disabled*"$STEAM"* && "$out" == *"Plain"*disabled* && "$out" != *NotABottle* ]]; then
+  ok "bottle list finds the bottles across CX_BOTTLE_PATH, skipping empty segments and non-bottles"
+else
+  bad "bottle list finds the bottles across CX_BOTTLE_PATH, skipping empty segments and non-bottles (rc=$rc)" "$out"
+fi
+out="$(CX_BOTTLE_PATH="$BT/none" bottle list 2>&1)"; rc=$?
+if [[ $rc -eq 0 && "$out" == *"no CrossOver bottles found"* ]]; then ok "bottle list reports an empty CX_BOTTLE_PATH"; else bad "bottle list reports an empty CX_BOTTLE_PATH (rc=$rc)" "$out"; fi
+out="$(bottle status "Steam Test" 2>&1)"; rc=$?
+if [[ $rc -eq 0 && "$out" == *"R9700:   disabled"* && "$out" == *"CX_GRAPHICS_BACKEND  d3dmetal"* && "$out" == *"MLG_WSI_MODE         windowed"* \
+  && "$out" == *"CX_LIBVULKAN         <unset>"* && "$out" == *"0/7"* && "$out" == *"system32 0/5"* ]]; then
+  ok "bottle status shows a disabled bottle's own settings"
+else
+  bad "bottle status shows a disabled bottle's own settings (rc=$rc)" "$out"
+fi
+out="$(bottle status 2>&1)"; rc=$?
+if [[ $rc -eq 0 && "$out" == *"Bottle:  Steam Test"* && "$out" == *"Bottle:  Plain"* ]]; then ok "bottle status without a bottle covers every bottle"; else bad "bottle status without a bottle covers every bottle (rc=$rc)" "$out"; fi
+
+# errors and bottle resolution
+out="$(bottle enable Missing 2>&1)"; rc=$?
+if [[ $rc -eq 1 && "$out" == *"no CrossOver bottle named 'Missing'"* && "$out" == *"$BOTTLES"* ]]; then ok "bottle enable names the searched directories for an unknown bottle"; else bad "bottle enable names the searched directories for an unknown bottle (rc=$rc)" "$out"; fi
+out="$(bottle enable "$BOTTLES/NotABottle" 2>&1)"; rc=$?
+if [[ $rc -eq 1 && "$out" == *"cxbottle.conf or system.reg is missing"* ]]; then ok "bottle enable rejects a directory without cxbottle.conf and system.reg"; else bad "bottle enable rejects a directory without cxbottle.conf and system.reg (rc=$rc)" "$out"; fi
+out="$("$BS" --prefix "$EMPTY" enable "Steam Test" 2>&1)"; rc=$?
+if [[ $rc -eq 1 && "$out" == *radeon_icd.json* ]]; then ok "bottle enable needs the RADV ICD in the prefix"; else bad "bottle enable needs the RADV ICD in the prefix (rc=$rc)" "$out"; fi
+mkdir -p "$BT/icd-only/share/vulkan/icd.d"; : > "$BT/icd-only/share/vulkan/icd.d/radeon_icd.json"
+out="$("$BS" --prefix "$BT/icd-only" enable "Steam Test" 2>&1)"; rc=$?
+if [[ $rc -eq 1 && "$out" == *"app install gaming"* ]]; then ok "bottle enable points at 'macrdna app install gaming' when the DLLs are missing"; else bad "bottle enable points at 'macrdna app install gaming' when the DLLs are missing (rc=$rc)" "$out"; fi
+if same_tree "$STEAM" "$BT/steam.orig"; then ok "failed bottle enable changes nothing"; else bad "failed bottle enable changes nothing"; fi
+expect_exit "bottle.sh rejects an unknown command with exit 2" 2 "$BS" frobnicate
+expect_exit "bottle.sh without a command exits with 2" 2 "$BS"
+expect_exit "bottle enable without a bottle exits with 2" 2 "$BS" --prefix "$BP" enable
+expect_exit "bottle enable rejects an unknown --mode with exit 2" 2 "$BS" --prefix "$BP" enable "Steam Test" --mode borderless
+expect_exit "bottle list rejects --output with exit 2" 2 "$BS" --prefix "$BP" list --output auto
+expect_exit "bottle status rejects an extra argument with exit 2" 2 "$BS" --prefix "$BP" status a b
+out="$("$BS" --help 2>&1)"; rc=$?
+if [[ $rc -eq 0 && "$out" == *Usage:* && "$out" == *--dry-run* && "$out" == *--force* && "$out" == *CX_BOTTLE_PATH* ]]; then ok "bottle.sh --help documents the commands and options"; else bad "bottle.sh --help documents the commands and options (rc=$rc)" "$out"; fi
+
+# enable --dry-run prints the plan and modifies nothing
+out="$(bottle enable "Steam Test" --output auto --mode fullscreen --hud fps --dry-run 2>&1)"; rc=$?
+if [[ $rc -eq 0 && "$out" == *"Would enable"* && "$out" == *'"CX_GRAPHICS_BACKEND" = "wined3d"'* && "$out" == *"\"CX_LIBVULKAN\" = \"$LOADER_WANT\""* \
+  && "$out" == *"\"VK_ICD_FILENAMES\" = \"$BP/share/vulkan/icd.d/radeon_icd.json\""* && "$out" == *'"MLG_WSI_OUTPUT" = "auto"'* \
+  && "$out" == *'"d3d12core" = "native,builtin"'* && "$out" == *"replace d3d11.dll in system32"* && "$out" == *"add d3d12.dll to system32"* ]]; then
+  ok "bottle enable --dry-run prints the planned changes"
+else
+  bad "bottle enable --dry-run prints the planned changes (rc=$rc)" "$out"
+fi
+if same_tree "$STEAM" "$BT/steam.orig"; then ok "bottle enable --dry-run modifies nothing"; else bad "bottle enable --dry-run modifies nothing"; fi
+
+# enable
+out="$(bottle enable "Steam Test" 2>&1)"; rc=$?
+if [[ $rc -eq 0 ]]; then ok "bottle enable configures a bottle by name"; else bad "bottle enable configures a bottle by name (rc=$rc)" "$out"; fi
+conf="$STEAM/cxbottle.conf"; reg="$STEAM/user.reg"; st="$STEAM/.macrdna-gaming.state"
+ICD="$BP/share/vulkan/icd.d/radeon_icd.json"
+conf_ok=1
+for line in '"CX_GRAPHICS_BACKEND" = "wined3d"' "\"CX_LIBVULKAN\" = \"$LOADER_WANT\"" "\"VK_ICD_FILENAMES\" = \"$ICD\"" \
+  "\"VK_DRIVER_FILES\" = \"$ICD\"" '"MACRDNA_SOCKET" = "/tmp/macrdnad.sock"' '; keep this comment' '"USER_KEY" = "keep me"' '[Tail]' 'z=1'; do
+  grep -qxF -- "$line" "$conf" || { conf_ok=0; bad "cxbottle.conf holds: $line" "$(cat "$conf")"; }
+done
+if (( conf_ok )); then ok "bottle enable writes the managed keys and keeps every other line of cxbottle.conf"; fi
+if [[ "$(count_in "$conf" '"CX_GRAPHICS_BACKEND"')" == 1 && "$(count_in "$conf" '[EnvironmentVariables]')" == 1 ]]; then ok "bottle enable replaces CX_GRAPHICS_BACKEND in place instead of adding a second one"; else bad "bottle enable replaces CX_GRAPHICS_BACKEND in place instead of adding a second one" "$(cat "$conf")"; fi
+if ! grep -q 'MLG_WSI_MODE\|MLG_WSI_OUTPUT\|DXVK_HUD' "$conf"; then ok "bottle enable without --output/--mode/--hud clears those optional keys"; else bad "bottle enable without --output/--mode/--hud clears those optional keys" "$(cat "$conf")"; fi
+reg_ok=1
+for name in d3d8 d3d9 d3d10core d3d11 d3d12 d3d12core dxgi; do
+  [[ "$(count_in "$reg" "\"$name\"=\"native,builtin\"")" == 1 ]] || reg_ok=0
+done
+if (( reg_ok )) && grep -qxF '"winemenubuilder.exe"=""' "$reg" && grep -qxF '[Software\\Wine\\X11 Driver] 1700000001' "$reg" \
+  && grep -qxF '[Software\\Wine\\DllOverrides] 1700000000' "$reg" && grep -qxF '#time=1d9a3c0e1f2b3c4' "$reg" && [[ "$(count_in "$reg" '"d3d11"=')" == 1 ]]; then
+  ok "bottle enable sets the seven DllOverrides to native,builtin and keeps the rest of user.reg"
+else
+  bad "bottle enable sets the seven DllOverrides to native,builtin and keeps the rest of user.reg" "$(cat "$reg")"
+fi
+dll_ok=1
+for dll in d3d8 d3d9 d3d10core d3d11 dxgi; do
+  cmp -s "$BP/apps/gaming/dlls/dxvk/x64/$dll.dll" "$STEAM/drive_c/windows/system32/$dll.dll" || dll_ok=0
+  cmp -s "$BP/apps/gaming/dlls/dxvk/x32/$dll.dll" "$STEAM/drive_c/windows/syswow64/$dll.dll" || dll_ok=0
+done
+for dll in d3d12 d3d12core; do
+  cmp -s "$BP/apps/gaming/dlls/vkd3d-proton/x64/$dll.dll" "$STEAM/drive_c/windows/system32/$dll.dll" || dll_ok=0
+  cmp -s "$BP/apps/gaming/dlls/vkd3d-proton/x86/$dll.dll" "$STEAM/drive_c/windows/syswow64/$dll.dll" || dll_ok=0
+done
+if (( dll_ok )); then ok "bottle enable stages DXVK and vkd3d-proton into system32 and syswow64"; else bad "bottle enable stages DXVK and vkd3d-proton into system32 and syswow64"; fi
+if [[ "$(cat "$STEAM/.macrdna-gaming.backup/system32/d3d11.dll" 2>/dev/null)" == original-d3d11 && "$(cat "$STEAM/.macrdna-gaming.backup/syswow64/dxgi.dll" 2>/dev/null)" == original-dxgi-wow \
+  && ! -e "$STEAM/.macrdna-gaming.backup/system32/d3d12.dll" ]]; then
+  ok "bottle enable backs up only the DLLs that existed"
+else
+  bad "bottle enable backs up only the DLLs that existed" "$(find "$STEAM/.macrdna-gaming.backup" 2>&1)"
+fi
+if grep -qxF "dll${TAB}system32${TAB}d3d11.dll${TAB}pre" "$st" && grep -qxF "dll${TAB}system32${TAB}d3d12.dll${TAB}new" "$st" \
+  && grep -qxF "conf${TAB}CX_GRAPHICS_BACKEND${TAB}0${TAB}\"CX_GRAPHICS_BACKEND\" = \"d3dmetal\"" "$st" && grep -qxF "conf${TAB}CX_LIBVULKAN${TAB}<absent>" "$st" \
+  && grep -qxF "reg${TAB}d3d11${TAB}1${TAB}\"d3d11\"=\"builtin\"" "$st" && grep -qxF "reg${TAB}dxgi${TAB}<absent>" "$st"; then
+  ok "bottle enable records the original values and the pre-existing/new DLL manifest in .macrdna-gaming.state"
+else
+  bad "bottle enable records the original values and the pre-existing/new DLL manifest in .macrdna-gaming.state" "$(cat "$st" 2>&1)"
+fi
+if [[ -z "$(find "$STEAM" -name '*.tmp*' -o -name '*.macrdna-tmp' 2>/dev/null)" ]]; then ok "bottle enable leaves no temporary files behind"; else bad "bottle enable leaves no temporary files behind" "$(find "$STEAM" -name '*.tmp*' -o -name '*.macrdna-tmp')"; fi
+out="$(bottle status "Steam Test" 2>&1)"
+if [[ "$out" == *"R9700:   enabled"* && "$out" == *"CX_GRAPHICS_BACKEND  wined3d"* && "$out" == *"7/7 native,builtin"* && "$out" == *"system32 5/5, syswow64 5/5"* && "$out" == *"system32 2/2, syswow64 2/2"* ]]; then
+  ok "bottle status shows an enabled bottle"
+else
+  bad "bottle status shows an enabled bottle" "$out"
+fi
+out="$(bottle list 2>&1)"
+if [[ "$out" == *"Steam Test"*enabled* ]]; then ok "bottle list marks an enabled bottle"; else bad "bottle list marks an enabled bottle" "$out"; fi
+
+# re-enable with direct scanout settings, then without: optional keys follow the flags, originals stay
+cp "$st" "$BT/steam.state.first"
+out="$(bottle enable "Steam Test" --output auto --mode fullscreen --hud fps --socket "$BT/mrd daemon.sock" 2>&1)"; rc=$?
+if [[ $rc -eq 0 && "$(grep -cxF '"MLG_WSI_OUTPUT" = "auto"' "$conf")" == 1 && "$(grep -cxF '"MLG_WSI_MODE" = "fullscreen"' "$conf")" == 1 \
+  && "$(grep -cxF '"DXVK_HUD" = "fps"' "$conf")" == 1 && "$(grep -cxF "\"MACRDNA_SOCKET\" = \"$BT/mrd daemon.sock\"" "$conf")" == 1 ]]; then
+  ok "bottle enable --output/--mode/--hud/--socket sets the optional keys"
+else
+  bad "bottle enable --output/--mode/--hud/--socket sets the optional keys (rc=$rc)" "$out
+$(cat "$conf")"
+fi
+if cmp -s "$st" "$BT/steam.state.first" && [[ "$(cat "$STEAM/.macrdna-gaming.backup/system32/d3d11.dll")" == original-d3d11 ]]; then
+  ok "re-enabling keeps the first-enable state and backups"
+else
+  bad "re-enabling keeps the first-enable state and backups" "$(cat "$st")"
+fi
+out="$(bottle enable "Steam Test" 2>&1)"; rc=$?
+if [[ $rc -eq 0 ]] && ! grep -q 'MLG_WSI_OUTPUT\|MLG_WSI_MODE\|DXVK_HUD' "$conf" && grep -qxF '"MACRDNA_SOCKET" = "/tmp/macrdnad.sock"' "$conf" \
+  && [[ "$(count_in "$conf" '"CX_LIBVULKAN"')" == 1 && "$(count_in "$reg" '"d3d11"=')" == 1 ]]; then
+  ok "re-enabling without --output/--mode/--hud returns to windowed Metal WSI without duplicating keys"
+else
+  bad "re-enabling without --output/--mode/--hud returns to windowed Metal WSI without duplicating keys (rc=$rc)" "$out
+$(cat "$conf")"
+fi
+if cmp -s "$st" "$BT/steam.state.first" && [[ "$(cat "$STEAM/.macrdna-gaming.backup/system32/d3d11.dll")" == original-d3d11 ]]; then
+  ok "repeated re-enabling never overwrites the original backup or state"
+else
+  bad "repeated re-enabling never overwrites the original backup or state"
+fi
+
+# disable restores the bottle exactly
+out="$(bottle disable "Steam Test" --dry-run 2>&1)"; rc=$?
+if [[ $rc -eq 0 && "$out" == *"Would disable"* && "$out" == *"restore d3d11.dll in system32"* && "$out" == *"remove d3d12.dll from system32"* && -f "$st" ]]; then ok "bottle disable --dry-run prints the plan and keeps the state"; else bad "bottle disable --dry-run prints the plan and keeps the state (rc=$rc)" "$out"; fi
+out="$(bottle disable "Steam Test" 2>&1)"; rc=$?
+if [[ $rc -eq 0 ]] && same_tree "$STEAM" "$BT/steam.orig"; then
+  ok "bottle disable restores the bottle exactly (conf, user.reg, DLLs) and removes the state and backups"
+else
+  bad "bottle disable restores the bottle exactly (conf, user.reg, DLLs) and removes the state and backups (rc=$rc)" "$out
+$(diff -r "$BT/steam.orig" "$STEAM" 2>&1)"
+fi
+if [[ ! -e "$st" && ! -e "$STEAM/.macrdna-gaming.backup" ]] && grep -qxF '"CX_GRAPHICS_BACKEND" = "d3dmetal"' "$conf" && grep -qxF '"MLG_WSI_MODE" = "windowed"' "$conf" && grep -qxF '"d3d11"="builtin"' "$reg" \
+  && [[ "$(cat "$STEAM/drive_c/windows/system32/d3d11.dll")" == original-d3d11 && ! -e "$STEAM/drive_c/windows/system32/d3d12.dll" ]]; then
+  ok "bottle disable brings back CX_GRAPHICS_BACKEND=d3dmetal, the old override and the original DLLs"
+else
+  bad "bottle disable brings back CX_GRAPHICS_BACKEND=d3dmetal, the old override and the original DLLs"
+fi
+out="$(bottle disable "Steam Test" 2>&1)"; rc=$?
+if [[ $rc -eq 1 && "$out" == *"not enabled"* ]]; then ok "bottle disable fails cleanly on a bottle that is not enabled"; else bad "bottle disable fails cleanly on a bottle that is not enabled (rc=$rc)" "$out"; fi
+
+# a bottle without the managed sections: they are created, then removed again
+PLAIN="$EXTRA/Plain"
+out="$(bottle enable Plain --output DP-1 --mode fullscreen 2>&1)"; rc=$?
+if [[ $rc -eq 0 && "$(grep -cxF '[EnvironmentVariables]' "$PLAIN/cxbottle.conf")" == 1 && "$(grep -cxF '"MLG_WSI_OUTPUT" = "DP-1"' "$PLAIN/cxbottle.conf")" == 1 \
+  && "$(grep -c '^\[Software\\\\Wine\\\\DllOverrides\] [0-9]*$' "$PLAIN/user.reg")" == 1 && "$(grep -c 'native,builtin' "$PLAIN/user.reg")" == 7 \
+  && ! -e "$PLAIN/drive_c/windows/system32/d3d11.dll.macrdna-tmp" ]]; then
+  ok "bottle enable creates [EnvironmentVariables] and [Software\\\\Wine\\\\DllOverrides] when they are absent"
+else
+  bad "bottle enable creates [EnvironmentVariables] and [Software\\\\Wine\\\\DllOverrides] when they are absent (rc=$rc)" "$out
+$(cat "$PLAIN/cxbottle.conf" "$PLAIN/user.reg")"
+fi
+out="$(bottle disable Plain 2>&1)"; rc=$?
+if [[ $rc -eq 0 ]] && same_tree "$PLAIN" "$BT/plain.orig"; then ok "bottle disable removes the sections it created and restores the bottle exactly"; else bad "bottle disable removes the sections it created and restores the bottle exactly (rc=$rc)" "$out
+$(diff -r "$BT/plain.orig" "$PLAIN" 2>&1)"; fi
+
+# a running wineserver blocks enable and disable unless --force
+BOTTLE_PHYS="$(cd "$PLAIN" && pwd -P)"
+printf 'p4242\ncwineserver\nn%s/system.reg\n' "$BOTTLE_PHYS" > "$BT/lsof.holds"
+printf 'p4243\ncwineserver\nn%s\n' "$BOTTLE_PHYS" > "$BT/lsof.cwd"
+printf 'p4244\ncFinder\nn%s/system.reg\n' "$BOTTLE_PHYS" > "$BT/lsof.other"
+printf 'p4245\ncwineserver\nn%s\n' "$BT/some-other-bottle" > "$BT/lsof.elsewhere"
+for holder in holds cwd; do
+  out="$(PATH="$BT/stubbin:$PATH" LSOF_STUB_OUT="$BT/lsof.$holder" bottle enable Plain 2>&1)"; rc=$?
+  if [[ $rc -eq 1 && "$out" == *wineserver* && "$out" == *"--force"* ]] && same_tree "$PLAIN" "$BT/plain.orig"; then
+    ok "bottle enable refuses while a wineserver holds the bottle ($holder)"
+  else
+    bad "bottle enable refuses while a wineserver holds the bottle ($holder) (rc=$rc)" "$out"
+  fi
+done
+out="$(PATH="$BT/stubbin:$PATH" LSOF_STUB_OUT="$BT/lsof.holds" bottle enable Plain --dry-run 2>&1)"; rc=$?
+if [[ $rc -eq 0 && "$out" == *"Would enable"* && "$out" == *"4242"* ]]; then ok "bottle enable --dry-run warns about a running wineserver"; else bad "bottle enable --dry-run warns about a running wineserver (rc=$rc)" "$out"; fi
+for holder in other elsewhere; do
+  out="$(PATH="$BT/stubbin:$PATH" LSOF_STUB_OUT="$BT/lsof.$holder" bottle enable Plain 2>&1)"; rc=$?
+  if [[ $rc -eq 0 ]]; then ok "bottle enable ignores a holder that is not this bottle's wineserver ($holder)"; else bad "bottle enable ignores a holder that is not this bottle's wineserver ($holder) (rc=$rc)" "$out"; fi
+  bottle disable Plain >/dev/null 2>&1
+done
+out="$(PATH="$BT/stubbin:$PATH" LSOF_STUB_OUT="$BT/lsof.holds" bottle enable Plain --force 2>&1)"; rc=$?
+if [[ $rc -eq 0 && "$out" == *"--force"* && -f "$PLAIN/.macrdna-gaming.state" ]]; then ok "bottle enable --force proceeds past a running wineserver"; else bad "bottle enable --force proceeds past a running wineserver (rc=$rc)" "$out"; fi
+out="$(PATH="$BT/stubbin:$PATH" LSOF_STUB_OUT="$BT/lsof.holds" bottle disable Plain 2>&1)"; rc=$?
+if [[ $rc -eq 1 && "$out" == *wineserver* && -f "$PLAIN/.macrdna-gaming.state" ]]; then ok "bottle disable refuses while a wineserver holds the bottle"; else bad "bottle disable refuses while a wineserver holds the bottle (rc=$rc)" "$out"; fi
+out="$(PATH="$BT/stubbin:$PATH" LSOF_STUB_OUT="$BT/lsof.holds" bottle disable Plain --force 2>&1)"; rc=$?
+if [[ $rc -eq 0 ]] && same_tree "$PLAIN" "$BT/plain.orig"; then ok "bottle disable --force restores the bottle past a running wineserver"; else bad "bottle disable --force restores the bottle past a running wineserver (rc=$rc)" "$out"; fi
+
+# paths: absolute, relative, and the stock bash
+out="$(bottle enable "$STEAM" 2>&1)"; rc=$?
+if [[ $rc -eq 0 && -f "$st" ]]; then ok "bottle enable accepts an absolute bottle path with spaces"; else bad "bottle enable accepts an absolute bottle path with spaces (rc=$rc)" "$out"; fi
+out="$(in_dir "$BOTTLES" bottle disable "./Steam Test" 2>&1)"; rc=$?
+if [[ $rc -eq 0 ]] && same_tree "$STEAM" "$BT/steam.orig"; then ok "bottle disable accepts a relative bottle path"; else bad "bottle disable accepts a relative bottle path (rc=$rc)" "$out"; fi
+out="$(/bin/bash "$BS" --prefix "$BP" enable "Steam Test" --output auto --hud fps 2>&1)"; rc=$?
+out2="$(/bin/bash "$BS" --prefix "$BP" status "Steam Test" 2>&1)"
+if [[ $rc -eq 0 && "$out2" == *"MLG_WSI_OUTPUT       auto"* && "$out2" == *"DXVK_HUD             fps"* ]]; then ok "bottle.sh enable and status work under /bin/bash"; else bad "bottle.sh enable and status work under /bin/bash (rc=$rc)" "$out
+$out2"; fi
+out="$(/bin/bash "$BS" --prefix "$BP" disable "Steam Test" 2>&1)"; rc=$?
+if [[ $rc -eq 0 ]] && same_tree "$STEAM" "$BT/steam.orig"; then ok "bottle.sh disable restores the bottle under /bin/bash"; else bad "bottle.sh disable restores the bottle under /bin/bash (rc=$rc)" "$out"; fi
+
+# an explicit CX_LIBVULKAN wins and is not arch-checked; the loader search needs an x86_64 slice
+printf 'fake' > "$BT/own-libvulkan.dylib"
+out="$(CX_LIBVULKAN="$BT/own-libvulkan.dylib" bottle enable "Steam Test" 2>&1)"; rc=$?
+if [[ $rc -eq 0 ]] && grep -qxF "\"CX_LIBVULKAN\" = \"$BT/own-libvulkan.dylib\"" "$STEAM/cxbottle.conf"; then ok "bottle enable honours an explicit CX_LIBVULKAN"; else bad "bottle enable honours an explicit CX_LIBVULKAN (rc=$rc)" "$out"; fi
+bottle disable "Steam Test" >/dev/null 2>&1
+if (( have_loader_tools )); then
+  BP2="$BT/prefix2"
+  cp -R "$BP" "$BP2"
+  echo 'int mrd_stub(void){return 0;}' | cc -arch arm64 -dynamiclib -x c - -o "$BP2/apps/gaming/lib/libvulkan.1.dylib" 2>/dev/null
+  mkdir -p "$BP2/lib"
+  echo 'int mrd_stub(void){return 0;}' | cc -arch x86_64 -dynamiclib -x c - -o "$BP2/lib/libvulkan.1.dylib" 2>/dev/null
+  out="$("$BS" --prefix "$BP2" enable "Steam Test" 2>&1)"; rc=$?
+  if [[ $rc -eq 0 ]] && grep -qxF "\"CX_LIBVULKAN\" = \"$BP2/lib/libvulkan.1.dylib\"" "$STEAM/cxbottle.conf"; then
+    ok "bottle enable skips an arm64-only libvulkan.1.dylib and picks the x86_64 one"
+  else
+    bad "bottle enable skips an arm64-only libvulkan.1.dylib and picks the x86_64 one (rc=$rc)" "$out"
+  fi
+  "$BS" --prefix "$BP2" disable "Steam Test" >/dev/null 2>&1
+  rm -f "$BP2/lib/libvulkan.1.dylib"
+  # The no-loader case only runs where no x86_64 system loader exists; an arm64-only
+  # Homebrew libvulkan.1.dylib (Apple Silicon) is skipped by bottle.sh and does not count.
+  system_x86_loader=0
+  for sys_loader in /usr/local/lib/libvulkan.1.dylib /opt/homebrew/lib/libvulkan.1.dylib; do
+    [[ -f "$sys_loader" ]] || continue
+    case " $(lipo -archs "$sys_loader" 2>/dev/null) " in *" x86_64 "*) system_x86_loader=1 ;; esac
+  done
+  if (( ! system_x86_loader )); then
+    out="$(VULKAN_SDK='' "$BS" --prefix "$BP2" enable "Steam Test" 2>&1)"; rc=$?
+    if [[ $rc -eq 1 && "$out" == *"no x86_64 Khronos libvulkan.1.dylib"* && "$out" == *"app install gaming"* ]] && same_tree "$STEAM" "$BT/steam.orig"; then
+      ok "bottle enable fails with guidance when no x86_64 Vulkan loader exists"
+    else
+      bad "bottle enable fails with guidance when no x86_64 Vulkan loader exists (rc=$rc)" "$out"
+    fi
+  else
+    skip "bottle enable without any x86_64 Vulkan loader (a system x86_64 libvulkan.1.dylib is installed)"
+  fi
+else
+  skip "bottle enable x86_64 loader selection (cc and lipo are required)"
+fi
+
+# DLL symlinks, symlinked bottle files and directories, config syntax and line endings,
+# values CrossOver would rewrite, a missing user.reg, and an interrupted first enable
+SC="$BT/Scratch"
+mkdir -p "$SC"
+
+# (a) live and dangling DLL symlinks are backed up and restored as the links they were
+LINKS="$SC/Links"
+mk_bottle "$LINKS" bare
+echo outside-target > "$SC/outside.dll"
+rm -f "$LINKS/drive_c/windows/system32/d3d11.dll"
+ln -s "$SC/outside.dll" "$LINKS/drive_c/windows/system32/d3d11.dll"
+ln -s "$SC/missing-target.dll" "$LINKS/drive_c/windows/system32/dxgi.dll"
+ln -s ../system32/d3d11.dll "$LINKS/drive_c/windows/syswow64/d3d9.dll"
+out="$(bottle enable "$LINKS" 2>&1)"; rc=$?
+LK32="$LINKS/drive_c/windows/system32"; LKB="$LINKS/.macrdna-gaming.backup"
+if [[ $rc -eq 0 && ! -L "$LK32/d3d11.dll" && ! -L "$LK32/dxgi.dll" && ! -L "$LINKS/drive_c/windows/syswow64/d3d9.dll" \
+  && "$(cat "$SC/outside.dll")" == outside-target && ! -e "$SC/missing-target.dll" ]] \
+  && cmp -s "$BP/apps/gaming/dlls/dxvk/x64/d3d11.dll" "$LK32/d3d11.dll" && cmp -s "$BP/apps/gaming/dlls/dxvk/x64/dxgi.dll" "$LK32/dxgi.dll"; then
+  ok "bottle enable replaces DLL symlinks with real files and never writes through them"
+else
+  bad "bottle enable replaces DLL symlinks with real files and never writes through them (rc=$rc)" "$out"
+fi
+if [[ -L "$LKB/system32/d3d11.dll" && -L "$LKB/system32/dxgi.dll" && -L "$LKB/syswow64/d3d9.dll" \
+  && "$(readlink "$LKB/system32/d3d11.dll")" == "$SC/outside.dll" && "$(readlink "$LKB/system32/dxgi.dll")" == "$SC/missing-target.dll" \
+  && "$(readlink "$LKB/syswow64/d3d9.dll")" == ../system32/d3d11.dll ]]; then
+  ok "bottle enable backs up live and dangling DLL symlinks as symlinks"
+else
+  bad "bottle enable backs up live and dangling DLL symlinks as symlinks" "$(ls -l "$LKB/system32" "$LKB/syswow64" 2>&1)"
+fi
+out="$(bottle disable "$LINKS" 2>&1)"; rc=$?
+if [[ $rc -eq 0 && -L "$LK32/d3d11.dll" && -L "$LK32/dxgi.dll" && -L "$LINKS/drive_c/windows/syswow64/d3d9.dll" \
+  && "$(readlink "$LK32/d3d11.dll")" == "$SC/outside.dll" && "$(readlink "$LK32/dxgi.dll")" == "$SC/missing-target.dll" \
+  && "$(readlink "$LINKS/drive_c/windows/syswow64/d3d9.dll")" == ../system32/d3d11.dll \
+  && "$(cat "$SC/outside.dll")" == outside-target && ! -e "$SC/missing-target.dll" && ! -e "$LKB" \
+  && -z "$(find "$LINKS" -name '*.macrdna-tmp' -o -name '*.tmp.*')" ]]; then
+  ok "bottle disable restores live and dangling DLL symlinks verbatim without dereferencing them"
+else
+  bad "bottle disable restores live and dangling DLL symlinks verbatim without dereferencing them (rc=$rc)" "$out
+$(ls -l "$LK32" 2>&1)"
+fi
+
+# (b) symlinked config files and directories that leave the bottle are refused; links inside are fine
+mk_bottle "$SC/LinkConf" bare
+mv "$SC/LinkConf/cxbottle.conf" "$SC/outside.conf"
+ln -s "$SC/outside.conf" "$SC/LinkConf/cxbottle.conf"
+cp -p "$SC/outside.conf" "$SC/outside.conf.orig"
+out="$(bottle enable "$SC/LinkConf" 2>&1)"; rc=$?
+if [[ $rc -eq 1 && "$out" == *"cxbottle.conf is a symbolic link"* && -L "$SC/LinkConf/cxbottle.conf" && ! -e "$SC/LinkConf/.macrdna-gaming.state" ]] \
+  && cmp -s "$SC/outside.conf" "$SC/outside.conf.orig"; then
+  ok "bottle enable refuses a symlinked cxbottle.conf and leaves its target alone"
+else
+  bad "bottle enable refuses a symlinked cxbottle.conf and leaves its target alone (rc=$rc)" "$out"
+fi
+mk_bottle "$SC/LinkReg" bare
+ln -s "$SC/missing.reg" "$SC/LinkReg/user.reg.new" && mv -f "$SC/LinkReg/user.reg.new" "$SC/LinkReg/user.reg"
+out="$(bottle enable "$SC/LinkReg" 2>&1)"; rc=$?
+if [[ $rc -eq 1 && "$out" == *"user.reg is a symbolic link"* && ! -e "$SC/missing.reg" && ! -e "$SC/LinkReg/.macrdna-gaming.state" ]]; then
+  ok "bottle enable refuses a dangling user.reg symlink"
+else
+  bad "bottle enable refuses a dangling user.reg symlink (rc=$rc)" "$out"
+fi
+for linked in system32 syswow64; do
+  mk_bottle "$SC/Link32-$linked" bare
+  mv "$SC/Link32-$linked/drive_c/windows/$linked" "$SC/outside-$linked"
+  ln -s "$SC/outside-$linked" "$SC/Link32-$linked/drive_c/windows/$linked"
+  cp -Rp "$SC/outside-$linked" "$SC/outside-$linked.orig"
+  out="$(bottle enable "$SC/Link32-$linked" 2>&1)"; rc=$?
+  if [[ $rc -eq 1 && "$out" == *"outside the bottle"* && ! -e "$SC/Link32-$linked/.macrdna-gaming.state" ]] && same_tree "$SC/outside-$linked" "$SC/outside-$linked.orig"; then
+    ok "bottle enable refuses a $linked directory that resolves outside the bottle"
+  else
+    bad "bottle enable refuses a $linked directory that resolves outside the bottle (rc=$rc)" "$out"
+  fi
+done
+mk_bottle "$SC/LinkDrive" bare
+mv "$SC/LinkDrive/drive_c" "$SC/outside-drive_c"
+ln -s "$SC/outside-drive_c" "$SC/LinkDrive/drive_c"
+out="$(bottle enable "$SC/LinkDrive" 2>&1)"; rc=$?
+if [[ $rc -eq 1 && "$out" == *"outside the bottle"* ]]; then ok "bottle enable refuses a drive_c that resolves outside the bottle"; else bad "bottle enable refuses a drive_c that resolves outside the bottle (rc=$rc)" "$out"; fi
+mk_bottle "$SC/LinkInside" bare
+mv "$SC/LinkInside/drive_c/windows/system32" "$SC/LinkInside/drive_c/windows/sys32real"
+ln -s sys32real "$SC/LinkInside/drive_c/windows/system32"
+out="$(bottle enable "$SC/LinkInside" 2>&1)"; rc=$?
+out2="$(bottle disable "$SC/LinkInside" 2>&1)"; rc2=$?
+if [[ $rc -eq 0 && $rc2 -eq 0 && -L "$SC/LinkInside/drive_c/windows/system32" && "$(cat "$SC/LinkInside/drive_c/windows/sys32real/d3d11.dll")" == original-d3d11 \
+  && ! -e "$SC/LinkInside/drive_c/windows/sys32real/d3d12.dll" ]]; then
+  ok "bottle enable and disable accept a system32 link that stays inside the bottle"
+else
+  bad "bottle enable and disable accept a system32 link that stays inside the bottle (rc=$rc/$rc2)" "$out
+$out2"
+fi
+
+# (c) CrossOver config syntax: any-case section, unquoted keys, inline comments, CRLF
+CRLF="$SC/Crlf"
+mk_bottle "$CRLF" bare
+printf '%s\r\n' '[General]' '"Template" = "win10_64"' '' '[environmentvariables] ; env' \
+  'cx_graphics_backend = d3dmetal ; the original' '"mlg_wsi_mode" = "windowed" ; with "quotes" in it' '"USER_KEY" = "keep me"' \
+  '; "DXVK_HUD" = "commented out"' > "$CRLF/cxbottle.conf"
+printf '%s\r\n' 'WINE REGISTRY Version 2' '' '[Software\\Wine\\DllOverrides] 1700000000' '#time=1d9a3c0e1f2b3c4' \
+  '"d3d11" = "builtin"' '' > "$CRLF/user.reg"
+cp -Rp "$CRLF" "$SC/Crlf.orig"
+out="$(bottle status "$CRLF" 2>&1)"
+if [[ "$out" == *"CX_GRAPHICS_BACKEND  d3dmetal"$'\n'* && "$out" == *"MLG_WSI_MODE         windowed"$'\n'* && "$out" != *"the original"* && "$out" != *quotes* ]]; then
+  ok "bottle status reads unquoted keys and quoted values without their inline comments"
+else
+  bad "bottle status reads unquoted keys and quoted values without their inline comments" "$out"
+fi
+out="$(bottle enable "$CRLF" --mode fullscreen --hud fps 2>&1)"; rc=$?
+cc="$CRLF/cxbottle.conf"; cr="$CRLF/user.reg"
+if [[ $rc -eq 0 && "$(grep -ci '^\[environmentvariables\]' "$cc")" == 1 && "$(grep -ci 'CX_GRAPHICS_BACKEND' "$cc")" == 1 \
+  && "$(grep -ci 'MLG_WSI_MODE' "$cc")" == 1 && "$(grep -cxF $'"CX_GRAPHICS_BACKEND" = "wined3d"\r' "$cc")" == 1 \
+  && "$(grep -cxF $'"MLG_WSI_MODE" = "fullscreen"\r' "$cc")" == 1 && "$(grep -cxF $'"DXVK_HUD" = "fps"\r' "$cc")" == 1 \
+  && "$(grep -cxF $'; "DXVK_HUD" = "commented out"\r' "$cc")" == 1 && "$(grep -cF 'the original' "$cc")" == 0 ]]; then
+  ok "bottle enable edits an any-case [environmentvariables] section and unquoted keys in place"
+else
+  bad "bottle enable edits an any-case [environmentvariables] section and unquoted keys in place (rc=$rc)" "$out
+$(cat -A "$cc")"
+fi
+if [[ "$(grep -vc $'\r$' "$cc")" == 0 && "$(grep -vc $'\r$' "$cr")" == 0 && "$(grep -c $'\r$' "$cr")" -ge 10 \
+  && "$(grep -c '"d3d11"' "$cr")" == 1 && "$(grep -cF '"d3d11"="native,builtin"' "$cr")" == 1 ]]; then
+  ok "bottle enable keeps CRLF line endings in cxbottle.conf and user.reg"
+else
+  bad "bottle enable keeps CRLF line endings in cxbottle.conf and user.reg" "$(cat -A "$cc" "$cr")"
+fi
+out="$(bottle status "$CRLF" 2>&1)"
+if [[ "$out" == *"R9700:   enabled"* && "$out" == *"CX_GRAPHICS_BACKEND  wined3d"$'\n'* && "$out" == *"DXVK_HUD             fps"$'\n'* && "$out" == *"7/7 native,builtin"* ]]; then
+  ok "bottle status reads a CRLF bottle after enable"
+else
+  bad "bottle status reads a CRLF bottle after enable" "$out"
+fi
+out="$(bottle disable "$CRLF" 2>&1)"; rc=$?
+if [[ $rc -eq 0 ]] && same_tree "$CRLF" "$SC/Crlf.orig"; then
+  ok "bottle disable restores a CRLF bottle byte for byte"
+else
+  bad "bottle disable restores a CRLF bottle byte for byte (rc=$rc)" "$out
+$(diff -r "$SC/Crlf.orig" "$CRLF" 2>&1)"
+fi
+
+# a file without a final newline stays that way
+NOEOL="$SC/NoEol"
+mk_bottle "$NOEOL" bare
+printf '%s\n%s' '[General]' '"Template" = "win10_64"' > "$NOEOL/cxbottle.conf"
+cp -Rp "$NOEOL" "$SC/NoEol.orig"
+bottle enable "$NOEOL" >/dev/null 2>&1; rc=$?
+if [[ $rc -eq 0 && "$(tail -c 1 "$NOEOL/cxbottle.conf" | od -An -c | tr -d ' ')" != '\n' ]] && bottle disable "$NOEOL" >/dev/null 2>&1 && same_tree "$NOEOL" "$SC/NoEol.orig"; then
+  ok "bottle enable and disable keep a cxbottle.conf without a final newline as it was"
+else
+  bad "bottle enable and disable keep a cxbottle.conf without a final newline as it was (rc=$rc)" "$(diff -r "$SC/NoEol.orig" "$NOEOL" 2>&1)"
+fi
+
+# (d) values CrossOver would expand or misread are refused before anything changes
+for bad_flag in "--hud:\${HOME}" "--hud:a\${B}c" "--socket:/tmp/\${USER}.sock" "--socket:~/mrd.sock" "--output:DP-1:~x" "--hud:say\"hi" "--hud:back\\slash"; do
+  out="$(bottle enable "Steam Test" "${bad_flag%%:*}" "${bad_flag#*:}" 2>&1)"; rc=$?
+  if [[ $rc -eq 1 && "$out" == *"refusing a value"* ]] && same_tree "$STEAM" "$BT/steam.orig"; then
+    ok "bottle enable refuses ${bad_flag%%:*} ${bad_flag#*:}"
+  else
+    bad "bottle enable refuses ${bad_flag%%:*} ${bad_flag#*:} (rc=$rc)" "$out"
+  fi
+done
+out="$(CX_LIBVULKAN="$BT/\${HOME}/libvulkan.1.dylib" bottle enable "Steam Test" 2>&1)"; rc=$?
+if [[ $rc -eq 1 && "$out" == *"refusing a value"* ]] && same_tree "$STEAM" "$BT/steam.orig"; then ok "bottle enable refuses a \${VAR} in CX_LIBVULKAN"; else bad "bottle enable refuses a \${VAR} in CX_LIBVULKAN (rc=$rc)" "$out"; fi
+
+# (e) a missing or empty user.reg is created with a Wine header and removed again by disable
+for reg_case in missing empty; do
+  NOREG="$SC/NoReg-$reg_case"
+  mk_bottle "$NOREG" bare
+  if [[ "$reg_case" == missing ]]; then rm -f "$NOREG/user.reg"; else : > "$NOREG/user.reg"; fi
+  out="$(bottle enable "$NOREG" 2>&1)"; rc=$?
+  nr="$NOREG/user.reg"
+  if [[ $rc -eq 0 && "$(sed -n 1p "$nr")" == 'WINE REGISTRY Version 2' && "$(sed -n 2p "$nr")" == ';; All keys relative to \\User\\S-1-5-21-0-0-0-1000' \
+    && "$(grep -c '^\[Software\\\\Wine\\\\DllOverrides\] [0-9]*$' "$nr")" == 1 && "$(grep -c 'native,builtin' "$nr")" == 7 \
+    && -f "$NOREG/.macrdna-gaming.state" ]] && grep -qxF "meta${TAB}user_reg_created${TAB}1" "$NOREG/.macrdna-gaming.state"; then
+    ok "bottle enable creates a $reg_case user.reg with the Wine registry header and records it"
+  else
+    bad "bottle enable creates a $reg_case user.reg with the Wine registry header and records it (rc=$rc)" "$out
+$(cat "$nr" 2>&1)"
+  fi
+  out="$(bottle status "$NOREG" 2>&1)"
+  if [[ "$out" == *"7/7 native,builtin"* ]]; then ok "bottle status reads the created user.reg ($reg_case)"; else bad "bottle status reads the created user.reg ($reg_case)" "$out"; fi
+  out="$(bottle disable "$NOREG" 2>&1)"; rc=$?
+  if [[ $rc -eq 0 && ! -s "$NOREG/user.reg" ]] && { [[ "$reg_case" == empty ]] || [[ ! -e "$NOREG/user.reg" ]]; }; then
+    ok "bottle disable removes the user.reg that enable created ($reg_case)"
+  else
+    bad "bottle disable removes the user.reg that enable created ($reg_case) (rc=$rc)" "$out
+$(ls -l "$NOREG" 2>&1)"
+  fi
+done
+
+# an interrupted first enable (a DLL that cannot be backed up) leaves nothing behind
+if [[ "$(id -u)" != 0 ]]; then
+  FAIL="$SC/Fail"
+  mk_bottle "$FAIL" bare
+  cp -Rp "$FAIL" "$SC/Fail.orig"
+  chmod 000 "$FAIL/drive_c/windows/system32/d3d11.dll"
+  out="$(bottle enable "$FAIL" 2>&1)"; rc=$?
+  chmod 644 "$FAIL/drive_c/windows/system32/d3d11.dll"
+  chmod 644 "$SC/Fail.orig/drive_c/windows/system32/d3d11.dll"
+  if [[ $rc -ne 0 && ! -e "$FAIL/.macrdna-gaming.state" && ! -e "$FAIL/.macrdna-gaming.backup" ]] && same_tree "$FAIL" "$SC/Fail.orig"; then
+    ok "a first enable that fails while backing up leaves no state, backup or temporary file and the bottle untouched"
+  else
+    bad "a first enable that fails while backing up leaves no state, backup or temporary file and the bottle untouched (rc=$rc)" "$out
+$(diff -r "$SC/Fail.orig" "$FAIL" 2>&1)"
+  fi
+else
+  skip "interrupted first enable (cannot make a file unreadable as root)"
+fi
+
+# wineserver detection resolves lsof once and passes -n -P to every call
+mkdir -p "$BT/lsofbin"
+cat > "$BT/lsofbin/lsof" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${LSOF_ARGS_LOG:?}"
+exit 1
+EOF
+chmod +x "$BT/lsofbin/lsof"
+: > "$BT/lsof.args"
+PATH="$BT/lsofbin:$PATH" LSOF_ARGS_LOG="$BT/lsof.args" bottle enable "$SC/NoEol" --dry-run >/dev/null 2>&1
+if [[ "$(wc -l < "$BT/lsof.args")" -ge 2 ]] && ! grep -qv -e '^-n -P ' "$BT/lsof.args"; then
+  ok "wineserver detection runs lsof with -n -P"
+else
+  bad "wineserver detection runs lsof with -n -P" "$(cat "$BT/lsof.args")"
+fi
+
+# CrossOver's own bottle location when CX_BOTTLE_PATH is unset: the BottlePath preference
+# (defaults), then CrossOver.conf, then the stock directory
+cat > "$BT/stubbin/defaults" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$*" == "read com.codeweavers.CrossOver BottlePath" && -n "${DEFAULTS_STUB_OUT:-}" ]]; then printf '%s\n' "$DEFAULTS_STUB_OUT"; exit 0; fi
+exit 1
+EOF
+chmod +x "$BT/stubbin/defaults"
+CXH="$BT/cxhome"
+CXSUPPORT="$CXH/Library/Application Support/CrossOver"
+mkdir -p "$CXSUPPORT/Bottles"
+mk_bottle "$CXSUPPORT/Bottles/Stock" bare
+mk_bottle "$BT/defaults-bottles/FromDefaults" bare
+mk_bottle "$BT/conf-bottles/FromConf" bare
+cx_list() { env -u CX_BOTTLE_PATH HOME="$CXH" PATH="$BT/stubbin:$PATH" "$@" "$BS" --prefix "$BP" list; }
+out="$(cx_list)"
+if [[ "$out" == *Stock* && "$out" != *FromDefaults* && "$out" != *FromConf* ]]; then ok "bottle list falls back to ~/Library/Application Support/CrossOver/Bottles"; else bad "bottle list falls back to ~/Library/Application Support/CrossOver/Bottles" "$out"; fi
+printf '%s\r\n' '[General]' 'x = 1' '[crossover] ; prefs' "\"bottlepath\" = \"$BT/conf-bottles\" ; mine" > "$CXSUPPORT/CrossOver.conf"
+out="$(cx_list)"
+if [[ "$out" == *FromConf* && "$out" != *Stock* ]]; then ok "bottle list follows BottlePath from CrossOver.conf when CX_BOTTLE_PATH is unset"; else bad "bottle list follows BottlePath from CrossOver.conf when CX_BOTTLE_PATH is unset" "$out"; fi
+out="$(cx_list DEFAULTS_STUB_OUT="$BT/defaults-bottles")"
+if [[ "$out" == *FromDefaults* && "$out" != *FromConf* && "$out" != *Stock* ]]; then ok "bottle list follows the BottlePath preference ahead of CrossOver.conf"; else bad "bottle list follows the BottlePath preference ahead of CrossOver.conf" "$out"; fi
+out="$(cx_list DEFAULTS_STUB_OUT="$BT/no-such-dir")"
+if [[ "$out" == *FromConf* ]] ; then ok "bottle list ignores a BottlePath preference that is not an existing directory"; else bad "bottle list ignores a BottlePath preference that is not an existing directory" "$out"; fi
+out="$(CX_BOTTLE_PATH="$BT/conf-bottles" HOME="$CXH" PATH="$BT/stubbin:$PATH" DEFAULTS_STUB_OUT="$BT/defaults-bottles" "$BS" --prefix "$BP" list)"
+if [[ "$out" == *FromConf* && "$out" != *FromDefaults* ]]; then ok "CX_BOTTLE_PATH still wins over CrossOver's BottlePath"; else bad "CX_BOTTLE_PATH still wins over CrossOver's BottlePath" "$out"; fi
+
+# run.sh: --bottle and --wine do not apply to bottle mode
+out="$("$GAMING_RUN" --prefix "$BP" --bottle "$BT/x" bottle status 2>&1)"; rc=$?
+if [[ $rc -eq 2 && "$out" == *"--bottle does not apply"* ]]; then ok "gaming run.sh --bottle X bottle status is rejected with exit 2"; else bad "gaming run.sh --bottle X bottle status is rejected with exit 2 (rc=$rc)" "$out"; fi
+out="$("$GAMING_RUN" --prefix "$BP" --wine /opt/wine/bin/wine bottle status 2>&1)"; rc=$?
+if [[ $rc -eq 2 && "$out" == *"--wine does not apply"* ]]; then ok "gaming run.sh --wine X bottle status is rejected with exit 2"; else bad "gaming run.sh --wine X bottle status is rejected with exit 2 (rc=$rc)" "$out"; fi
+
+# run.sh bottle dispatch
+out="$("$GAMING_RUN" --prefix "$BP" bottle status "Steam Test" 2>&1)"; rc=$?
+if [[ $rc -eq 0 && "$out" == *"Bottle:  Steam Test"* && "$out" == *"R9700:   disabled"* ]]; then ok "gaming run.sh bottle dispatches to bottle.sh"; else bad "gaming run.sh bottle dispatches to bottle.sh (rc=$rc)" "$out"; fi
+out="$("$GAMING_RUN" --prefix "$BP" run bottle list 2>&1)"; rc=$?
+if [[ $rc -eq 0 && "$out" == *"Steam Test"* ]]; then ok "gaming run.sh run bottle (as macrdna app run forwards it) dispatches to bottle.sh"; else bad "gaming run.sh run bottle (as macrdna app run forwards it) dispatches to bottle.sh (rc=$rc)" "$out"; fi
+out="$("$GAMING_RUN" --prefix "$BP" --dry-run bottle enable "Steam Test" 2>&1)"; rc=$?
+if [[ $rc -eq 0 && "$out" == *"Would enable"* ]] && same_tree "$STEAM" "$BT/steam.orig"; then ok "gaming run.sh --dry-run bottle enable forwards --dry-run"; else bad "gaming run.sh --dry-run bottle enable forwards --dry-run (rc=$rc)" "$out"; fi
+out="$("$GAMING_RUN" --prefix "$BP" --output DP-2 --mode fullscreen bottle enable "Steam Test" 2>&1)"; rc=$?
+if [[ $rc -eq 0 ]] && grep -qxF '"MLG_WSI_OUTPUT" = "DP-2"' "$STEAM/cxbottle.conf" && grep -qxF '"MLG_WSI_MODE" = "fullscreen"' "$STEAM/cxbottle.conf"; then ok "gaming run.sh forwards --output and --mode given before bottle"; else bad "gaming run.sh forwards --output and --mode given before bottle (rc=$rc)" "$out"; fi
+out="$("$GAMING_RUN" --prefix "$BP" bottle disable "Steam Test" 2>&1)"; rc=$?
+if [[ $rc -eq 0 ]] && same_tree "$STEAM" "$BT/steam.orig"; then ok "gaming run.sh bottle disable restores the bottle"; else bad "gaming run.sh bottle disable restores the bottle (rc=$rc)" "$out"; fi
+out="$("$GAMING_RUN" bottle --help 2>&1)"; rc=$?
+if [[ $rc -eq 0 && "$out" == *"Commands:"* && "$out" == *"enable <bottle>"* ]]; then ok "gaming run.sh bottle --help prints the bottle usage"; else bad "gaming run.sh bottle --help prints the bottle usage (rc=$rc)" "$out"; fi
+expect_exit "gaming run.sh bottle without a command exits with 2" 2 "$GAMING_RUN" --prefix "$BP" bottle
+out="$("$GAMING_RUN" --help 2>&1)"
+if [[ "$out" == *"bottle"*"CrossOver"* ]]; then ok "gaming run.sh --help documents the bottle mode"; else bad "gaming run.sh --help documents the bottle mode" "$out"; fi
+unset CX_BOTTLE_PATH CX_LIBVULKAN
 
 # --- 7. macrdna app run/serve gaming through the built CLI -----------------------------
 if [[ -x "$ROOT/build/macrdna" ]]; then

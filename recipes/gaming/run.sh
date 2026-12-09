@@ -18,14 +18,20 @@ usage() {
 Usage: run.sh [--prefix <dir>] [--dry-run] [--bottle <WINEPREFIX>] [--wine <path>]
               [--output <DP-1|auto>] [--mode <fullscreen|windowed>]
               [run] [--] <exe_or_wine_args...>
+       run.sh [--prefix <dir>] bottle <list|status|enable|disable> [bottle] [options]
 
 Launch a Windows Direct3D/Vulkan game on the AMD GPU through macrdna exec vulkan.
 Defaults to Mac-screen zero-copy Metal WSI presentation; pass --output to scan out
 directly on a monitor wired to the AMD GPU.
 
 Modes:
-  run                 launch the game; the only mode, and the default (macrdna app
-                      run gaming passes it along)
+  run                 launch the game; the default (macrdna app run gaming passes
+                      it along)
+  bottle              configure CrossOver bottles once so CrossOver.app and Steam
+                      launched from the GUI use the AMD GPU (list, status, enable,
+                      disable); see 'run.sh bottle --help'. --prefix, --dry-run,
+                      --output and --mode given before it are forwarded; --bottle
+                      and --wine do not apply to it (name the bottle after bottle).
 
 Options:
   --prefix <dir>      MacRDNA SDK prefix (default: \$MACRDNA_HOME, else installed
@@ -86,11 +92,21 @@ while (( $# )); do
         *) usage_error "--mode must be fullscreen or windowed (got: $2)" ;;
       esac
       wsi_args+=(--mode "$2"); wsi_env+=("MLG_WSI_MODE=$2"); shift 2 ;;
+    bottle)
+      # Per-bottle CrossOver setup: hand the remaining arguments to bottle.sh. A game
+      # executable that is literally named bottle goes after `--`.
+      shift
+      bottle_args=()
+      [[ -z "$bottle" ]] || usage_error "--bottle does not apply before 'bottle' (use: bottle <cmd> <bottle>)"
+      [[ -z "$wine_bin" ]] || usage_error "--wine does not apply to bottle mode"
+      [[ -z "$PREFIX" ]] || bottle_args+=(--prefix "$PREFIX")
+      (( ! dry_run )) || bottle_args+=(--dry-run)
+      exec "$SCRIPT_DIR/bottle.sh" ${bottle_args[@]+"${bottle_args[@]}"} ${wsi_args[@]+"${wsi_args[@]}"} "$@" ;;
     run)
       # `macrdna app run gaming` forwards the mode word ahead of the launch arguments.
       if (( ! mode_seen )); then mode_seen=1; shift; else break; fi ;;
     serve|bench)
-      if (( ! mode_seen )); then usage_error "unsupported mode '$1' (the gaming recipe only provides: run)"; else break; fi ;;
+      if (( ! mode_seen )); then usage_error "unsupported mode '$1' (the gaming recipe only provides: run, bottle)"; else break; fi ;;
     --) shift; break ;;
     -h|--help) usage; exit 0 ;;
     -*) usage_error "unknown option: $1" ;;
