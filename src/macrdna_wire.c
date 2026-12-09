@@ -17,6 +17,8 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -421,14 +423,104 @@ static int32_t send_hdr_with_fds(int fd, const struct macrdna_msg_hdr *hdr,
 	return 0;
 }
 
-static int32_t recv_all(int fd, void *buf, size_t len, bool has_timeout)
+struct recv_wait_ctx {
+	int      wake_rd;
+	bool     has_timeout;
+	uint64_t deadline_ns;
+};
+
+static uint64_t monotonic_now_ns(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+static int create_wake_pipe(int pfd[2])
+{
+	pfd[0] = -1;
+	pfd[1] = -1;
+	if (pipe(pfd) != 0)
+		return -1;
+	for (int i = 0; i < 2; i++) {
+		(void)fcntl(pfd[i], F_SETFD, FD_CLOEXEC);
+		int fl = fcntl(pfd[i], F_GETFL, 0);
+		if (fl >= 0)
+			(void)fcntl(pfd[i], F_SETFL, fl | O_NONBLOCK);
+	}
+	return 0;
+}
+
+static void signal_wake_fd(int wake_wr)
+{
+	if (wake_wr < 0)
+		return;
+	uint8_t b = 1u;
+	ssize_t n;
+	do {
+		n = write(wake_wr, &b, 1u);
+	} while (n < 0 && errno == EINTR);
+	(void)n;
+}
+
+/*
+ * Wait for fd readability or an explicit shutdown/close wake pipe signal.
+ * Combined with MSG_DONTWAIT on recv()/recvmsg(), this prevents blocking inside
+ * kernel soreceive() where Darwin/XNU shutdown(SHUT_RDWR) on AF_UNIX sockets
+ * can lose a concurrent wakeup while the peer fd remains open.
+ */
+static int32_t wait_readable_or_wake(int fd, const struct recv_wait_ctx *rctx)
+{
+	struct pollfd pfds[2] = {
+		{ .fd = fd,            .events = POLLIN, .revents = 0 },
+		{ .fd = rctx->wake_rd, .events = POLLIN, .revents = 0 },
+	};
+	for (;;) {
+		int poll_ms = -1;
+		if (rctx->has_timeout) {
+			uint64_t now_ns = monotonic_now_ns();
+			if (now_ns >= rctx->deadline_ns)
+				return -MACRDNA_LX_ETIMEDOUT;
+			uint64_t rem_ms = (rctx->deadline_ns - now_ns + 999999ULL) / 1000000ULL;
+			if (rem_ms > (uint64_t)INT_MAX)
+				rem_ms = (uint64_t)INT_MAX;
+			poll_ms = (int)rem_ms;
+		}
+		pfds[0].revents = 0;
+		pfds[1].revents = 0;
+		int pr = poll(pfds, 2, poll_ms);
+		if (pr < 0) {
+			if (errno == EINTR)
+				continue;
+			return wire_err_from_sys(errno, rctx->has_timeout);
+		}
+		if (pr == 0)
+			return -MACRDNA_LX_ETIMEDOUT;
+		if (pfds[1].revents != 0)
+			return -MACRDNA_LX_ECONNRESET;
+		if (pfds[0].revents & POLLNVAL)
+			return -MACRDNA_LX_EBADF;
+		return 0;
+	}
+}
+
+static int32_t recv_all(int fd, void *buf, size_t len, const struct recv_wait_ctx *rctx)
 {
 	uint8_t *p = (uint8_t *)buf;
+	bool use_wake = (rctx && rctx->wake_rd >= 0);
+	bool has_timeout = (rctx && rctx->has_timeout);
+	int rflags = use_wake ? MSG_DONTWAIT : 0;
 	while (len > 0) {
-		ssize_t n = recv(fd, p, len, 0);
+		ssize_t n = recv(fd, p, len, rflags);
 		if (n < 0) {
 			if (errno == EINTR)
 				continue;
+			if (use_wake && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+				int32_t wrc = wait_readable_or_wake(fd, rctx);
+				if (wrc != 0)
+					return wrc;
+				continue;
+			}
 			return wire_err_from_sys(errno, has_timeout);
 		}
 		if (n == 0)
@@ -439,12 +531,12 @@ static int32_t recv_all(int fd, void *buf, size_t len, bool has_timeout)
 	return 0;
 }
 
-static int32_t recv_discard(int fd, size_t len, bool has_timeout)
+static int32_t recv_discard(int fd, size_t len, const struct recv_wait_ctx *rctx)
 {
 	uint8_t sink[4096];
 	while (len > 0) {
 		size_t chunk = (len < sizeof(sink)) ? len : sizeof(sink);
-		int32_t rc = recv_all(fd, sink, chunk, has_timeout);
+		int32_t rc = recv_all(fd, sink, chunk, rctx);
 		if (rc != 0)
 			return rc;
 		len -= chunk;
@@ -466,12 +558,16 @@ static void close_fd_array(int *fds, unsigned int nfds)
 
 static int32_t recv_hdr_with_fds(int fd, struct macrdna_msg_hdr *hdr,
 				 int *fds, unsigned int max_fds,
-				 unsigned int *nfds_out, bool has_timeout)
+				 unsigned int *nfds_out,
+				 const struct recv_wait_ctx *rctx)
 {
 	uint8_t *dst = (uint8_t *)hdr;
 	size_t got = 0;
 	unsigned int fcount = 0;
 	bool proto_err = false;
+	bool use_wake = (rctx && rctx->wake_rd >= 0);
+	bool has_timeout = (rctx && rctx->has_timeout);
+	int rflags = use_wake ? MSG_DONTWAIT : 0;
 
 	while (got < sizeof(*hdr)) {
 		struct iovec iov = {
@@ -490,10 +586,18 @@ static int32_t recv_hdr_with_fds(int fd, struct macrdna_msg_hdr *hdr,
 		msg.msg_control    = cbuf.buf;
 		msg.msg_controllen = sizeof(cbuf.buf);
 
-		ssize_t n = recvmsg(fd, &msg, 0);
+		ssize_t n = recvmsg(fd, &msg, rflags);
 		if (n < 0) {
 			if (errno == EINTR)
 				continue;
+			if (use_wake && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+				int32_t wrc = wait_readable_or_wake(fd, rctx);
+				if (wrc != 0) {
+					close_fd_array(fds, fcount);
+					return wrc;
+				}
+				continue;
+			}
 			int err = errno;
 			close_fd_array(fds, fcount);
 			return wire_err_from_sys(err, has_timeout);
@@ -561,6 +665,8 @@ static int32_t recv_hdr_with_fds(int fd, struct macrdna_msg_hdr *hdr,
 
 struct macrdna_peer {
 	atomic_int                    fd;
+	int                           wake_rd;
+	atomic_int                    wake_wr;
 	const struct macrdna_slab_ops *slab_ops;
 	pthread_mutex_t               write_lock;
 	uint32_t                      sent_slabs_mask;
@@ -578,11 +684,20 @@ int32_t macrdna_peer_serve(int fd,
 		return -MACRDNA_LX_EINVAL;
 	}
 
+	int wp[2];
+	if (create_wake_pipe(wp) != 0) {
+		int err = errno;
+		close(fd);
+		return wire_err_from_sys(err, false);
+	}
+
 	configure_socket(fd, MACRDNA_DEFAULT_SOCK_BUF, 0, false);
 
 	struct macrdna_peer peer;
 	memset(&peer, 0, sizeof(peer));
 	atomic_init(&peer.fd, fd);
+	peer.wake_rd = wp[0];
+	atomic_init(&peer.wake_wr, wp[1]);
 	peer.slab_ops = slab_ops;
 	pthread_mutex_init(&peer.write_lock, NULL);
 	atomic_store(&peer.closed, false);
@@ -590,6 +705,11 @@ int32_t macrdna_peer_serve(int fd,
 	if (cb->on_open)
 		cb->on_open(&peer, user_ctx);
 
+	struct recv_wait_ctx rctx = {
+		.wake_rd     = peer.wake_rd,
+		.has_timeout = false,
+		.deadline_ns = 0,
+	};
 	uint8_t *scratch = NULL;
 	size_t scratch_cap = 0;
 	int32_t exit_reason = 0;
@@ -601,7 +721,7 @@ int32_t macrdna_peer_serve(int fd,
 		}
 		struct macrdna_msg_hdr hdr;
 		/* Client requests never carry SCM_RIGHTS; recv_hdr_with_fds closes any stray fds */
-		int32_t rc = recv_hdr_with_fds(fd, &hdr, NULL, 0, NULL, false);
+		int32_t rc = recv_hdr_with_fds(fd, &hdr, NULL, 0, NULL, &rctx);
 		if (rc != 0) {
 			exit_reason = rc;
 			break;
@@ -624,7 +744,7 @@ int32_t macrdna_peer_serve(int fd,
 				scratch = next;
 				scratch_cap = hdr.payload_len;
 			}
-			rc = recv_all(fd, scratch, hdr.payload_len, false);
+			rc = recv_all(fd, scratch, hdr.payload_len, &rctx);
 			if (rc != 0) {
 				exit_reason = rc;
 				break;
@@ -643,18 +763,25 @@ int32_t macrdna_peer_serve(int fd,
 
 	/* Phase 1: mark closed and wake any blocked I/O before joining async workers */
 	atomic_store_explicit(&peer.closed, true, memory_order_release);
+	signal_wake_fd(atomic_load_explicit(&peer.wake_wr, memory_order_acquire));
 	(void)shutdown(fd, SHUT_RDWR);
 
 	if (cb->on_disconnect)
 		cb->on_disconnect(&peer, exit_reason, user_ctx);
 
-	/* Phase 2: all async workers have joined; safe to close fd and destroy mutex */
+	/* Phase 2: all async workers have joined; safe to close fds and destroy mutex */
 	pthread_mutex_lock(&peer.write_lock);
 	int close_fd = atomic_exchange_explicit(&peer.fd, -1, memory_order_acq_rel);
 	if (close_fd >= 0)
 		close(close_fd);
+	int close_wfd = atomic_exchange_explicit(&peer.wake_wr, -1, memory_order_acq_rel);
+	if (close_wfd >= 0)
+		close(close_wfd);
+	if (peer.wake_rd >= 0) {
+		close(peer.wake_rd);
+		peer.wake_rd = -1;
+	}
 	pthread_mutex_unlock(&peer.write_lock);
-
 	pthread_mutex_destroy(&peer.write_lock);
 	free(scratch);
 
@@ -761,6 +888,7 @@ int32_t macrdna_peer_reply(struct macrdna_peer *peer, const struct macrdna_reply
 	} else {
 		/* Transport failed mid-frame; close stream so no corrupt trailing bytes follow */
 		atomic_store_explicit(&peer->closed, true, memory_order_release);
+		signal_wake_fd(atomic_load_explicit(&peer->wake_wr, memory_order_acquire));
 		(void)shutdown(fd, SHUT_RDWR);
 	}
 
@@ -791,6 +919,7 @@ void macrdna_peer_shutdown(struct macrdna_peer *peer)
 	if (!peer)
 		return;
 	atomic_store_explicit(&peer->closed, true, memory_order_release);
+	signal_wake_fd(atomic_load_explicit(&peer->wake_wr, memory_order_acquire));
 	int fd = atomic_load_explicit(&peer->fd, memory_order_acquire);
 	if (fd >= 0)
 		(void)shutdown(fd, SHUT_RDWR);
@@ -813,6 +942,8 @@ struct pending_req {
 
 struct macrdna_client {
 	int                 sock;
+	int                 wake_rd;
+	atomic_int          wake_wr;
 	bool                sync_only;
 	bool                reader_started;
 	bool                closing;
@@ -905,7 +1036,8 @@ static void fail_all_pending_locked(struct macrdna_client *cli, int32_t err)
 static int32_t read_and_install_slabs(struct macrdna_client *cli, int fd,
 				      const struct macrdna_msg_hdr *hdr,
 				      int *rfds, unsigned int nrfds,
-				      uint32_t *op_len_out, bool has_timeout)
+				      uint32_t *op_len_out,
+				      const struct recv_wait_ctx *rctx)
 {
 	if (!(hdr->flags & MACRDNA_FLAG_HAS_SLAB_FDS)) {
 		if (nrfds > 0) {
@@ -923,7 +1055,7 @@ static int32_t read_and_install_slabs(struct macrdna_client *cli, int fd,
 	}
 
 	struct macrdna_slab_bundle_hdr bh;
-	int32_t rc = recv_all(fd, &bh, sizeof(bh), has_timeout);
+	int32_t rc = recv_all(fd, &bh, sizeof(bh), rctx);
 	if (rc != 0) {
 		close_fd_array(rfds, nrfds);
 		return rc;
@@ -937,7 +1069,7 @@ static int32_t read_and_install_slabs(struct macrdna_client *cli, int fd,
 	}
 
 	struct macrdna_slab_desc descs[MACRDNA_MAX_WIRE_SLABS];
-	rc = recv_all(fd, descs, (size_t)desc_bytes, has_timeout);
+	rc = recv_all(fd, descs, (size_t)desc_bytes, rctx);
 	if (rc != 0) {
 		close_fd_array(rfds, nrfds);
 		return rc;
@@ -983,13 +1115,13 @@ static int32_t read_and_install_slabs(struct macrdna_client *cli, int fd,
 static int32_t recv_reply_head(struct macrdna_client *cli, int fd,
 			       bool check_match, uint16_t expected_op, uint32_t expected_id,
 			       struct macrdna_msg_hdr *hdr_out, uint32_t *op_len_out,
-			       bool has_timeout)
+			       const struct recv_wait_ctx *rctx)
 {
 	int rfds[MACRDNA_MAX_WIRE_SLABS];
 	unsigned int nrfds = 0;
 
 	int32_t rc = recv_hdr_with_fds(fd, hdr_out, rfds, MACRDNA_MAX_WIRE_SLABS,
-				       &nrfds, has_timeout);
+				       &nrfds, rctx);
 	if (rc != 0)
 		return rc;
 
@@ -1001,38 +1133,39 @@ static int32_t recv_reply_head(struct macrdna_client *cli, int fd,
 		return -MACRDNA_LX_EPROTO;
 	}
 
-	return read_and_install_slabs(cli, fd, hdr_out, rfds, nrfds, op_len_out, has_timeout);
+	return read_and_install_slabs(cli, fd, hdr_out, rfds, nrfds, op_len_out, rctx);
 }
 
 static int32_t read_op_payload(int fd, uint32_t op_len,
-			       struct macrdna_rpc_reply *rep, bool has_timeout)
+			       struct macrdna_rpc_reply *rep,
+			       const struct recv_wait_ctx *rctx)
 {
 	if (!rep)
-		return (op_len > 0) ? recv_discard(fd, op_len, has_timeout) : 0;
+		return (op_len > 0) ? recv_discard(fd, op_len, rctx) : 0;
 
 	rep->payload_len = op_len;
 
 	if (rep->part0_cap > 0) {
 		if (!rep->part0 || (rep->part1_cap > 0 && !rep->part1)) {
-			int32_t drc = (op_len > 0) ? recv_discard(fd, op_len, has_timeout) : 0;
+			int32_t drc = (op_len > 0) ? recv_discard(fd, op_len, rctx) : 0;
 			return drc ? drc : -MACRDNA_LX_EINVAL;
 		}
 		uint32_t n0 = (op_len < rep->part0_cap) ? op_len : rep->part0_cap;
 		if (n0 > 0) {
-			int32_t rc = recv_all(fd, rep->part0, n0, has_timeout);
+			int32_t rc = recv_all(fd, rep->part0, n0, rctx);
 			if (rc != 0)
 				return rc;
 		}
 		uint32_t rem = op_len - n0;
 		uint32_t n1 = (rem < rep->part1_cap) ? rem : rep->part1_cap;
 		if (n1 > 0) {
-			int32_t rc = recv_all(fd, rep->part1, n1, has_timeout);
+			int32_t rc = recv_all(fd, rep->part1, n1, rctx);
 			if (rc != 0)
 				return rc;
 		}
 		rem -= n1;
 		if (rem > 0) {
-			int32_t drc = recv_discard(fd, rem, has_timeout);
+			int32_t drc = recv_discard(fd, rem, rctx);
 			return drc ? drc : -MACRDNA_LX_ENOSPC;
 		}
 		return 0;
@@ -1045,10 +1178,10 @@ static int32_t read_op_payload(int fd, uint32_t op_len,
 
 	uint8_t *buf = (uint8_t *)malloc(op_len);
 	if (!buf) {
-		int32_t drc = recv_discard(fd, op_len, has_timeout);
+		int32_t drc = recv_discard(fd, op_len, rctx);
 		return drc ? drc : -MACRDNA_LX_ENOMEM;
 	}
-	int32_t rc = recv_all(fd, buf, op_len, has_timeout);
+	int32_t rc = recv_all(fd, buf, op_len, rctx);
 	if (rc != 0) {
 		free(buf);
 		return rc;
@@ -1061,6 +1194,11 @@ static void *client_reader_main(void *arg)
 {
 	struct macrdna_client *cli = (struct macrdna_client *)arg;
 	int fd = cli->sock;
+	struct recv_wait_ctx rctx = {
+		.wake_rd     = cli->wake_rd,
+		.has_timeout = false,
+		.deadline_ns = 0,
+	};
 	int32_t fail_err = -MACRDNA_LX_ENODEV;
 
 	for (;;) {
@@ -1072,7 +1210,7 @@ static void *client_reader_main(void *arg)
 		 * cached slab fds stay synchronized with macrdnad's sent_slabs_mask
 		 * and are visible before the waiter wakes up.
 		 */
-		int32_t rc = recv_reply_head(cli, fd, false, 0, 0, &hdr, &op_len, false);
+		int32_t rc = recv_reply_head(cli, fd, false, 0, 0, &hdr, &op_len, &rctx);
 		if (rc != 0) {
 			if (rc == -MACRDNA_LX_EPROTO)
 				fail_err = -MACRDNA_LX_EPROTO;
@@ -1108,7 +1246,7 @@ static void *client_reader_main(void *arg)
 			rep->flags  = hdr.flags;
 		}
 
-		int32_t prc = read_op_payload(fd, op_len, rep, false);
+		int32_t prc = read_op_payload(fd, op_len, rep, &rctx);
 		bool fatal = (prc != 0 && !is_recoverable_payload_err(prc));
 
 		if (match) {
@@ -1179,14 +1317,26 @@ int32_t macrdna_client_open(const struct macrdna_client_opts *opts, struct macrd
 	/* Apply SO_RCVTIMEO only in sync-only mode; async mode uses per-call timedwait */
 	configure_socket(fd, buf_bytes, opts->timeout_ms, sync_only);
 
+	int wp[2];
+	if (create_wake_pipe(wp) != 0) {
+		int err = errno;
+		if (!adopt_fd)
+			close(fd);
+		return wire_err_from_sys(err, false);
+	}
+
 	struct macrdna_client *cli = (struct macrdna_client *)calloc(1, sizeof(*cli));
 	if (!cli) {
+		close(wp[0]);
+		close(wp[1]);
 		if (!adopt_fd)
 			close(fd);
 		return -MACRDNA_LX_ENOMEM;
 	}
 
 	cli->sock        = fd;
+	cli->wake_rd     = wp[0];
+	atomic_init(&cli->wake_wr, wp[1]);
 	cli->sync_only   = sync_only;
 	cli->timeout_ms  = opts->timeout_ms;
 	cli->next_req_id = 1;
@@ -1206,6 +1356,8 @@ int32_t macrdna_client_open(const struct macrdna_client_opts *opts, struct macrd
 			pthread_mutex_destroy(&cli->send_lock);
 			pthread_cond_destroy(&cli->close_cv);
 			pthread_mutex_destroy(&cli->lock);
+			close(wp[0]);
+			close(wp[1]);
 			if (!adopt_fd)
 				close(fd);
 			free(cli);
@@ -1313,9 +1465,16 @@ static int32_t client_call_sync(struct macrdna_client *cli,
 		return 0;
 	}
 
+	struct recv_wait_ctx rctx = {
+		.wake_rd     = cli->wake_rd,
+		.has_timeout = has_timeout,
+		.deadline_ns = has_timeout
+			       ? (monotonic_now_ns() + (uint64_t)cli->timeout_ms * 1000000ULL)
+			       : 0ULL,
+	};
 	struct macrdna_msg_hdr rhdr;
 	uint32_t op_len = 0;
-	rc = recv_reply_head(cli, cli->sock, true, req->op, id, &rhdr, &op_len, has_timeout);
+	rc = recv_reply_head(cli, cli->sock, true, req->op, id, &rhdr, &op_len, &rctx);
 	if (rc != 0) {
 		atomic_store_explicit(&cli->gone, true, memory_order_release);
 		pthread_mutex_unlock(&cli->send_lock);
@@ -1324,7 +1483,7 @@ static int32_t client_call_sync(struct macrdna_client *cli,
 
 	rep->status = rhdr.status;
 	rep->flags  = rhdr.flags;
-	rc = read_op_payload(cli->sock, op_len, rep, has_timeout);
+	rc = read_op_payload(cli->sock, op_len, rep, &rctx);
 	if (rc != 0 && !is_recoverable_payload_err(rc))
 		atomic_store_explicit(&cli->gone, true, memory_order_release);
 	pthread_mutex_unlock(&cli->send_lock);
@@ -1348,6 +1507,7 @@ static int32_t client_call_async(struct macrdna_client *cli,
 			sr = send_request_frame(cli->sock, &hdr, req, has_timeout);
 			if (sr != 0) {
 				atomic_store_explicit(&cli->gone, true, memory_order_release);
+				signal_wake_fd(atomic_load_explicit(&cli->wake_wr, memory_order_acquire));
 				(void)shutdown(cli->sock, SHUT_RDWR);
 				sr = -MACRDNA_LX_ENODEV;
 			}
@@ -1388,6 +1548,7 @@ static int32_t client_call_async(struct macrdna_client *cli,
 	int32_t sr = send_request_frame(cli->sock, &hdr, req, has_timeout);
 	if (sr != 0) {
 		atomic_store_explicit(&cli->gone, true, memory_order_release);
+		signal_wake_fd(atomic_load_explicit(&cli->wake_wr, memory_order_acquire));
 		(void)shutdown(cli->sock, SHUT_RDWR);
 	}
 	pthread_mutex_unlock(&cli->send_lock);
@@ -1717,6 +1878,7 @@ void macrdna_client_close(struct macrdna_client *cli)
 	fail_all_pending_locked(cli, -MACRDNA_LX_ENODEV);
 	pthread_mutex_unlock(&cli->lock);
 
+	signal_wake_fd(atomic_load_explicit(&cli->wake_wr, memory_order_acquire));
 	if (cli->sock >= 0)
 		(void)shutdown(cli->sock, SHUT_RDWR);
 
@@ -1733,6 +1895,13 @@ void macrdna_client_close(struct macrdna_client *cli)
 	if (cli->sock >= 0) {
 		close(cli->sock);
 		cli->sock = -1;
+	}
+	int wfd = atomic_exchange_explicit(&cli->wake_wr, -1, memory_order_acq_rel);
+	if (wfd >= 0)
+		close(wfd);
+	if (cli->wake_rd >= 0) {
+		close(cli->wake_rd);
+		cli->wake_rd = -1;
 	}
 	close_fd_array(cli->slab_fds, MACRDNA_MAX_WIRE_SLABS);
 

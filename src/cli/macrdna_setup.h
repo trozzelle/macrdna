@@ -24,6 +24,7 @@ struct SetupOptions {
 	bool        assume_yes       = false;
 	bool        skip_service     = false;
 	bool        no_wait          = false;
+	bool        no_register      = false;
 	uint32_t    wait_secs        = 120u;
 	uint32_t    daemon_wait_secs = 10u;
 	std::string socket_path;
@@ -38,6 +39,7 @@ struct SetupHooks {
 	std::function<int(const std::string &app_bin)> activate_tinygpu_dext;
 	std::function<int()> open_driver_ext_settings;
 	std::function<int(const InstallPaths &paths, const std::string &socket_path)> install_service;
+	std::function<int(const InstallPaths &paths)> register_sdk;
 	std::function<void(uint32_t secs)> sleep_secs;
 	FILE *out = stdout;
 	FILE *err = stderr;
@@ -50,6 +52,7 @@ struct SetupResult {
 	bool egpu_detected     = false;
 	bool service_installed = false;
 	bool daemon_running    = false;
+	bool sdk_registered    = false;
 };
 
 /* Parse CLI flags for `macrdna setup`. Returns 0 on success or -EINVAL on bad args. */

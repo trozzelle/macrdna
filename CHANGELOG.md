@@ -4,6 +4,35 @@ All notable changes to macrdna are documented here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-08
+
+### Added
+- **Formatting, linting, and static-hygiene tooling:** added `.editorconfig`, `.clang-format`, `.gitattributes`, `.lychee.toml`, opt-in `.pre-commit-config.yaml`, and `Makefile` `lint` (`shellcheck`, `ruff`, `actionlint`, `lychee`), `format`, and `format-check` targets.
+- **Offline code coverage (`make coverage`):** added `llvm-profdata` + `llvm-cov` coverage reporting for the offline C/C++ unit test suites under `build/cov/`.
+- **libFuzzer harnesses (`make fuzz`):** added ASan/UBSan libFuzzer harnesses under `tests/fuzz/` for Wire v2 framing/extents (`fuzz_wire.c`), ARM64 BAR2 trap emulation (`fuzz_bar_trap.c`, macOS), `power.json` (`fuzz_power_config.c`), and CLI JSON (`fuzz_cli_json.cpp`), plus a 10s/target fuzz smoke run in CI.
+- **CI & supply-chain hardening:** added a fast `ubuntu-24.04` lint, format, Conventional Commits PR title, Markdown link, and libFuzzer smoke job to `.github/workflows/ci.yml`; pinned all GitHub Actions in `ci.yml` and `release.yml` to commit SHAs (`checkout@v7.0.1`, `cache@v6.1.0`, `upload-artifact@v7.0.2`, `download-artifact@v8.0.2`); and enabled weekly Dependabot updates for `github-actions` (`.github/dependabot.yml`).
+
+### Changed
+- **Build hardening:** enabled `-MMD -MP` automatic header dependency tracking across all object rules and stricter compiler warnings (`-Wshadow -Wformat=2 -Wundef`, plus `-Wstrict-prototypes` for C) on macrdna's own `src/` and `tests/` targets while keeping `third_party/mac_linuxgpu` flags unchanged.
+
+### Fixed
+- **Shell script hygiene:** removed unused `NO_DEPS` variable in `scripts/install-prefix.sh` (preserving `--no-deps` compatibility) and replaced `A && B || C` chains with explicit `if`/`else` blocks across `recipes/*/run.sh`, `scripts/build-pkg.sh`, `scripts/sign-release.sh`, and `tests/test_recipes_offline.sh` for clean `shellcheck` 0.9+ compliance.
+
+## [0.2.2] - 2026-12-08
+
+### Added
+- **Automatic Vulkan & third-party engine SDK discovery:**
+  - Zero-dependency C11/C++ `<macrdna/discover.h>` header (`include/macrdna/discover.h`) and pure-stdlib Python `macrdna_discover.py` (`share/macrdna/python/macrdna_discover.py`) implementing 4-tier discovery (env overrides → `~/.config/macrdna/sdk.json` → `/Library/Application Support/macrdna/sdk.json` → well-known prefixes) plus non-blocking daemon liveness probes.
+  - Symlink-safe `macrdnaConfig.cmake` (`REALPATH` resolution) and self-contained `$ROCM_PATH/lib` relative symlinks (`libamdhip64*.dylib`, `libhsa-runtime64*.dylib`) without touching `/opt/rocm`.
+  - CLI discovery commands (`macrdna sdk info [--json]`, `macrdna sdk register [--no-vulkan] [--force]`, `macrdna sdk unregister [--all]`, and `MACRDNA_HSA_LIB` in `macrdna sdk env`), integrated into `macrdna setup [--no-register]`, `macrdna runtime install|remove`, `macrdna doctor` (`vulkan_discovery`), and `macrdna uninstall`.
+  - Automatic Vulkan ICD (`macrdna_radeon_icd.json`), `pkg-config`, CMake, and `sdk.json` registrations across `.pkg`, Homebrew, `install.sh`, and `scripts/install-release.sh` (with `--no-register` opt-out and duplicate-ICD prevention), plus an **Integrating Third-Party Engines** guide in `docs/SDK.md`.
+
+### Changed
+- **Documentation & licensing notices:** updated `README.md` install examples, clarified Developer ID signing and Apple notarization status, documented `GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM` and Homebrew setup/uninstall steps, updated `THIRD_PARTY_LICENSES.md` to cover `.pkg` installers and include a GPL-2.0 §3(b) corresponding-source offer, and synced Markdown documentation with the current CLI and SDK.
+
+### Fixed
+- **Wire v2 shutdown & GPU scheduler races:** used a self-pipe wakeup + `poll()` to avoid Darwin `AF_UNIX` `shutdown`/`recvmsg` hangs, re-checked `cancel_requested` after reaping child processes in `macrdna gpu`, parsed per-slice `otool -L` headers for universal Mach-O dylibs in `scripts/install-prefix.sh`, and replaced fixed sleeps in delayed wire reply tests with a condvar gate and monotonic sequence counters.
+
 ## [0.2.0] - 2026-12-07
 
 ### Added
@@ -20,7 +49,7 @@ All notable changes to macrdna are documented here. The format follows [Keep a C
 
 ## [0.1.0] - 2026-12-07
 
-Initial public release.
+Initial release.
 
 ### Added
 - **`macrdnad` userspace driver daemon:** upstream Linux `amdgpu` and `amdkfd` (unmodified `mac_linuxgpu`) on the stock Apple-signed `TinyGPU.app` with SIP enabled. Wire v2 over a `0600` Unix socket with same-UID peer checks, single-GPU lockfile, growable DART slab pool, ARM64 BAR fault trap, userspace interrupt-ring poller, SMU power cap and OverDrive fan/acoustic control with persistent `power.json`.
@@ -37,6 +66,8 @@ Initial public release.
 - Hardware-verified target: AMD Radeon AI PRO R9700 (`1002:7551`, `gfx1201`) over Thunderbolt 5 (verified on both the signed/notarized release archive and a cold source build).
 - RDNA 3 and other RDNA 4 GPUs are experimental / community-tested.
 
-[Unreleased]: https://github.com/trozzelle/macrdna/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/trozzelle/macrdna/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/trozzelle/macrdna/compare/v0.2.2...v0.3.0
+[0.2.2]: https://github.com/trozzelle/macrdna/compare/v0.2.0...v0.2.2
 [0.2.0]: https://github.com/trozzelle/macrdna/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/trozzelle/macrdna/releases/tag/v0.1.0

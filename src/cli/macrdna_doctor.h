@@ -7,6 +7,7 @@
 #define MACRDNA_CLI_DOCTOR_H
 
 #include "cli/macrdna_paths.h"
+#include "cli/macrdna_sdk.h"
 #include "macrdna_wire.h"
 
 #include <cstdint>
@@ -36,6 +37,7 @@ struct DoctorProbes {
 	std::function<int(const std::string &sock, struct macrdna_telemetry_resp *resp)> query_daemon;
 	std::function<bool(const std::string &path)> file_exists;
 	std::function<bool()> is_arm64;
+	std::function<SdkDiscoveryStatus(const InstallPaths &paths)> inspect_discovery;
 };
 
 DoctorProbes make_default_doctor_probes();

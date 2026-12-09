@@ -44,7 +44,7 @@ recipes/llama/run.sh test-ops                                        # backend o
 ## `sd` (stable-diffusion.cpp)
 
 - **Pin:** `master-1203-da1c031` (`da1c031c0b1b0d3c4ee1a8fdfaa124be8eb8c723`).
-- **Build:** `-DSD_VULKAN=ON` against Homebrew `vulkan-loader` and `shaderc`.
+- **Build:** `-DSD_VULKAN=ON -DSD_METAL=OFF -DSD_OPENSSL=OFF -DSD_SERVER_BUILD_FRONTEND=OFF` against Homebrew `vulkan-loader`, `vulkan-headers`, and `shaderc` (or `VULKAN_SDK`).
 - **Installs:** `sd-cli`, plus `sd-server` when the pinned commit builds it.
 
 ```sh
@@ -66,7 +66,7 @@ macrdna app serve loom -- --model=/path/to/loom-model --preset=chat-r9700
 
 ## Prerequisites and tips
 
-- The daemon must be running (`macrdna daemon` or `macrdna service install`); check with `macrdna doctor`.
+- The daemon must be running (`macrdna setup`, `macrdna daemon`, or `macrdna service install`); check with `macrdna doctor`.
 - Wrap long AMD GPU jobs with `macrdna gpu run --device amd -- ...` so managed model-server agents yield first.
 - Recipe builds download and compile large upstream trees. Budget time and disk accordingly; use `--dry-run` first.
 - Recipes are verified offline by `tests/test_recipes_offline.sh` (syntax, `--help`, prefix validation, isolation). Live runs on hardware are separate.

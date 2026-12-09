@@ -29,17 +29,17 @@ Run `macrdna --help` or `macrdna <command> --help` for the full option list of y
 | `runtime` | Install, list, or remove optional runtimes |
 | `hipcc` | Compile HIP device code |
 | `exec` | Run a command with a GPU runtime environment configured |
-| `sdk` | Print SDK prefix and build environment |
+| `sdk` | Inspect SDK paths/status and manage Vulkan ICD & `sdk.json` auto-discovery |
 | `app` | Manage opt-in applications (`llama`, `sd`, `loom`) |
 | `version` | Print version and build ID (`--json` for machine output) |
 
 ### First-run setup
 
 ```sh
-macrdna setup [--yes] [--no-service] [--no-wait] [--wait-secs N] [--socket PATH]
+macrdna setup [--yes] [--no-service] [--no-wait] [--no-register] [--wait-secs N] [--socket PATH]
 ```
 
-`macrdna setup` verifies the Apple Silicon host and prefix, installs stock Apple-signed `TinyGPU.app` if missing, opens macOS System Settings to Driver Extensions and polls until `org.tinygrad.tinygpu.driver2` is approved, checks Thunderbolt AMD GPU visibility, and optionally installs and verifies the `com.macrdna.macrdnad` LaunchAgent. Safe to re-run at any time.
+`macrdna setup` verifies the Apple Silicon host and prefix, installs stock Apple-signed `TinyGPU.app` if missing, opens macOS System Settings to Driver Extensions and polls until `org.tinygrad.tinygpu.driver2` is approved, checks Thunderbolt AMD GPU visibility, registers `~/.config/macrdna/sdk.json` and Vulkan auto-discovery (unless `--no-register` is passed), and optionally installs and verifies the `com.macrdna.macrdnad` LaunchAgent. Safe to re-run at any time.
 
 ### Uninstall
 
@@ -48,8 +48,8 @@ macrdna uninstall [--yes] [--purge] [--dry-run]
 ```
 
 `macrdna uninstall` detects how `macrdna` was installed:
-- **macOS `.pkg` (`/opt/macrdna`):** stops and removes `com.macrdna.macrdnad`, removes `/opt/macrdna` and `/etc/paths.d/macrdna`, and forgets the `com.macrdna.pkg.core` receipt.
-- **Prefix install (`install.sh`):** stops and removes `com.macrdna.macrdnad`, removes `~/.local/bin` symlinks pointing into the prefix, and deletes the prefix directory.
+- **macOS `.pkg` (`/opt/macrdna`):** stops and removes `com.macrdna.macrdnad`, unregisters user and `.pkg` discovery files (`/usr/local/share/vulkan/icd.d/macrdna_radeon_icd.json`, `/usr/local/lib/pkgconfig/macrdna-*.pc`, `/usr/local/lib/cmake/macrdna`, `/Library/Application Support/macrdna/sdk.json`), removes `/opt/macrdna` and `/etc/paths.d/macrdna`, and forgets the `com.macrdna.pkg.core` receipt.
+- **Prefix install (`install.sh`):** stops and removes `com.macrdna.macrdnad`, removes `~/.config/macrdna/sdk.json` and `~/.local/share/vulkan/icd.d/macrdna_radeon_icd.json` owned by the prefix, removes `~/.local/bin` symlinks pointing into the prefix, and deletes the prefix directory.
 - **Homebrew:** prints `macrdna service uninstall` and `brew uninstall macrdna` without touching the Homebrew Cellar directly.
 
 Pass `--purge` to also delete `~/.config/macrdna`, `~/.cache/macrdna`, and `~/Library/Logs/macrdna`, or `--dry-run` to preview without modifying files. `TinyGPU.app` is never removed automatically.
@@ -59,11 +59,11 @@ Pass `--purge` to also delete `~/.config/macrdna`, `~/.cache/macrdna`, and `~/Li
 ```sh
 macrdna daemon [--device <spec>] [--socket <path>] [--power-limit <W>] [--no-overdrive]
 macrdna status [--json] [--watch [SEC]]
-macrdna doctor
+macrdna doctor [--json]
 macrdna logs [-f]
 ```
 
-`macrdna doctor` checks SIP, the `TinyGPU.app` signature (`TeamIdentifier=9YG3G8543N`), the PCIe/Thunderbolt topology from `ioreg` (reporting AMD `0x1002` devices and any co-attached non-AMD cards), the firmware directory, installed runtimes, and `macrdnad` health. It classifies the attached GPU as hardware-verified (R9700) or experimental.
+`macrdna doctor` checks SIP, the `TinyGPU.app` signature (`TeamIdentifier=9YG3G8543N`), the PCIe/Thunderbolt topology from `ioreg` (reporting AMD `0x1002` devices and any co-attached non-AMD cards), the firmware directory, installed runtimes, `macrdnad` health, and Vulkan/SDK auto-discovery registrations (`vulkan_discovery`, including duplicate ICD detection). It classifies the attached GPU as hardware-verified (R9700) or experimental.
 
 ### `macrdnad` options
 
@@ -109,9 +109,12 @@ The three fan modes (acoustic/temperature target, `--fan-min-pwm`, `--fan-curve`
 ```sh
 macrdna service install      # write and bootstrap ~/Library/LaunchAgents/com.macrdna.macrdnad.plist
 macrdna service status
+macrdna service start
+macrdna service stop
 macrdna service restart
+macrdna service logs [-f]    # ~/Library/Logs/macrdna/ (alias: macrdna logs)
 macrdna service uninstall
-macrdna logs -f              # ~/Library/Logs/macrdna/
+macrdna logs [-f]            # ~/Library/Logs/macrdna/
 ```
 
 The repository also contains `scripts/macrdna-service.sh`, a source-tree helper that renders `packaging/macos/com.macrdna.macrdnad.plist.in` (`render` prints it without calling `launchctl`). Keep model files used by LaunchAgents on internal storage; headless agents cannot answer the macOS permission prompt for `/Volumes/*`.
@@ -154,13 +157,16 @@ macrdna exec drm -- ./your-drm-app
 
 `macrdna hipcc` resolves the target ISA in this order: an explicit `--offload-arch`, then `$MACRDNA_OFFLOAD_ARCH`, then the live `macrdnad` (`macrdna-stat --gfx-target`). It needs an AMDGPU-capable LLVM and LLD (Homebrew `llvm@22` and `lld@22`, or `llvm` and `lld`; override with `MACRDNA_CLANG` and `MACRDNA_LLD_BIN`) and the ROCm 7.0 header and bitcode sysroot (`MACRDNA_ROCM_PATH`, `MACRDNA_DEVICE_LIB`).
 
-`macrdna exec` locates the runtime in the prefix and exports `MACRDNA_SOCKET`, `VK_ICD_FILENAMES` (Vulkan), `MACRDNA_HIP_LIB` and `ROCM_PATH` (HIP), and the library paths to the child without overwriting values you already set.
+`macrdna exec` locates the runtime in the prefix and exports `MACRDNA_SOCKET`, `MACRDNA_HOME`, `VK_ICD_FILENAMES` and `VK_DRIVER_FILES` (Vulkan), `MACRDNA_HIP_LIB` and `ROCM_PATH` (HIP), `MACRDNA_HSA_LIB` (HSA), and `DYLD_LIBRARY_PATH` (in installed prefixes) to the child without overwriting existing runtime variables.
 
 ### SDK helpers and apps
 
 ```sh
-macrdna sdk prefix     # print the resolved prefix
-macrdna sdk env        # POSIX exports: MACRDNA_HOME, PKG_CONFIG_PATH, CMAKE_PREFIX_PATH, VK_ICD_FILENAMES, ROCM_PATH, MACRDNA_SOCKET
+macrdna sdk prefix                       # print the resolved prefix
+macrdna sdk env                          # POSIX exports: MACRDNA_HOME, MACRDNA_SOCKET, PKG_CONFIG_PATH, CMAKE_PREFIX_PATH, VK_ICD_FILENAMES, ROCM_PATH, MACRDNA_HIP_LIB, MACRDNA_HSA_LIB
+macrdna sdk info [--json] [--socket PATH] # print resolved SDK assets, discovery status, and live daemon telemetry
+macrdna sdk register [--no-vulkan] [--force] # write ~/.config/macrdna/sdk.json and user Vulkan ICD (with duplicate suppression)
+macrdna sdk unregister [--all]           # remove user sdk.json and Vulkan ICD owned by this prefix
 
 macrdna app list
 macrdna app install <llama|sd|loom> [--vulkan-only] [--reconfigure]
@@ -174,7 +180,7 @@ macrdna app remove <app>
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `MACRDNA_HOME` | `~/.local/macrdna` | SDK prefix |
+| `MACRDNA_HOME` | `~/.local/macrdna` (or installed prefix) | SDK prefix |
 | `MACRDNA_SOCKET` | `/tmp/macrdnad.sock` | `macrdnad` Unix socket |
 | `MACRDNA_LOCK_PATH` | `~/.cache/macrdna/macrdnad.lock` | Single-GPU lockfile |
 | `MACRDNA_DEVICE` | `auto` | GPU selector (`auto`, `index:N`, `pci:1002:XXXX`) |
@@ -183,6 +189,7 @@ macrdna app remove <app>
 | `MACRDNA_GPU_STATE_DIR` | `~/.cache/macrdna/gpu` | `macrdna gpu` lease state |
 | `MACRDNA_TINYGPU_APP` | `/Applications/TinyGPU.app` | `TinyGPU.app` location |
 | `MACRDNA_HIP_LIB` | `<prefix>/lib/libamdhip64.dylib` | HIP runtime library |
+| `MACRDNA_HSA_LIB` | `<prefix>/lib/libhsa-runtime64.dylib` | HSA runtime library |
 | `MACRDNA_ROCM_PATH` | `<prefix>/share/macrdna/rocm-sysroot/opt/rocm-7.0.0` | ROCm headers and device bitcode |
 | `MACRDNA_OFFLOAD_ARCH` | live target | Default `hipcc` device ISA |
 | `MACRDNA_APP_SRC_DIR` | `~/.cache/macrdna/src/<app>` | Recipe source checkouts |

@@ -133,5 +133,5 @@ fi
 
 [[ -x "$MACRDNA_BIN" ]] || die "macrdna CLI not found: $MACRDNA_BIN"
 [[ -x "$LAUNCHER" ]] || die "gaming recipe not installed ($LAUNCHER). Run: macrdna app install $APP"
-for setting in ${env_args[@]+"${env_args[@]}"}; do export "$setting"; done
+for setting in ${env_args[@]+"${env_args[@]}"}; do export "${setting?}"; done
 exec "${cmd[@]}"

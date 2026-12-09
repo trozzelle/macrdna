@@ -1,6 +1,6 @@
 # Third-Party Licenses & Binary Distribution Notices
 
-`macrdna`'s original source code in this repository is licensed under the **MIT License** (see [LICENSE](LICENSE)).
+`macrdna`'s original source code in this repository is licensed under the **MIT License** (see [LICENSE](../LICENSE)).
 
 Prebuilt `macrdna` binary distributions (`macrdna-<version>-macos-arm64.tar.gz` and `macrdna-<version>-macos-arm64.pkg`) and builds linking optional or third-party components include software and firmware governed by the licenses below. Every prebuilt release archive and installer stages full copies of these license texts under `share/macrdna/licenses/` and alongside external firmware under `share/macrdna/firmware/amdgpu/`.
 

@@ -6,6 +6,7 @@
 #include "cli/macrdna_daemon_check.h"
 #include "cli/macrdna_runtime.h"
 #include "cli/macrdna_service.h"
+#include "cli/macrdna_sdk.h"
 
 #include <algorithm>
 #include <cctype>
@@ -44,6 +45,7 @@ void print_setup_usage(FILE *out)
 		"  -y, --yes             Accept default prompts non-interactively\n"
 		"  --no-service          Skip installing the com.macrdna.macrdnad LaunchAgent\n"
 		"  --no-wait             Do not poll while waiting for DriverKit extension approval\n"
+		"  --no-register         Skip registering Vulkan ICD and ~/.config/macrdna/sdk.json\n"
 		"  --wait-secs N         Seconds to wait for DriverKit approval (default: 120, 0..3600)\n"
 		"  --socket PATH         Daemon Unix socket path (default: $MACRDNA_SOCKET or /tmp/macrdnad.sock)\n"
 		"  -h, --help            Show this help\n");
@@ -253,6 +255,10 @@ int parse_setup_args(const std::vector<std::string> &args,
 			opts.no_wait = true;
 			continue;
 		}
+		if (a == "--no-register") {
+			opts.no_register = true;
+			continue;
+		}
 		if (a == "--wait-secs") {
 			if (i + 1u >= args.size()) {
 				err = "--wait-secs requires a value";
@@ -297,6 +303,13 @@ SetupHooks make_default_setup_hooks()
 	};
 	h.install_service = [](const InstallPaths &paths, const std::string &socket_path) {
 		return cmd_service(paths, {"install", "--socket", socket_path});
+	};
+	h.register_sdk = [](const InstallPaths &paths) {
+		if (paths.mode != LayoutMode::Installed)
+			return 0;
+		SdkRegisterOptions ropts;
+		SdkRegisterResult r = register_sdk(paths, ropts, make_default_sdk_registration_env());
+		return r.exit_code;
 	};
 	h.sleep_secs = [](uint32_t secs) {
 		if (secs > 0u)
@@ -492,6 +505,20 @@ SetupResult run_setup(const InstallPaths &paths,
 			std::fprintf(out, "  -> %s\n", gpu_chk->fix.c_str());
 	}
 
+	/* Register user sdk.json & Vulkan ICD for automatic discovery (Installed mode). */
+	if (!opts.no_register && paths.mode == LayoutMode::Installed && hooks.register_sdk) {
+		int reg_rc = hooks.register_sdk(paths);
+		if (reg_rc == 0) {
+			res.sdk_registered = true;
+			std::fprintf(out, "  Registered SDK & Vulkan auto-discovery (~/.config/macrdna/sdk.json).\n");
+		} else {
+			std::fprintf(err,
+				     "  warning: SDK auto-discovery registration returned %d "
+				     "(run 'macrdna sdk register' later).\n",
+				     reg_rc);
+		}
+	}
+
 	/* ------------------------------------------------------------------ */
 	/* Step 4: Background service & live telemetry verification            */
 	/* ------------------------------------------------------------------ */
@@ -557,10 +584,17 @@ SetupResult run_setup(const InstallPaths &paths,
 		res.daemon_running = true;
 		std::fprintf(out, "  macrdnad live on %s (%s)\n",
 			     sock.c_str(), format_telemetry_summary(resp).c_str());
-		std::fprintf(out, "\nSetup complete! Try:\n"
-				  "  macrdna status\n"
-				  "  macrdna exec vulkan -- vulkaninfo --summary\n"
-				  "  macrdna app install llama\n");
+		if (res.sdk_registered) {
+			std::fprintf(out, "\nSetup complete! Try:\n"
+					  "  macrdna status\n"
+					  "  vulkaninfo --summary\n"
+					  "  macrdna app install llama\n");
+		} else {
+			std::fprintf(out, "\nSetup complete! Try:\n"
+					  "  macrdna status\n"
+					  "  macrdna exec vulkan -- vulkaninfo --summary\n"
+					  "  macrdna app install llama\n");
+		}
 		res.exit_code = 0;
 		return res;
 	}

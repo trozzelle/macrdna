@@ -20,14 +20,20 @@ macrdna targets Apple Silicon (`arm64`) on macOS 15.0 or newer with **SIP enable
 ## Build and test
 
 ```sh
-make -j"$(sysctl -n hw.ncpu)" all macrdna   # daemon, probe, stat, DRM transports, Metal fabric, CLI
+make -j"$(sysctl -n hw.ncpu)" all macrdna hsa  # daemon, probe, stat, DRM transports, Metal fabric, HSA, CLI
 make test-asan                              # ASan/UBSan offline suite (no GPU needed)
+make coverage                               # llvm-cov offline coverage report (build/cov/)
 bash tests/test_sdk_consumer.sh             # relocatable prefix, pkg-config, CMake consumers
 make test-macrdna-install                   # installer, packaging, and release tooling
 bash tests/test_recipes_offline.sh          # recipe contracts
+make lint                                   # shellcheck, ruff, actionlint, and lychee
+make format-check                           # clang-format (changed C/C++ lines) and ruff format
+make fuzz FUZZ_SECONDS=10                   # libFuzzer + ASan/UBSan smoke run (requires Homebrew llvm)
 ```
 
-The first build fetches the pinned `third_party/mac_linuxgpu` checkout. CI runs exactly these steps on `macos-15`.
+The first build fetches the pinned `third_party/mac_linuxgpu` checkout. CI runs the build and test steps on `macos-15`, and `make lint`, `make format-check`, PR title validation, and a libFuzzer smoke run on `ubuntu-24.04`.
+
+To run the local lint, format, and fuzz targets (`make lint`, `make format`, `make format-check`, `make fuzz`), install `shellcheck`, `actionlint`, `ruff`, `lychee`, and `clang-format` / `clang` with libFuzzer (included with Homebrew `llvm@22`). An opt-in `.pre-commit-config.yaml` is also provided (`pre-commit install`).
 
 `packaging/homebrew/macrdna.rb.in` is the Homebrew formula template; release tooling renders `macrdna.rb` with `scripts/render-homebrew-formula.sh`.
 
@@ -42,4 +48,4 @@ The first build fetches the pinned `third_party/mac_linuxgpu` checkout. CI runs 
 
 ## Licensing
 
-By contributing you agree your contributions are licensed under the repository's [MIT License](LICENSE). See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for the upstream components and their license boundaries.
+By contributing you agree your contributions are licensed under the repository's [MIT License](LICENSE). See [LICENSES/THIRD_PARTY_LICENSES.md](LICENSES/THIRD_PARTY_LICENSES.md) for the upstream components and their license boundaries.

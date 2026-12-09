@@ -22,7 +22,6 @@ ONLY_EXTRA_CSV=""
 WITH_HIP=1
 WITH_RADV=1
 WITH_HSA=1
-NO_DEPS=0
 STAGE_EXISTING=0
 RADV_UNIVERSAL=0
 DIST_DIR=""
@@ -75,7 +74,7 @@ while [[ $# -gt 0 ]]; do
     --no-hip)         WITH_HIP=0; shift ;;
     --no-radv)        WITH_RADV=0; shift ;;
     --no-hsa)         WITH_HSA=0; shift ;;
-    --no-deps)        NO_DEPS=1; shift ;;
+    --no-deps)        shift ;; # accepted for caller compatibility; this script never installs Homebrew deps
     --stage-existing) STAGE_EXISTING=1; shift ;;
     --radv-universal) RADV_UNIVERSAL=1; shift ;;
     --dist-dir)       require_arg "$1" $#; DIST_DIR="$2"; shift 2 ;;
@@ -265,7 +264,7 @@ macho_rpaths() {
     f && /^[[:space:]]*path / {
       sub(/^[[:space:]]*path /, "")
       sub(/ \(offset [0-9]+\)$/, "")
-      print
+      if (!seen[$0]++) print
       f = 0
     }'
 }
@@ -380,6 +379,9 @@ if (( STAGE_CORE )); then
   stage_file core "$ROOT/src/macrdna_metal_hip.h"  "include/macrdna/metal_hip.h"
   stage_file core "$ROOT/src/macrdna_metal_hsa.h"  "include/macrdna/metal_hsa.h"
   stage_file core "$ROOT/src/macrdna_mlg_ext.h"    "include/macrdna/mlg_ext.h"
+  stage_file core "$ROOT/src/macrdna_discover.h"   "include/macrdna/discover.h"
+  # Zero-dependency Python discovery helper
+  stage_file core "$ROOT/scripts/macrdna_discover.py" "share/macrdna/python/macrdna_discover.py"
   # Compatibility header names referenced internally by metal.h / metal_hip.h / metal_hsa.h
   stage_file core "$ROOT/src/macrdna_metal.h"      "include/macrdna/macrdna_metal.h"
   stage_file core "$ROOT/src/macrdna_metal_ring.h" "include/macrdna/macrdna_metal_ring.h"
@@ -392,7 +394,6 @@ if (( STAGE_CORE )); then
 
   # Licenses & patches
   [[ -f "$ROOT/LICENSE" ]] && stage_file core "$ROOT/LICENSE" "share/macrdna/licenses/LICENSE"
-  [[ -f "$ROOT/THIRD_PARTY_LICENSES.md" ]] && stage_file core "$ROOT/THIRD_PARTY_LICENSES.md" "share/macrdna/licenses/THIRD_PARTY_LICENSES.md"
   if [[ -d "$ROOT/LICENSES" ]]; then
     for lf in "$ROOT/LICENSES"/*; do
       [[ -f "$lf" ]] && stage_file core "$lf" "share/macrdna/licenses/$(basename "$lf")"
@@ -434,7 +435,15 @@ if has_extra "hip"; then
     rm -rf "$PREFIX/share/macrdna/rocm-sysroot"
     mkdir -p "$PREFIX/share/macrdna/rocm-sysroot/opt"
     cp -R "$ROOT/build/rocm-sysroot/opt/rocm-7.0.0" "$PREFIX/share/macrdna/rocm-sysroot/opt/"
-    ln -sf "../../../../../bin/macrdna-hipcc" "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/bin/hipcc"
+    mkdir -p "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/bin" \
+             "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/lib"
+    ln -sf "../../../../../../bin/macrdna-hipcc" "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/bin/hipcc"
+    ln -sf "../../../../../../lib/libamdhip64.dylib" "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/lib/libamdhip64.dylib"
+    ln -sf "../../../../../../lib/libamdhip64.7.dylib" "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/lib/libamdhip64.7.dylib"
+    if [[ -e "$PREFIX/lib/libhsa-runtime64.dylib" ]]; then
+      ln -sf "../../../../../../lib/libhsa-runtime64.dylib" "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/lib/libhsa-runtime64.dylib"
+      ln -sf "../../../../../../lib/libhsa-runtime64.1.dylib" "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/lib/libhsa-runtime64.1.dylib"
+    fi
     record_file hip "share/macrdna/rocm-sysroot"
   fi
 fi
@@ -489,6 +498,13 @@ if has_extra "hsa"; then
     ln -sf "libhsa-runtime64.1.dylib" "$PREFIX/lib/libhsa-runtime64.dylib"
     record_file hsa "lib/libhsa-runtime64.1.dylib"
     record_file hsa "lib/libhsa-runtime64.dylib"
+    if [[ -d "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0" ]]; then
+      mkdir -p "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/lib"
+      ln -sf "../../../../../../lib/libhsa-runtime64.dylib" "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/lib/libhsa-runtime64.dylib"
+      ln -sf "../../../../../../lib/libhsa-runtime64.1.dylib" "$PREFIX/share/macrdna/rocm-sysroot/opt/rocm-7.0.0/lib/libhsa-runtime64.1.dylib"
+      record_file hsa "share/macrdna/rocm-sysroot/opt/rocm-7.0.0/lib/libhsa-runtime64.dylib"
+      record_file hsa "share/macrdna/rocm-sysroot/opt/rocm-7.0.0/lib/libhsa-runtime64.1.dylib"
+    fi
   fi
 fi
 
