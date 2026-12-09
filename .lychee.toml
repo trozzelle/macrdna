@@ -1,0 +1,8 @@
+offline = true
+no_progress = true
+exclude_path = [
+  "third_party",
+  "build",
+  ".superpowers",
+  ".worktrees",
+]
