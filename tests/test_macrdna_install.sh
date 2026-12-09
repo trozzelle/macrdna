@@ -735,6 +735,13 @@ if [[ -x "$ROOT/build/macrdna" ]]; then
   vk_lib="$(env -u SDL_VULKAN_LIBRARY MACRDNA_HOME="$mock_vk" "$ROOT/build/macrdna" exec vulkan -- /usr/bin/printenv SDL_VULKAN_LIBRARY)" \
     || fail "macrdna exec vulkan should succeed with a mock universal loader"
   [[ "$vk_lib" == "$mock_vk/apps/gaming/lib/libvulkan.1.dylib" ]] || fail "exec vulkan SDL_VULKAN_LIBRARY should prefer the target prefix universal loader (got '$vk_lib')"
+  mock_home="$TMP_ROOT/mock_home"
+  mkdir -p "$mock_home/.local/macrdna/apps/gaming/lib" "$mock_home/.local/macrdna/share/vulkan/icd.d"
+  : >"$mock_home/.local/macrdna/apps/gaming/lib/libvulkan.1.dylib"
+  : >"$mock_home/.local/macrdna/share/vulkan/icd.d/radeon_icd.json"
+  vk_home_lib="$(env -u SDL_VULKAN_LIBRARY -u MACRDNA_HOME HOME="$mock_home" "$ROOT/build/macrdna" exec vulkan -- /usr/bin/printenv SDL_VULKAN_LIBRARY)" \
+    || fail "macrdna exec vulkan should fall back to ~/.local/macrdna when MACRDNA_HOME is unset"
+  [[ "$vk_home_lib" == "$mock_home/.local/macrdna/apps/gaming/lib/libvulkan.1.dylib" ]] || fail "exec vulkan SDL_VULKAN_LIBRARY should resolve ~/.local/macrdna when MACRDNA_HOME is unset (got '$vk_home_lib')"
 else
   echo "    SKIP: build/macrdna not built (run: make macrdna)"
 fi

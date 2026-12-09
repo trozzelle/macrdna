@@ -201,17 +201,17 @@ int cmd_exec(const InstallPaths &paths, const std::vector<std::string> &args)
 		return 2;
 	}
 
+	/* Capture caller's MACRDNA_HOME / ~/.local/macrdna target before defaulting MACRDNA_HOME. */
+	const std::string target_prefix = (paths.mode == LayoutMode::InTree) ? target_sdk_prefix() : std::string{};
+
 	::setenv("MACRDNA_SOCKET", default_socket_path().c_str(), 0);
 	::setenv("MACRDNA_HOME", paths.root.c_str(), 0);
 
 	if (rt == "vulkan") {
 		std::string icd = find_vulkan_icd(paths);
-		if (icd.empty() && paths.mode == LayoutMode::InTree) {
-			const std::string target = target_sdk_prefix();
-			if (!target.empty() &&
-			    is_readable_regular_file(target + "/share/vulkan/icd.d/radeon_icd.json"))
-				icd = target + "/share/vulkan/icd.d/radeon_icd.json";
-		}
+		if (icd.empty() && !target_prefix.empty() &&
+		    is_readable_regular_file(target_prefix + "/share/vulkan/icd.d/radeon_icd.json"))
+			icd = target_prefix + "/share/vulkan/icd.d/radeon_icd.json";
 		if (icd.empty()) {
 			std::fprintf(stderr,
 				     "macrdna exec vulkan: Mesa RADV ICD not found.\n"
@@ -237,10 +237,9 @@ int cmd_exec(const InstallPaths &paths, const std::vector<std::string> &args)
 			};
 			add_loader_dir(paths.root, "/apps/gaming/lib/libvulkan.1.dylib");
 			add_loader_dir(paths.lib_dir, "/libvulkan.1.dylib");
-			if (paths.mode == LayoutMode::InTree) {
-				const std::string target = target_sdk_prefix();
-				add_loader_dir(target, "/apps/gaming/lib/libvulkan.1.dylib");
-				add_loader_dir(target, "/lib/libvulkan.1.dylib");
+			if (!target_prefix.empty()) {
+				add_loader_dir(target_prefix, "/apps/gaming/lib/libvulkan.1.dylib");
+				add_loader_dir(target_prefix, "/lib/libvulkan.1.dylib");
 			}
 			loader_candidates.push_back("/opt/homebrew/lib/libvulkan.1.dylib");
 			loader_candidates.push_back("/usr/local/lib/libvulkan.1.dylib");
