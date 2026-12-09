@@ -528,7 +528,7 @@ bool is_desktop_invocation(const std::vector<std::string> &args)
 {
 	for (size_t i = 0u; i < args.size(); ++i) {
 		const std::string &a = args[i];
-		if (a == "--socket") {
+		if (a == "--socket" || a == "--connector" || a == "--poll-ms") {
 			++i;
 			continue;
 		}
@@ -554,8 +554,8 @@ int parse_desktop_args(const std::vector<std::string> &args, DesktopCliArgs &out
 		} else if (a == "--foreground") {
 			out.foreground = true;
 		} else if (a == "--socket") {
-			if (i + 1u >= args.size() || args[i + 1u].empty()) {
-				err = "--socket requires a non-empty path";
+			if (i + 1u >= args.size() || args[i + 1u].empty() || args[i + 1u][0] == '-') {
+				err = "--socket requires a path";
 				return -EINVAL;
 			}
 			out.socket_path = args[++i];
@@ -614,8 +614,9 @@ int parse_desktop_args(const std::vector<std::string> &args, DesktopCliArgs &out
 	return 0;
 }
 
-void print_desktop_status(const InstallPaths &paths, bool json_out)
+void print_desktop_status(const InstallPaths &raw_paths, bool json_out)
 {
+	const InstallPaths paths = resolve_stable_service_paths(raw_paths);
 	const std::string label     = display_agent_service_label();
 	const std::string agent_bin = find_libexec_binary(paths, "macrdna-display-agent");
 	const bool loaded           = is_managed_service_loaded(label);
@@ -632,11 +633,12 @@ void print_desktop_status(const InstallPaths &paths, bool json_out)
 	}
 	std::printf("Desktop mirror: %s (%s %s)\n", loaded ? "on" : "off", label.c_str(),
 		    loaded ? "loaded" : "not loaded");
-	std::printf("Display agent:  %s%s\n", agent_bin.c_str(), installed ? "" : " (not found; run: make display-agent)");
+	std::printf("Display agent:  %s%s\n", agent_bin.c_str(), installed ? "" : (std::string(" (not found; ") + display_agent_missing_hint(paths) + ")").c_str());
 }
 
-int cmd_display_desktop(const InstallPaths &paths, const std::vector<std::string> &args)
+int cmd_display_desktop(const InstallPaths &raw_paths, const std::vector<std::string> &args)
 {
+	const InstallPaths paths = resolve_stable_service_paths(raw_paths);
 	DesktopCliArgs d;
 	std::string err;
 	if (parse_desktop_args(args, d, err) != 0) {
@@ -666,8 +668,8 @@ int cmd_display_desktop(const InstallPaths &paths, const std::vector<std::string
 	const std::string agent_bin = find_libexec_binary(paths, "macrdna-display-agent");
 	if (::access(agent_bin.c_str(), X_OK) != 0) {
 		std::fprintf(stderr,
-			     "macrdna display desktop: macrdna-display-agent not found at %s (build with: make display-agent)\n",
-			     agent_bin.c_str());
+			     "macrdna display desktop: macrdna-display-agent not found at %s (%s)\n",
+			     agent_bin.c_str(), display_agent_missing_hint(paths));
 		return 1;
 	}
 

@@ -103,6 +103,9 @@ int start_managed_service(const std::string &label);
  * with err describing the failure.
  */
 const char *display_agent_service_label();
+
+/* Remediation text for a missing macrdna-display-agent, by layout mode. */
+const char *display_agent_missing_hint(const InstallPaths &paths);
 int enable_display_agent_service(const InstallPaths &paths,
 				 const std::string &socket_path,
 				 const std::string &connector,

@@ -1082,6 +1082,13 @@ static void test_cmd_display_desktop()
 		assert(r.out.empty());
 	}
 
+	/* value-taking options before the positional still route to desktop */
+	r = run_display_args({"--connector", "DP-1", "desktop", "status", "--json"});
+	assert(r.rc == 0 && r.err.empty());
+	assert(field(parse_json(r.out), "service").as_string() == "com.macrdna.display-agent");
+	r = run_display_args({"--socket", "--foreground", "desktop", "on"});
+	assert(r.rc == 2 && contains(r.err, "--socket requires a path") && r.out.empty());
+
 	/* a missing agent binary is reported before any LaunchAgent is written */
 	r = run_display_args({"desktop", "on", "--connector", "DP-1", "--poll-ms", "50"});
 	assert(r.rc == 1 && contains(r.err, "macrdna-display-agent not found"));

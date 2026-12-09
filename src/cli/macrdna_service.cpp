@@ -1086,9 +1086,8 @@ int cmd_service(const InstallPaths &paths, const std::vector<std::string> &args)
 			const std::string agent_bin = find_libexec_binary(paths, "macrdna-display-agent");
 			if (::access(agent_bin.c_str(), X_OK) != 0) {
 				std::fprintf(stderr,
-					     "macrdna service install: macrdna-display-agent not found at %s "
-					     "(build with: make display-agent)\n",
-					     agent_bin.c_str());
+					     "macrdna service install: macrdna-display-agent not found at %s (%s)\n",
+					     agent_bin.c_str(), display_agent_missing_hint(paths));
 				return 1;
 			}
 		}
@@ -1321,6 +1320,13 @@ bool is_valid_display_connector(std::string_view connector)
 			return false;
 	}
 	return true;
+}
+
+const char *display_agent_missing_hint(const InstallPaths &paths)
+{
+	return paths.mode == LayoutMode::InTree
+		       ? "build with: make display-agent"
+		       : "reinstall macrdna to restore libexec/macrdna/macrdna-display-agent";
 }
 
 const char *display_agent_service_label()
