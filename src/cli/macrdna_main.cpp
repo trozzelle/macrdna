@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
 
@@ -38,6 +39,29 @@
 
 namespace macrdna::cli {
 namespace {
+
+bool is_readable_regular_file(const std::string &p)
+{
+	struct stat st;
+	return !p.empty() && ::stat(p.c_str(), &st) == 0 && S_ISREG(st.st_mode) &&
+	       ::access(p.c_str(), R_OK) == 0;
+}
+
+/*
+ * SDK prefix that `macrdna runtime install` / `macrdna app install` target when
+ * running from a source tree: $MACRDNA_HOME, else $HOME/.local/macrdna.
+ * Empty when neither is available.
+ */
+std::string target_sdk_prefix()
+{
+	const char *home_override = std::getenv("MACRDNA_HOME");
+	if (home_override && home_override[0] != '\0')
+		return home_override;
+	const char *home = std::getenv("HOME");
+	if (home && home[0] != '\0')
+		return std::string(home) + "/.local/macrdna";
+	return {};
+}
 
 void print_usage()
 {
@@ -182,6 +206,12 @@ int cmd_exec(const InstallPaths &paths, const std::vector<std::string> &args)
 
 	if (rt == "vulkan") {
 		std::string icd = find_vulkan_icd(paths);
+		if (icd.empty() && paths.mode == LayoutMode::InTree) {
+			const std::string target = target_sdk_prefix();
+			if (!target.empty() &&
+			    is_readable_regular_file(target + "/share/vulkan/icd.d/radeon_icd.json"))
+				icd = target + "/share/vulkan/icd.d/radeon_icd.json";
+		}
 		if (icd.empty()) {
 			std::fprintf(stderr,
 				     "macrdna exec vulkan: Mesa RADV ICD not found.\n"
@@ -200,14 +230,22 @@ int cmd_exec(const InstallPaths &paths, const std::vector<std::string> &args)
 		 * recipe so Rosetta 2 and Wine x86_64 processes load the same library.
 		 */
 		if (!std::getenv("SDL_VULKAN_LIBRARY")) {
-			const std::string loader_candidates[] = {
-				paths.root + "/apps/gaming/lib/libvulkan.1.dylib",
-				paths.lib_dir + "/libvulkan.1.dylib",
-				"/opt/homebrew/lib/libvulkan.1.dylib",
-				"/usr/local/lib/libvulkan.1.dylib",
+			std::vector<std::string> loader_candidates;
+			auto add_loader_dir = [&](const std::string &dir, const char *rel) {
+				if (!dir.empty())
+					loader_candidates.push_back(dir + rel);
 			};
+			add_loader_dir(paths.root, "/apps/gaming/lib/libvulkan.1.dylib");
+			add_loader_dir(paths.lib_dir, "/libvulkan.1.dylib");
+			if (paths.mode == LayoutMode::InTree) {
+				const std::string target = target_sdk_prefix();
+				add_loader_dir(target, "/apps/gaming/lib/libvulkan.1.dylib");
+				add_loader_dir(target, "/lib/libvulkan.1.dylib");
+			}
+			loader_candidates.push_back("/opt/homebrew/lib/libvulkan.1.dylib");
+			loader_candidates.push_back("/usr/local/lib/libvulkan.1.dylib");
 			for (const std::string &cand : loader_candidates) {
-				if (::access(cand.c_str(), R_OK) == 0) {
+				if (is_readable_regular_file(cand)) {
 					::setenv("SDL_VULKAN_LIBRARY", cand.c_str(), 0);
 					break;
 				}
@@ -298,7 +336,12 @@ int cmd_gaming(const InstallPaths &paths, const std::vector<std::string> &args)
 			std::fprintf(stderr, "macrdna gaming: bottle helper not found: %s\n", script.c_str());
 			return 1;
 		}
-		std::vector<std::string> bash_args = {script, "--prefix", paths.root};
+		std::vector<std::string> bash_args = {script};
+		if (paths.mode == LayoutMode::Installed) {
+			::setenv("MACRDNA_HOME", paths.root.c_str(), 0);
+			bash_args.push_back("--prefix");
+			bash_args.push_back(paths.root);
+		}
 		bash_args.insert(bash_args.end(), rest.begin(), rest.end());
 		return exec_binary("/bin/bash", bash_args);
 	}

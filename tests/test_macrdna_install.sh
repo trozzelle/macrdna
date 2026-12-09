@@ -709,6 +709,36 @@ if bash "$ROOT/scripts/build-pkg.sh" --archive "$PKG_ARCHIVE" --version "0.1.0" 
   fail "build-pkg.sh must reject nonexistent --keychain"
 fi
 
+# 11d. Offline CLI coverage for --universal, `gaming`, and universal Vulkan loader selection
+echo "  [11d] testing macrdna CLI: runtime install --universal, gaming, exec vulkan loader"
+if [[ -x "$ROOT/build/macrdna" ]]; then
+  "$ROOT/build/macrdna" runtime install --help 2>&1 | grep -q -- "--universal" || fail "macrdna runtime install --help missing --universal"
+  set +e
+  universal_hip_err="$("$ROOT/build/macrdna" runtime install hip --universal 2>&1)"
+  universal_hip_rc=$?
+  set -e
+  [[ "$universal_hip_rc" -eq 2 ]] || fail "macrdna runtime install hip --universal should exit 2 (got $universal_hip_rc)"
+  grep -q -- "--universal only applies to the 'radv' runtime" <<<"$universal_hip_err" || fail "macrdna runtime install hip --universal missing clear error"
+  gaming_help="$("$ROOT/build/macrdna" gaming --help 2>&1)" || fail "macrdna gaming --help should exit 0"
+  for word in install bottle run; do
+    grep -q -- "$word" <<<"$gaming_help" || fail "macrdna gaming --help missing '$word'"
+  done
+  set +e
+  "$ROOT/build/macrdna" gaming bogus >/dev/null 2>&1
+  gaming_bogus_rc=$?
+  set -e
+  [[ "$gaming_bogus_rc" -eq 2 ]] || fail "macrdna gaming bogus should exit 2 (got $gaming_bogus_rc)"
+  mock_vk="$TMP_ROOT/mock_vk"
+  mkdir -p "$mock_vk/apps/gaming/lib" "$mock_vk/share/vulkan/icd.d"
+  : >"$mock_vk/apps/gaming/lib/libvulkan.1.dylib"
+  : >"$mock_vk/share/vulkan/icd.d/radeon_icd.json"
+  vk_lib="$(env -u SDL_VULKAN_LIBRARY MACRDNA_HOME="$mock_vk" "$ROOT/build/macrdna" exec vulkan -- /usr/bin/printenv SDL_VULKAN_LIBRARY)" \
+    || fail "macrdna exec vulkan should succeed with a mock universal loader"
+  [[ "$vk_lib" == "$mock_vk/apps/gaming/lib/libvulkan.1.dylib" ]] || fail "exec vulkan SDL_VULKAN_LIBRARY should prefer the target prefix universal loader (got '$vk_lib')"
+else
+  echo "    SKIP: build/macrdna not built (run: make macrdna)"
+fi
+
 # 12. Repository hygiene for the installer, packaging, and documentation files
 echo "  [12/12] checking installer, packaging, and docs for stray branding or local paths"
 LEGACY="cin""der"
