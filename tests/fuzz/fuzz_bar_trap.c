@@ -17,7 +17,7 @@ struct fuzz_mmio_ctx {
 };
 
 static int fuzz_mmio_rw(void *ctx_ptr, uint32_t bar, uint64_t offset, uint32_t width, bool is_write,
-			uint64_t *val)
+                        uint64_t *val)
 {
 	struct fuzz_mmio_ctx *ctx = (struct fuzz_mmio_ctx *)ctx_ptr;
 	(void)bar;
@@ -73,7 +73,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
 	struct macrdna_arm64_state orig = st;
 	bool ok = macrdna_bar_emulate_insn_bounded(insn, bar, offset, max_bytes, &st, fuzz_mmio_rw,
-						   &mmio_ctx);
+	                                           &mmio_ctx);
 	if (!ok) {
 		if (memcmp(&st, &orig, sizeof(st)) != 0)
 			abort();

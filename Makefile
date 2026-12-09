@@ -725,7 +725,9 @@ format:
 		if ! git rev-parse --verify "$$base^{commit}" >/dev/null 2>&1; then \
 			echo "==> git-clang-format skipped (base ref '$$base' unavailable)"; \
 		else \
-			"$(GIT_CLANG_FORMAT)" --binary "$(CLANG_FORMAT)" --force --extensions "$(FORMAT_CPP_EXTS)" "$$base" -- $(FORMAT_CPP_PATHS); \
+			rc=0; \
+			"$(GIT_CLANG_FORMAT)" --binary "$(CLANG_FORMAT)" --force --extensions "$(FORMAT_CPP_EXTS)" "$$base" -- $(FORMAT_CPP_PATHS) || rc=$$?; \
+			[ $$rc -eq 0 ] || [ $$rc -eq 1 ] || exit $$rc; \
 		fi; \
 	fi
 	@if command -v "$(RUFF)" >/dev/null 2>&1; then \

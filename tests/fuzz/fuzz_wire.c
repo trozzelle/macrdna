@@ -13,7 +13,7 @@
 #include <unistd.h>
 
 static int fake_va_to_slab(void *ctx, const void *va, uint32_t *slab_id_out, uint64_t *slab_off_out,
-			   uint64_t *slab_rem_out)
+                           uint64_t *slab_rem_out)
 {
 	(void)ctx;
 	uintptr_t addr = (uintptr_t)va;
@@ -32,7 +32,7 @@ static int fake_slab_fd(void *ctx, uint32_t slab_id, size_t *slab_size_out)
 }
 
 static void fuzz_on_request(struct macrdna_peer *peer, const struct macrdna_msg_hdr *hdr,
-			    const uint8_t *payload, void *user_ctx)
+                            const uint8_t *payload, void *user_ctx)
 {
 	(void)peer;
 	(void)user_ctx;
