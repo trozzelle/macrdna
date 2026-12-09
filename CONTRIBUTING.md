@@ -25,9 +25,13 @@ make test-asan                              # ASan/UBSan offline suite (no GPU n
 bash tests/test_sdk_consumer.sh             # relocatable prefix, pkg-config, CMake consumers
 make test-macrdna-install                   # installer, packaging, and release tooling
 bash tests/test_recipes_offline.sh          # recipe contracts
+make lint                                   # shellcheck, ruff, and actionlint
+make format-check                           # clang-format (changed C/C++ lines) and ruff format
 ```
 
-The first build fetches the pinned `third_party/mac_linuxgpu` checkout. CI runs exactly these steps on `macos-15`.
+The first build fetches the pinned `third_party/mac_linuxgpu` checkout. CI runs the build and test steps on `macos-15`, and `make lint` + `make format-check` on `ubuntu-24.04`.
+
+To run the local lint and format targets (`make lint`, `make format`, `make format-check`), install `shellcheck`, `actionlint`, `ruff`, and `clang-format` (included with Homebrew `llvm@22` or `clang-format`).
 
 `packaging/homebrew/macrdna.rb.in` is the Homebrew formula template; release tooling renders `macrdna.rb` with `scripts/render-homebrew-formula.sh`.
 

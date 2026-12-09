@@ -66,6 +66,7 @@ for app in "${APPS[@]}"; do
   else
     ok "$app/install.sh never reads the MacRDNA build or source tree"
   fi
+  # shellcheck disable=SC2016
   if grep -q 'apps/\$APP/bin' "$RECIPES/$app/install.sh" && grep -q 'macrdna.* exec ' "$RECIPES/$app/run.sh"; then
     ok "$app recipe installs under apps/<app>/bin and runs through macrdna exec"
   else
@@ -81,11 +82,21 @@ path_hits="$(grep -rnIE '/Users/|/home/[a-z]' "$RECIPES" || true)"
 if [[ -z "$path_hits" ]]; then ok "no local machine paths in recipes/"; else bad "no local machine paths in recipes/" "$path_hits"; fi
 
 # --- 3. Pins and bundled patches ---------------------------------------------------
-grep -q "$LLAMA_COMMIT" "$RECIPES/llama/install.sh" && grep -q 'UPSTREAM_TAG="b11379"' "$RECIPES/llama/install.sh" &&
-  ok "llama pins b11379 ($LLAMA_COMMIT)" || bad "llama pins b11379 ($LLAMA_COMMIT)"
-grep -q "$SD_COMMIT" "$RECIPES/sd/install.sh" && ok "sd pins $SD_COMMIT" || bad "sd pins $SD_COMMIT"
-grep -q "$LOOM_COMMIT" "$RECIPES/loom/install.sh" && grep -q 'PNPM_VERSION="10.30.3"' "$RECIPES/loom/install.sh" &&
-  ok "loom pins hrx-system $LOOM_COMMIT and pnpm@10.30.3" || bad "loom pins hrx-system $LOOM_COMMIT and pnpm@10.30.3"
+if grep -q "$LLAMA_COMMIT" "$RECIPES/llama/install.sh" && grep -q 'UPSTREAM_TAG="b11379"' "$RECIPES/llama/install.sh"; then
+  ok "llama pins b11379 ($LLAMA_COMMIT)"
+else
+  bad "llama pins b11379 ($LLAMA_COMMIT)"
+fi
+if grep -q "$SD_COMMIT" "$RECIPES/sd/install.sh"; then
+  ok "sd pins $SD_COMMIT"
+else
+  bad "sd pins $SD_COMMIT"
+fi
+if grep -q "$LOOM_COMMIT" "$RECIPES/loom/install.sh" && grep -q 'PNPM_VERSION="10.30.3"' "$RECIPES/loom/install.sh"; then
+  ok "loom pins hrx-system $LOOM_COMMIT and pnpm@10.30.3"
+else
+  bad "loom pins hrx-system $LOOM_COMMIT and pnpm@10.30.3"
+fi
 check "llama bundles patches/sched-staged-inputs.patch" test -s "$RECIPES/llama/patches/sched-staged-inputs.patch"
 check "macOS arm64 hrx-system patch is available to the loom recipe" test -s "$ROOT/patches/hrx-system/macrdna-macos-arm64.patch"
 
