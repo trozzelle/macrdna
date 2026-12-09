@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
 
@@ -38,6 +39,29 @@
 
 namespace macrdna::cli {
 namespace {
+
+bool is_readable_regular_file(const std::string &p)
+{
+	struct stat st;
+	return !p.empty() && ::stat(p.c_str(), &st) == 0 && S_ISREG(st.st_mode) &&
+	       ::access(p.c_str(), R_OK) == 0;
+}
+
+/*
+ * SDK prefix that `macrdna runtime install` / `macrdna app install` target when
+ * running from a source tree: $MACRDNA_HOME, else $HOME/.local/macrdna.
+ * Empty when neither is available.
+ */
+std::string target_sdk_prefix()
+{
+	const char *home_override = std::getenv("MACRDNA_HOME");
+	if (home_override && home_override[0] != '\0')
+		return home_override;
+	const char *home = std::getenv("HOME");
+	if (home && home[0] != '\0')
+		return std::string(home) + "/.local/macrdna";
+	return {};
+}
 
 void print_usage()
 {
@@ -69,6 +93,8 @@ void print_usage()
 		"Opt-In App Recipes:\n"
 		"  app     <list|install|run|serve|bench|remove> <llama|sd|loom|gaming> [args...]\n"
 		"                                 Install and run isolated apps on top of the SDK prefix\n"
+		"  gaming  <install|bottle|run> [args...]\n"
+		"                                 Shortcut for the gaming recipe (install, CrossOver bottles, run)\n"
 		"\n"
 		"Info:\n"
 		"  version [--json]               Print version, build ID, install prefix, and installed runtimes\n"
@@ -175,11 +201,17 @@ int cmd_exec(const InstallPaths &paths, const std::vector<std::string> &args)
 		return 2;
 	}
 
+	/* Capture caller's MACRDNA_HOME / ~/.local/macrdna target before defaulting MACRDNA_HOME. */
+	const std::string target_prefix = (paths.mode == LayoutMode::InTree) ? target_sdk_prefix() : std::string{};
+
 	::setenv("MACRDNA_SOCKET", default_socket_path().c_str(), 0);
 	::setenv("MACRDNA_HOME", paths.root.c_str(), 0);
 
 	if (rt == "vulkan") {
 		std::string icd = find_vulkan_icd(paths);
+		if (icd.empty() && !target_prefix.empty() &&
+		    is_readable_regular_file(target_prefix + "/share/vulkan/icd.d/radeon_icd.json"))
+			icd = target_prefix + "/share/vulkan/icd.d/radeon_icd.json";
 		if (icd.empty()) {
 			std::fprintf(stderr,
 				     "macrdna exec vulkan: Mesa RADV ICD not found.\n"
@@ -192,15 +224,28 @@ int cmd_exec(const InstallPaths &paths, const std::vector<std::string> &args)
 			::setenv("MLG_WSI_OUTPUT", wsi_output.c_str(), 1);
 		if (!wsi_mode.empty())
 			::setenv("MLG_WSI_MODE", wsi_mode.c_str(), 1);
-		/* Point SDL2/SDL3 apps at the Khronos Vulkan loader so bundled MoltenVK is bypassed. */
+		/*
+		 * Point SDL2/SDL3 apps at the Khronos Vulkan loader so bundled MoltenVK is
+		 * bypassed. Prefer the universal arm64 + x86_64 loader staged by the gaming
+		 * recipe so Rosetta 2 and Wine x86_64 processes load the same library.
+		 */
 		if (!std::getenv("SDL_VULKAN_LIBRARY")) {
-			static const char *const kLoaderCandidates[] = {
-				"/opt/homebrew/lib/libvulkan.1.dylib",
-				"/usr/local/lib/libvulkan.1.dylib",
+			std::vector<std::string> loader_candidates;
+			auto add_loader_dir = [&](const std::string &dir, const char *rel) {
+				if (!dir.empty())
+					loader_candidates.push_back(dir + rel);
 			};
-			for (const char *cand : kLoaderCandidates) {
-				if (::access(cand, R_OK) == 0) {
-					::setenv("SDL_VULKAN_LIBRARY", cand, 0);
+			add_loader_dir(paths.root, "/apps/gaming/lib/libvulkan.1.dylib");
+			add_loader_dir(paths.lib_dir, "/libvulkan.1.dylib");
+			if (!target_prefix.empty()) {
+				add_loader_dir(target_prefix, "/apps/gaming/lib/libvulkan.1.dylib");
+				add_loader_dir(target_prefix, "/lib/libvulkan.1.dylib");
+			}
+			loader_candidates.push_back("/opt/homebrew/lib/libvulkan.1.dylib");
+			loader_candidates.push_back("/usr/local/lib/libvulkan.1.dylib");
+			for (const std::string &cand : loader_candidates) {
+				if (is_readable_regular_file(cand)) {
+					::setenv("SDL_VULKAN_LIBRARY", cand.c_str(), 0);
 					break;
 				}
 			}
@@ -250,6 +295,58 @@ int cmd_exec(const InstallPaths &paths, const std::vector<std::string> &args)
 	std::fprintf(stderr, "macrdna exec: failed to exec %s: %s\n",
 		     cargv[0], std::strerror(errno));
 	return 127;
+}
+
+void print_gaming_usage(std::FILE *out)
+{
+	std::fprintf(out,
+		"Usage: macrdna gaming <command> [args...]\n"
+		"\n"
+		"Commands:\n"
+		"  install [args...]                         Install the gaming recipe (same as: macrdna app install gaming)\n"
+		"  bottle <list|status|enable|disable> ...   Manage CrossOver bottles for RADV Vulkan games\n"
+		"  run [args...]                             Run a command with the gaming environment (same as: macrdna app run gaming)\n"
+		"\n"
+		"Run `macrdna gaming <command> --help` for command-specific options.\n");
+}
+
+int cmd_gaming(const InstallPaths &paths, const std::vector<std::string> &args)
+{
+	if (args.empty() || args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
+		print_gaming_usage(stdout);
+		return 0;
+	}
+	const std::string &sub = args[0];
+	std::vector<std::string> rest(args.begin() + 1, args.end());
+	if (sub == "install" || sub == "run") {
+		std::vector<std::string> app_args = {sub, "gaming"};
+		app_args.insert(app_args.end(), rest.begin(), rest.end());
+		return cmd_app(paths, app_args);
+	}
+	if (sub == "bottle") {
+		const std::string recipe_dir = find_app_recipe_dir(paths, "gaming");
+		if (recipe_dir.empty()) {
+			std::fprintf(stderr, "macrdna gaming: gaming recipe directory not found under %s\n",
+				     paths.root.c_str());
+			return 1;
+		}
+		const std::string script = recipe_dir + "/bottle.sh";
+		if (::access(script.c_str(), R_OK) != 0) {
+			std::fprintf(stderr, "macrdna gaming: bottle helper not found: %s\n", script.c_str());
+			return 1;
+		}
+		std::vector<std::string> bash_args = {script};
+		if (paths.mode == LayoutMode::Installed) {
+			::setenv("MACRDNA_HOME", paths.root.c_str(), 0);
+			bash_args.push_back("--prefix");
+			bash_args.push_back(paths.root);
+		}
+		bash_args.insert(bash_args.end(), rest.begin(), rest.end());
+		return exec_binary("/bin/bash", bash_args);
+	}
+	std::fprintf(stderr, "macrdna gaming: unknown command '%s'\n", sub.c_str());
+	print_gaming_usage(stderr);
+	return 2;
 }
 
 int cmd_version(const InstallPaths &paths, const std::vector<std::string> &args)
@@ -331,6 +428,8 @@ int run_cli(int argc, char **argv)
 		return cmd_sdk(paths, args);
 	if (cmd == "app")
 		return cmd_app(paths, args);
+	if (cmd == "gaming")
+		return cmd_gaming(paths, args);
 
 	std::fprintf(stderr, "macrdna: unknown command '%s' (run `macrdna --help`)\n", cmd.c_str());
 	return 2;

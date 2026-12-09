@@ -19,6 +19,7 @@ NO_SYMLINK=0
 WITH_HIP=1
 WITH_RADV=1
 WITH_HSA=1
+RADV_UNIVERSAL=0
 NO_DEPS=0
 DRY_RUN=0
 STAGE_EXISTING=0
@@ -57,6 +58,7 @@ Options:
   --with-hip        Include HIP 7 (default)
   --with-radv       Include RADV Vulkan (default)
   --with-hsa        Include HSA runtime (default)
+  --radv-universal  Build RADV as universal arm64 + x86_64 libraries (Rosetta 2, CrossOver, Wine)
   --no-deps         Skip automatic prerequisite installation (CLT, Homebrew, TinyGPU.app)
   --stage-existing  Stage already-built artifacts from build/ without rebuilding
   --no-register     Skip post-install 'macrdna sdk register' (Vulkan ICD & sdk.json)
@@ -83,6 +85,7 @@ while [[ $# -gt 0 ]]; do
     --with-radv)      WITH_RADV=1; shift ;;
     --no-hsa)         WITH_HSA=0; shift ;;
     --with-hsa)       WITH_HSA=1; shift ;;
+    --radv-universal) RADV_UNIVERSAL=1; shift ;;
     --no-deps)        NO_DEPS=1; shift ;;
     --stage-existing) STAGE_EXISTING=1; shift ;;
     --no-register)    REGISTER=0; shift ;;
@@ -91,6 +94,11 @@ while [[ $# -gt 0 ]]; do
     *)                die "unknown option: $1" ;;
   esac
 done
+
+if (( RADV_UNIVERSAL && WITH_RADV == 0 )); then
+  printf 'install.sh: error: --radv-universal needs the radv runtime (drop --no-radv)\n' >&2
+  exit 2
+fi
 
 # Ensure Homebrew is on PATH if already installed.
 if [[ -x "/opt/homebrew/bin/brew" ]]; then
@@ -135,6 +143,7 @@ INSTALL_PREFIX_ARGS=(--prefix "$PREFIX" --bin-dir "$BIN_DIR")
 (( WITH_HIP == 0 ))  && INSTALL_PREFIX_ARGS+=(--no-hip)
 (( WITH_RADV == 0 )) && INSTALL_PREFIX_ARGS+=(--no-radv)
 (( WITH_HSA == 0 ))  && INSTALL_PREFIX_ARGS+=(--no-hsa)
+(( RADV_UNIVERSAL )) && INSTALL_PREFIX_ARGS+=(--radv-universal)
 (( NO_DEPS ))        && INSTALL_PREFIX_ARGS+=(--no-deps)
 (( STAGE_EXISTING )) && INSTALL_PREFIX_ARGS+=(--stage-existing)
 
@@ -161,6 +170,9 @@ if (( DRY_RUN )); then
     echo "  Runtimes:   ${RUNTIMES[*]}"
   else
     echo "  Runtimes:   none"
+  fi
+  if (( RADV_UNIVERSAL )); then
+    echo "  RADV:       universal arm64 + x86_64 (--radv-universal)"
   fi
   if (( NO_DEPS )); then
     echo "  Prereqs:    skipped (--no-deps)"

@@ -75,6 +75,17 @@ bash "$ROOT/install.sh" --help | grep -q -- "--with-hsa" || fail "install.sh --h
 bash "$ROOT/install.sh" --help | grep -q -- "--no-register" || fail "install.sh --help missing --no-register"
 dry_noreg="$(bash "$ROOT/install.sh" --dry-run --no-register)"
 grep -q "skipped (--no-register)" <<<"$dry_noreg" || fail "install.sh --no-register not honored in dry-run"
+dry_universal="$(bash "$ROOT/install.sh" --dry-run --radv-universal)"
+grep -q -- "--radv-universal" <<<"$dry_universal" || fail "--radv-universal not forwarded to install-prefix.sh"
+bash "$ROOT/install.sh" --help | grep -q -- "--radv-universal" || fail "install.sh --help missing --radv-universal"
+dry_default_args="$(grep "Stage cmd:" <<<"$dry_default")"
+if grep -q -- "--radv-universal" <<<"$dry_default_args"; then fail "default dry-run must not forward --radv-universal"; fi
+set +e
+universal_err="$(bash "$ROOT/install.sh" --dry-run --no-radv --radv-universal 2>&1)"
+universal_rc=$?
+set -e
+[[ "$universal_rc" -eq 2 ]] || fail "--no-radv --radv-universal should exit 2 (got $universal_rc)"
+grep -q -- "--radv-universal needs the radv runtime" <<<"$universal_err" || fail "--no-radv --radv-universal missing clear error"
 if bash "$ROOT/install.sh" --bogus >/dev/null 2>&1; then fail "install.sh should reject unknown options"; fi
 if bash "$ROOT/install.sh" --prefix >/dev/null 2>&1; then fail "install.sh should reject --prefix without a value"; fi
 
@@ -696,6 +707,43 @@ if bash "$ROOT/scripts/build-pkg.sh" --archive "$PKG_ARCHIVE" --version "0.1.0" 
 fi
 if bash "$ROOT/scripts/build-pkg.sh" --archive "$PKG_ARCHIVE" --version "0.1.0" --output "$TMP_ROOT/bad.pkg" --sign-identity "Developer ID Installer: Test" --keychain "$TMP_ROOT/nonexistent.keychain-db" >/dev/null 2>&1; then
   fail "build-pkg.sh must reject nonexistent --keychain"
+fi
+
+# 11d. Offline CLI coverage for --universal, `gaming`, and universal Vulkan loader selection
+echo "  [11d] testing macrdna CLI: runtime install --universal, gaming, exec vulkan loader"
+if [[ -x "$ROOT/build/macrdna" ]]; then
+  "$ROOT/build/macrdna" runtime install --help 2>&1 | grep -q -- "--universal" || fail "macrdna runtime install --help missing --universal"
+  set +e
+  universal_hip_err="$("$ROOT/build/macrdna" runtime install hip --universal 2>&1)"
+  universal_hip_rc=$?
+  set -e
+  [[ "$universal_hip_rc" -eq 2 ]] || fail "macrdna runtime install hip --universal should exit 2 (got $universal_hip_rc)"
+  grep -q -- "--universal only applies to the 'radv' runtime" <<<"$universal_hip_err" || fail "macrdna runtime install hip --universal missing clear error"
+  gaming_help="$("$ROOT/build/macrdna" gaming --help 2>&1)" || fail "macrdna gaming --help should exit 0"
+  for word in install bottle run; do
+    grep -q -- "$word" <<<"$gaming_help" || fail "macrdna gaming --help missing '$word'"
+  done
+  set +e
+  "$ROOT/build/macrdna" gaming bogus >/dev/null 2>&1
+  gaming_bogus_rc=$?
+  set -e
+  [[ "$gaming_bogus_rc" -eq 2 ]] || fail "macrdna gaming bogus should exit 2 (got $gaming_bogus_rc)"
+  mock_vk="$TMP_ROOT/mock_vk"
+  mkdir -p "$mock_vk/apps/gaming/lib" "$mock_vk/share/vulkan/icd.d"
+  : >"$mock_vk/apps/gaming/lib/libvulkan.1.dylib"
+  : >"$mock_vk/share/vulkan/icd.d/radeon_icd.json"
+  vk_lib="$(env -u SDL_VULKAN_LIBRARY MACRDNA_HOME="$mock_vk" "$ROOT/build/macrdna" exec vulkan -- /usr/bin/printenv SDL_VULKAN_LIBRARY)" \
+    || fail "macrdna exec vulkan should succeed with a mock universal loader"
+  [[ "$vk_lib" == "$mock_vk/apps/gaming/lib/libvulkan.1.dylib" ]] || fail "exec vulkan SDL_VULKAN_LIBRARY should prefer the target prefix universal loader (got '$vk_lib')"
+  mock_home="$TMP_ROOT/mock_home"
+  mkdir -p "$mock_home/.local/macrdna/apps/gaming/lib" "$mock_home/.local/macrdna/share/vulkan/icd.d"
+  : >"$mock_home/.local/macrdna/apps/gaming/lib/libvulkan.1.dylib"
+  : >"$mock_home/.local/macrdna/share/vulkan/icd.d/radeon_icd.json"
+  vk_home_lib="$(env -u SDL_VULKAN_LIBRARY -u MACRDNA_HOME HOME="$mock_home" "$ROOT/build/macrdna" exec vulkan -- /usr/bin/printenv SDL_VULKAN_LIBRARY)" \
+    || fail "macrdna exec vulkan should fall back to ~/.local/macrdna when MACRDNA_HOME is unset"
+  [[ "$vk_home_lib" == "$mock_home/.local/macrdna/apps/gaming/lib/libvulkan.1.dylib" ]] || fail "exec vulkan SDL_VULKAN_LIBRARY should resolve ~/.local/macrdna when MACRDNA_HOME is unset (got '$vk_home_lib')"
+else
+  echo "    SKIP: build/macrdna not built (run: make macrdna)"
 fi
 
 # 12. Repository hygiene for the installer, packaging, and documentation files
