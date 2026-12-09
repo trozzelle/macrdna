@@ -137,7 +137,11 @@ def _read_small_file(path: str) -> Optional[str]:
         return None
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size > MAX_CONFIG_BYTES:
+        if (
+            not stat.S_ISREG(st.st_mode)
+            or st.st_size <= 0
+            or st.st_size > MAX_CONFIG_BYTES
+        ):
             return None
         chunks = []
         total = 0
@@ -208,7 +212,9 @@ def _build_install(
         if vraw:
             version = vraw.strip()
 
-    sock = cfg_socket if (cfg_socket and _is_safe_abs_path(cfg_socket)) else DEFAULT_SOCKET
+    sock = (
+        cfg_socket if (cfg_socket and _is_safe_abs_path(cfg_socket)) else DEFAULT_SOCKET
+    )
     vk_icd = opt_file("share/vulkan/icd.d/radeon_icd.json")
     rocm_path = opt_dir("share/macrdna/rocm-sysroot/opt/rocm-7.0.0")
     hipcc = opt_file("bin/macrdna-hipcc")
@@ -389,7 +395,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"prefix:        {inst.prefix} ({inst.source})")
         if inst.version:
             print(f"version:       {inst.version}")
-        print(f"socket:        {inst.socket_path} ({'online' if online else 'offline'})")
+        print(
+            f"socket:        {inst.socket_path} ({'online' if online else 'offline'})"
+        )
         if inst.vk_icd:
             print(f"vk_icd:        {inst.vk_icd}")
         if inst.rocm_path:

@@ -260,6 +260,7 @@ if [ "$NO_SYMLINK" -eq 0 ]; then
     *":${BIN_DIR}:"*) ;;
     *)
       printf '\nAdd %s to your PATH (for zsh):\n' "$BIN_DIR"
+      # shellcheck disable=SC2016
       printf '  echo '\''export PATH="%s:$PATH"'\'' >> ~/.zshrc && export PATH="%s:$PATH"\n' "$BIN_DIR" "$BIN_DIR"
       ;;
   esac

@@ -471,6 +471,7 @@ fi
 
 # 10. Makefile version validation and cold-checkout dependency graph checks
 echo "  [10/12] checking Makefile version validation and cold-checkout graph"
+# shellcheck disable=SC2016
 for bad_tok in "" "1.0 2.0" " 1.0" "1.0 " $'\t1.0' $'1.0\t' '1.0"bad' "1.0;evil" "1.0,2" "../bad" "1.0#';id;'" $'\nSHELL=/tmp/evil' $'\n1.0' $'1.0\n' $'1.0\n2.0' '1.0$(id)' '1.0$(shell echo pwned)'; do
   if MACRDNA_VERSION="$bad_tok" make -C "$ROOT" -n macrdna >/dev/null 2>&1; then
     fail "Makefile accepted invalid env MACRDNA_VERSION='$bad_tok'"
@@ -479,6 +480,7 @@ for bad_tok in "" "1.0 2.0" " 1.0" "1.0 " $'\t1.0' $'1.0\t' '1.0"bad' "1.0;evil"
     fail "Makefile accepted invalid env MACRDNA_BUILD_ID='$bad_tok'"
   fi
 done
+# shellcheck disable=SC2016
 for bad_cli in "" "1.0 " "1.0#';id;'" $'\nSHELL=/tmp/evil' '1.0$(shell echo pwned)'; do
   if make -C "$ROOT" MACRDNA_VERSION="$bad_cli" -n macrdna >/dev/null 2>&1; then
     fail "Makefile accepted invalid CLI MACRDNA_VERSION='$bad_cli'"
@@ -503,6 +505,7 @@ printf '#!/bin/sh\nexit 0\n' > "$PKG_SRC/bin/macrdna-hipcc"
 printf '#!/bin/sh\nexit 0\n' > "$PKG_SRC/libexec/macrdna/macrdnad"
 printf 'fake-vk\n' > "$PKG_SRC/lib/libvulkan_radeon.dylib"
 printf 'fake-metal\n' > "$PKG_SRC/lib/libmacrdna_metal.dylib"
+# shellcheck disable=SC2016
 printf 'prefix=${pcfiledir}/../..\nName: macrdna-metal\nVersion: 0.1.0\n' > "$PKG_SRC/lib/pkgconfig/macrdna-metal.pc"
 printf '# fake cmake config\n' > "$PKG_SRC/lib/cmake/macrdna/macrdnaConfig.cmake"
 cat > "$PKG_SRC/share/vulkan/icd.d/radeon_icd.json" <<'ICDEOF'

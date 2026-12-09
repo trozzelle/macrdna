@@ -141,7 +141,8 @@ ASAN_CXXFLAGS := $(MACOS_MIN_FLAG) -std=c++20 -Wall -Wextra -Werror -O1 -g -fsan
 ASAN_METAL_DYLIB := $(ASAN_DIR)/libmacrdna_metal.dylib
 
 .PHONY: FORCE all lib-macrdna macrdna macrdnad macrdna-probe macrdna-stat libmlg-drm libdrm-mlg hsa metal hip rocm-sysroot radv firmware \
-	install dist test-drm test-kfd-lx test-hsa test-hip test-metal-dual test-macrdna-install test test-asan clean
+	install dist test-drm test-kfd-lx test-hsa test-hip test-metal-dual test-macrdna-install test test-asan \
+	lint lint-sh lint-py lint-ci format format-check clean
 
 all: macrdna macrdnad macrdna-probe macrdna-stat libdrm-mlg metal
 
@@ -633,3 +634,93 @@ test: test-asan
 
 clean:
 	rm -rf build
+
+# ---------------------------------------------------------------------------
+# Linting and formatting
+# ---------------------------------------------------------------------------
+
+SHELLCHECK ?= shellcheck
+ACTIONLINT ?= actionlint
+RUFF ?= ruff
+CLANG_FORMAT ?= $(or $(shell command -v clang-format 2>/dev/null),$(firstword $(wildcard /opt/homebrew/opt/llvm@22/bin/clang-format /opt/homebrew/opt/llvm/bin/clang-format /usr/local/opt/llvm@22/bin/clang-format /usr/local/opt/llvm/bin/clang-format)),clang-format)
+GIT_CLANG_FORMAT ?= $(or $(shell command -v git-clang-format 2>/dev/null),$(firstword $(wildcard /opt/homebrew/opt/llvm@22/bin/git-clang-format /opt/homebrew/opt/llvm/bin/git-clang-format /usr/local/opt/llvm@22/bin/git-clang-format /usr/local/opt/llvm/bin/git-clang-format)),git-clang-format)
+FORMAT_BASE ?=
+FORMAT_ALL ?= 0
+
+LINT_SH_FILES := install.sh $(sort $(wildcard scripts/*.sh tests/*.sh recipes/*/*.sh))
+LINT_PY_FILES := scripts/macrdna_discover.py
+FORMAT_CPP_PATHS := src tests
+FORMAT_CPP_EXTS := c,h,cpp,hpp,cc,mm,m
+
+lint-sh:
+	@command -v "$(SHELLCHECK)" >/dev/null 2>&1 || { echo "error: shellcheck not found (brew install shellcheck)" >&2; exit 1; }
+	@echo "==> shellcheck ($(words $(LINT_SH_FILES)) scripts)"
+	@"$(SHELLCHECK)" $(LINT_SH_FILES)
+
+lint-py:
+	@command -v "$(RUFF)" >/dev/null 2>&1 || { echo "error: ruff not found (brew install ruff)" >&2; exit 1; }
+	@echo "==> ruff ($(LINT_PY_FILES))"
+	@"$(RUFF)" check $(LINT_PY_FILES)
+	@"$(RUFF)" format --check $(LINT_PY_FILES)
+
+lint-ci:
+	@command -v "$(ACTIONLINT)" >/dev/null 2>&1 || { echo "error: actionlint not found (brew install actionlint)" >&2; exit 1; }
+	@echo "==> actionlint"
+	@"$(ACTIONLINT)"
+
+lint: lint-sh lint-py lint-ci
+
+format:
+	@command -v "$(CLANG_FORMAT)" >/dev/null 2>&1 || { echo "error: clang-format not found (brew install llvm@22 or clang-format)" >&2; exit 1; }
+	@if [ "$(FORMAT_ALL)" = "1" ]; then \
+		files=$$(git ls-files -- $(FORMAT_CPP_PATHS) | grep -E '\.(c|h|cpp|hpp|cc|mm|m)$$'); \
+		[ -z "$$files" ] || printf '%s\n' "$$files" | xargs "$(CLANG_FORMAT)" -i; \
+	else \
+		command -v "$(GIT_CLANG_FORMAT)" >/dev/null 2>&1 || { echo "error: git-clang-format not found (brew install llvm@22 or clang-format)" >&2; exit 1; }; \
+		ref="$(FORMAT_BASE)"; \
+		if [ -z "$$ref" ]; then \
+			if git rev-parse --verify origin/main >/dev/null 2>&1; then ref="origin/main"; \
+			elif git rev-parse --verify main >/dev/null 2>&1; then ref="main"; \
+			else ref="HEAD~1"; fi; \
+		fi; \
+		base=$$(git merge-base HEAD "$$ref" 2>/dev/null || echo "$$ref"); \
+		if ! git rev-parse --verify "$$base^{commit}" >/dev/null 2>&1; then \
+			echo "==> git-clang-format skipped (base ref '$$base' unavailable)"; \
+		else \
+			"$(GIT_CLANG_FORMAT)" --binary "$(CLANG_FORMAT)" --force --extensions "$(FORMAT_CPP_EXTS)" "$$base" -- $(FORMAT_CPP_PATHS); \
+		fi; \
+	fi
+	@if command -v "$(RUFF)" >/dev/null 2>&1; then \
+		"$(RUFF)" format $(LINT_PY_FILES); \
+	fi
+
+format-check:
+	@command -v "$(CLANG_FORMAT)" >/dev/null 2>&1 || { echo "error: clang-format not found (brew install llvm@22 or clang-format)" >&2; exit 1; }
+	@if [ "$(FORMAT_ALL)" = "1" ]; then \
+		files=$$(git ls-files -- $(FORMAT_CPP_PATHS) | grep -E '\.(c|h|cpp|hpp|cc|mm|m)$$'); \
+		[ -z "$$files" ] || printf '%s\n' "$$files" | xargs "$(CLANG_FORMAT)" --dry-run --Werror; \
+	else \
+		command -v "$(GIT_CLANG_FORMAT)" >/dev/null 2>&1 || { echo "error: git-clang-format not found (brew install llvm@22 or clang-format)" >&2; exit 1; }; \
+		ref="$(FORMAT_BASE)"; \
+		if [ -z "$$ref" ]; then \
+			if git rev-parse --verify origin/main >/dev/null 2>&1; then ref="origin/main"; \
+			elif git rev-parse --verify main >/dev/null 2>&1; then ref="main"; \
+			else ref="HEAD~1"; fi; \
+		fi; \
+		base=$$(git merge-base HEAD "$$ref" 2>/dev/null || echo "$$ref"); \
+		if ! git rev-parse --verify "$$base^{commit}" >/dev/null 2>&1; then \
+			echo "==> git-clang-format skipped (base ref '$$base' unavailable)"; \
+		else \
+			echo "==> git-clang-format --diff $$base"; \
+			out=$$("$(GIT_CLANG_FORMAT)" --binary "$(CLANG_FORMAT)" --diff --extensions "$(FORMAT_CPP_EXTS)" "$$base" -- $(FORMAT_CPP_PATHS)); \
+			rc=$$?; \
+			if [ $$rc -ne 0 ] || printf '%s\n' "$$out" | grep -q '^diff --git '; then \
+				printf '%s\n' "$$out"; \
+				echo "error: C/C++ formatting mismatch; run 'make format' to fix" >&2; \
+				exit 1; \
+			fi; \
+		fi; \
+	fi
+	@command -v "$(RUFF)" >/dev/null 2>&1 || { echo "error: ruff not found (brew install ruff)" >&2; exit 1; }
+	@echo "==> ruff format --check ($(LINT_PY_FILES))"
+	@"$(RUFF)" format --check $(LINT_PY_FILES)

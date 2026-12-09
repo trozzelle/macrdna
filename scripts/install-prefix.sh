@@ -22,7 +22,6 @@ ONLY_EXTRA_CSV=""
 WITH_HIP=1
 WITH_RADV=1
 WITH_HSA=1
-NO_DEPS=0
 STAGE_EXISTING=0
 DIST_DIR=""
 VERSION=""
@@ -69,7 +68,7 @@ while [[ $# -gt 0 ]]; do
     --no-hip)         WITH_HIP=0; shift ;;
     --no-radv)        WITH_RADV=0; shift ;;
     --no-hsa)         WITH_HSA=0; shift ;;
-    --no-deps)        NO_DEPS=1; shift ;;
+    --no-deps)        shift ;; # accepted for caller compatibility; this script never installs Homebrew deps
     --stage-existing) STAGE_EXISTING=1; shift ;;
     --dist-dir)       require_arg "$1" $#; DIST_DIR="$2"; shift 2 ;;
     --version)        require_arg "$1" $#; VERSION="$2"; shift 2 ;;
