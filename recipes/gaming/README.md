@@ -26,7 +26,35 @@ macrdna app run gaming -- --output auto --mode fullscreen --bottle ~/Games/prefi
 CX_BOTTLE=Steam macrdna app run gaming -- game.exe   # an existing CrossOver bottle, by name
 ```
 
-`run` is the only mode of this recipe (`macrdna app serve gaming` is rejected). `--output` and `--mode` are passed to `macrdna exec vulkan` when it supports them and are otherwise exported as `MLG_WSI_OUTPUT` and `MLG_WSI_MODE`. `--dry-run` prints the resulting command without starting anything.
+`run` is the default mode of this recipe and `bottle` configures CrossOver bottles (below); `macrdna app serve gaming` is rejected. `--output` and `--mode` are passed to `macrdna exec vulkan` when it supports them and are otherwise exported as `MLG_WSI_OUTPUT` and `MLG_WSI_MODE`. `--dry-run` prints the resulting command without starting anything.
+
+## CrossOver and Steam without a terminal
+
+`macrdna app run gaming` sets the AMD GPU up for one launch. CrossOver.app and Steam started from the GUI never see that environment: CrossOver's `wine` drops `WINEDLLOVERRIDES`, and the bottle's own `cxbottle.conf`, `user.reg` and DLLs are all it reads. `bottle` writes those once, so every later launch from CrossOver.app or Steam runs on the AMD GPU.
+
+```sh
+macrdna app run gaming -- bottle list                  # the bottles CrossOver knows about
+macrdna app run gaming -- bottle enable Steam          # Mac-screen Metal WSI presentation
+macrdna app run gaming -- bottle enable Steam --output auto --mode fullscreen --hud fps
+macrdna app run gaming -- bottle status Steam
+macrdna app run gaming -- bottle disable Steam         # everything back as it was
+```
+
+`recipes/gaming/bottle.sh` takes the same commands directly (`bottle.sh --prefix <dir> enable Steam`). A bottle is a name looked up in `CX_BOTTLE_PATH` (default `~/Library/Application Support/CrossOver/Bottles`) or a path that contains a slash, such as `./Steam`. Quit CrossOver and every program in the bottle first: `enable` and `disable` refuse to change a bottle that a running `wineserver` holds unless `--force` is given. `--dry-run` prints the plan and changes nothing.
+
+`enable` needs the RADV ICD, the staged DXVK and vkd3d-proton DLLs (`macrdna app install gaming`) and an `x86_64` Khronos `libvulkan.1.dylib`: the one the installer builds, else `$VULKAN_SDK/lib`, `/usr/local/lib` or `/opt/homebrew/lib`, or the file named by `CX_LIBVULKAN`. In the bottle it:
+
+- copies the 64-bit DXVK and vkd3d-proton DLLs into `drive_c/windows/system32` and the 32-bit ones into `syswow64`;
+- sets `"d3d8"`, `"d3d9"`, `"d3d10core"`, `"d3d11"`, `"d3d12"`, `"d3d12core"` and `"dxgi"` to `native,builtin` in the `[Software\\Wine\\DllOverrides]` section of `user.reg`, so CrossOver loads the staged DLLs;
+- sets `CX_GRAPHICS_BACKEND=wined3d` (CrossOver honors `CX_LIBVULKAN` only under that backend), `CX_LIBVULKAN`, `VK_ICD_FILENAMES`, `VK_DRIVER_FILES` and `MACRDNA_SOCKET` (`--socket`, else `$MACRDNA_SOCKET`, else `/tmp/macrdnad.sock`) in the `[EnvironmentVariables]` section of `cxbottle.conf`, plus `MLG_WSI_OUTPUT`, `MLG_WSI_MODE` and `DXVK_HUD` when `--output`, `--mode` and `--hud` are given.
+
+Every other line of both files is left alone. The first `enable` saves the values, DLLs and sections it replaces in `<bottle>/.macrdna-gaming.state` and `<bottle>/.macrdna-gaming.backup`, and `disable` restores them exactly, so a bottle that used `CX_GRAPHICS_BACKEND=d3dmetal` returns to it. Running `enable` again is safe: it updates the settings, drops `--output`, `--mode` and `--hud` settings you leave out (so omitting `--output` returns to Mac-screen presentation) and never overwrites the saved originals. `status` shows the values a bottle currently carries, whether the seven overrides are set and whether the DLLs are staged.
+
+Start `macrdnad` with `macrdna daemon --gaming` (add `--display` for direct scanout) before launching. Games started from the bottle then run on the AMD GPU from the CrossOver.app and Steam interfaces. For direct scanout on one game only, leave `--output` out of `enable` and set the game's Steam Launch Options instead:
+
+```
+MLG_WSI_OUTPUT=auto MLG_WSI_MODE=fullscreen %command%
+```
 
 ## What the installer does
 
