@@ -51,7 +51,7 @@ jobs:
           curl -fsSL "https://github.com/lycheeverse/lychee/releases/download/lychee-v${LYCHEE_VER}/lychee-x86_64-unknown-linux-gnu.tar.gz" -o "$LYCHEE_TGZ"
           printf '%s  %s\n' "$LYCHEE_SHA256" "$LYCHEE_TGZ" | sha256sum -c -
           mkdir -p "$HOME/.local/bin"
-          tar -xzf "$LYCHEE_TGZ" -C "$HOME/.local/bin" lychee
+          tar -xzf "$LYCHEE_TGZ" -C "$HOME/.local/bin" --strip-components=1 lychee-x86_64-unknown-linux-gnu/lychee
           rm -f "$LYCHEE_TGZ"
           printf '%s\n' "$HOME/.local/bin" "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
