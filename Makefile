@@ -145,8 +145,8 @@ ASAN_CXXFLAGS := $(MACOS_MIN_FLAG) -std=c++20 $(STRICT_CXX_WARN) -O1 -g -fsaniti
 ASAN_METAL_DYLIB := $(ASAN_DIR)/libmacrdna_metal.dylib
 
 .PHONY: FORCE all lib-macrdna macrdna macrdnad macrdna-probe macrdna-stat libmlg-drm libdrm-mlg hsa metal hip rocm-sysroot radv firmware \
-	install dist test-drm test-kfd-lx test-hsa test-hip test-metal-dual test-macrdna-install test test-asan test-asan-bins coverage \
-	lint lint-sh lint-py lint-ci format format-check clean
+	install dist test-drm test-kfd-lx test-hsa test-hip test-metal-dual test-macrdna-install test test-asan test-asan-bins coverage fuzz \
+	lint lint-sh lint-py lint-ci lint-docs format format-check clean
 
 all: macrdna macrdnad macrdna-probe macrdna-stat libdrm-mlg metal
 
@@ -675,6 +675,7 @@ clean:
 SHELLCHECK ?= shellcheck
 ACTIONLINT ?= actionlint
 RUFF ?= ruff
+LYCHEE ?= lychee
 CLANG_FORMAT ?= $(or $(shell command -v clang-format 2>/dev/null),$(firstword $(wildcard /opt/homebrew/opt/llvm@22/bin/clang-format /opt/homebrew/opt/llvm/bin/clang-format /usr/local/opt/llvm@22/bin/clang-format /usr/local/opt/llvm/bin/clang-format)),clang-format)
 GIT_CLANG_FORMAT ?= $(or $(shell command -v git-clang-format 2>/dev/null),$(firstword $(wildcard /opt/homebrew/opt/llvm@22/bin/git-clang-format /opt/homebrew/opt/llvm/bin/git-clang-format /usr/local/opt/llvm@22/bin/git-clang-format /usr/local/opt/llvm/bin/git-clang-format)),git-clang-format)
 FORMAT_BASE ?=
@@ -701,7 +702,11 @@ lint-ci:
 	@echo "==> actionlint"
 	@"$(ACTIONLINT)"
 
-lint: lint-sh lint-py lint-ci
+lint-docs:
+	@command -v "$(LYCHEE)" >/dev/null 2>&1 || { echo "error: lychee not found (brew install lychee)" >&2; exit 1; }
+	@echo "==> lychee (markdown links)"
+	@git ls-files -- '*.md' | xargs "$(LYCHEE)" --config .lychee.toml --include-fragments
+lint: lint-sh lint-py lint-ci lint-docs
 
 format:
 	@command -v "$(CLANG_FORMAT)" >/dev/null 2>&1 || { echo "error: clang-format not found (brew install llvm@22 or clang-format)" >&2; exit 1; }
@@ -757,3 +762,42 @@ format-check:
 	@command -v "$(RUFF)" >/dev/null 2>&1 || { echo "error: ruff not found (brew install ruff)" >&2; exit 1; }
 	@echo "==> ruff format --check ($(LINT_PY_FILES))"
 	@"$(RUFF)" format --check $(LINT_PY_FILES)
+
+# ---------------------------------------------------------------------------
+# Fuzzing (libFuzzer + ASan/UBSan)
+# ---------------------------------------------------------------------------
+
+FUZZ_DIR := build/fuzz
+FUZZ_SECONDS ?= 10
+FUZZ_UNAME_S := $(shell uname -s)
+FUZZ_CC ?= $(or $(firstword $(wildcard /opt/homebrew/opt/llvm@22/bin/clang /opt/homebrew/opt/llvm/bin/clang /usr/local/opt/llvm@22/bin/clang /usr/local/opt/llvm/bin/clang)),clang)
+FUZZ_CXX ?= $(or $(firstword $(wildcard /opt/homebrew/opt/llvm@22/bin/clang++ /opt/homebrew/opt/llvm/bin/clang++ /usr/local/opt/llvm@22/bin/clang++ /usr/local/opt/llvm/bin/clang++)),clang++)
+FUZZ_OS_FLAGS := $(if $(filter Darwin,$(FUZZ_UNAME_S)),$(MACOS_MIN_FLAG),-D_GNU_SOURCE)
+FUZZ_CFLAGS := $(FUZZ_OS_FLAGS) -std=gnu11 $(STRICT_C_WARN) -O1 -g -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -Isrc
+FUZZ_CXXFLAGS := $(FUZZ_OS_FLAGS) -std=c++20 $(STRICT_CXX_WARN) -O1 -g -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -Isrc
+FUZZ_BINS := $(FUZZ_DIR)/fuzz_wire $(FUZZ_DIR)/fuzz_power_config $(FUZZ_DIR)/fuzz_cli_json
+ifeq ($(FUZZ_UNAME_S),Darwin)
+FUZZ_BINS += $(FUZZ_DIR)/fuzz_bar_trap
+endif
+
+$(FUZZ_DIR)/fuzz_wire: tests/fuzz/fuzz_wire.c src/macrdna_wire.c src/macrdna_wire.h
+	@mkdir -p $(FUZZ_DIR)
+	$(FUZZ_CC) $(FUZZ_CFLAGS) tests/fuzz/fuzz_wire.c src/macrdna_wire.c -lpthread -o $@
+
+$(FUZZ_DIR)/fuzz_bar_trap: tests/fuzz/fuzz_bar_trap.c src/macrdna_bar_trap.c src/macrdna_bar_trap.h
+	@mkdir -p $(FUZZ_DIR)
+	$(FUZZ_CC) $(FUZZ_CFLAGS) tests/fuzz/fuzz_bar_trap.c src/macrdna_bar_trap.c -lpthread -o $@
+
+$(FUZZ_DIR)/fuzz_power_config: tests/fuzz/fuzz_power_config.c src/macrdna_power_config.c src/macrdna_power_config.h src/macrdna_wire.h
+	@mkdir -p $(FUZZ_DIR)
+	$(FUZZ_CC) $(FUZZ_CFLAGS) tests/fuzz/fuzz_power_config.c src/macrdna_power_config.c -o $@
+
+$(FUZZ_DIR)/fuzz_cli_json: tests/fuzz/fuzz_cli_json.cpp src/cli/json.cpp src/cli/json.h
+	@mkdir -p $(FUZZ_DIR)
+	$(FUZZ_CXX) $(FUZZ_CXXFLAGS) tests/fuzz/fuzz_cli_json.cpp src/cli/json.cpp -o $@
+
+fuzz: $(FUZZ_BINS)
+	@for bin in $(FUZZ_BINS); do \
+		echo "==> $$bin (-max_total_time=$(FUZZ_SECONDS))"; \
+		./$$bin -max_total_time=$(FUZZ_SECONDS) -artifact_prefix="$(FUZZ_DIR)/" -print_final_stats=1 || exit 1; \
+	done
