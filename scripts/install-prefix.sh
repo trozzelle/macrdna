@@ -342,7 +342,6 @@ if (( STAGE_CORE )); then
 
   # Licenses & patches
   [[ -f "$ROOT/LICENSE" ]] && stage_file core "$ROOT/LICENSE" "share/macrdna/licenses/LICENSE"
-  [[ -f "$ROOT/THIRD_PARTY_LICENSES.md" ]] && stage_file core "$ROOT/THIRD_PARTY_LICENSES.md" "share/macrdna/licenses/THIRD_PARTY_LICENSES.md"
   if [[ -d "$ROOT/LICENSES" ]]; then
     for lf in "$ROOT/LICENSES"/*; do
       [[ -f "$lf" ]] && stage_file core "$lf" "share/macrdna/licenses/$(basename "$lf")"

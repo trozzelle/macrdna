@@ -48,4 +48,4 @@ To run the local lint, format, and fuzz targets (`make lint`, `make format`, `ma
 
 ## Licensing
 
-By contributing you agree your contributions are licensed under the repository's [MIT License](LICENSE). See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for the upstream components and their license boundaries.
+By contributing you agree your contributions are licensed under the repository's [MIT License](LICENSE). See [LICENSES/THIRD_PARTY_LICENSES.md](LICENSES/THIRD_PARTY_LICENSES.md) for the upstream components and their license boundaries.

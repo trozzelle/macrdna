@@ -663,7 +663,7 @@ hygiene_files=(
   "$ROOT/.github/ISSUE_TEMPLATE/gpu_compatibility.yml"
   "$ROOT/.github/ISSUE_TEMPLATE/config.yml"
 )
-for doc in README.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md CHANGELOG.md THIRD_PARTY_LICENSES.md AGENTS.md CONTEXT.md \
+for doc in README.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md CHANGELOG.md LICENSES/THIRD_PARTY_LICENSES.md AGENTS.md CONTEXT.md \
            docs/ARCHITECTURE.md docs/CLI.md docs/SDK.md docs/HARDWARE.md docs/RECIPES.md \
            docs/adr/0001-uniform-slab-bundle-wire-v2.md \
            docs/adr/0002-amd-safe-multi-device-selection.md \
