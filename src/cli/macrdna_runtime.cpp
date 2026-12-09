@@ -536,8 +536,10 @@ void print_runtime_usage()
 		"\n"
 		"Commands:\n"
 		"  list [--json]                             Show installed and available optional runtimes\n"
-		"  install <name...> [--source PATH] [--no-deps]\n"
+		"  install <name...> [--source PATH] [--no-deps] [--universal]\n"
 		"                                            Build and stage optional runtime(s) into prefix\n"
+		"                                            (--universal: radv only; universal arm64 + x86_64 build\n"
+		"                                            for Rosetta 2, CrossOver, and Wine)\n"
 		"  remove <name...>                          Remove installed optional runtime(s) from prefix\n"
 		"\n"
 		"Optional runtimes:\n");
@@ -580,7 +582,7 @@ const std::vector<RuntimeCatalogEntry> &known_optional_runtimes()
 	static const std::vector<RuntimeCatalogEntry> kCatalog = {
 		{"tinygpu",      "Stock Apple-signed TinyGPU.app DriverKit host (pinned download, SHA-256 + codesign verified)", ""},
 		{"hip",          "Native macOS HIP 7 runtime (libamdhip64.dylib, hrx-info, ROCm 7.0 sysroot)",                   "cmake ninja llvm@22 lld@22"},
-		{"radv",         "Mesa 26.2.4 RADV Vulkan ICD (libvulkan_radeon.dylib)",                                         "meson ninja pkg-config glslang"},
+		{"radv",         "Mesa 26.2.4 RADV Vulkan ICD (libvulkan_radeon.dylib; --universal for Rosetta 2/CrossOver/Wine)", "meson ninja pkg-config glslang"},
 		{"hsa",          "Native HSA runtime (libhsa-runtime64.dylib over zero-SIP macrdnad)",                           ""},
 		{"firmware-all", "Full pinned linux-firmware amdgpu/ microcode set for RDNA 3 & RDNA 4 GPUs",                    ""},
 	};
@@ -856,10 +858,14 @@ int cmd_runtime(const InstallPaths &paths, const std::vector<std::string> &args)
 		std::vector<std::string> names;
 		std::string source_override;
 		bool no_deps = false;
+		bool universal = false;
 		for (size_t i = 1u; i < args.size(); ++i) {
 			const std::string &a = args[i];
 			if (a == "-h" || a == "--help") {
-				std::printf("Usage: macrdna runtime install <name...> [--source PATH] [--no-deps]\n");
+				std::printf("Usage: macrdna runtime install <name...> [--source PATH] [--no-deps] [--universal]\n"
+					    "\n"
+					    "  --universal   Build the radv runtime as universal arm64 + x86_64 libraries so\n"
+					    "                Rosetta 2, CrossOver, and Wine x86_64 processes can load it\n");
 				return 0;
 			} else if (a == "--source") {
 				if (i + 1u >= args.size()) {
@@ -869,6 +875,8 @@ int cmd_runtime(const InstallPaths &paths, const std::vector<std::string> &args)
 				source_override = args[++i];
 			} else if (a == "--no-deps") {
 				no_deps = true;
+			} else if (a == "--universal") {
+				universal = true;
 			} else if (!a.empty() && a[0] == '-') {
 				std::fprintf(stderr, "macrdna runtime install: unknown option '%s'\n", a.c_str());
 				return 2;
@@ -885,6 +893,10 @@ int cmd_runtime(const InstallPaths &paths, const std::vector<std::string> &args)
 		}
 		if (names.empty()) {
 			std::fprintf(stderr, "macrdna runtime install: specify at least one runtime name\n");
+			return 2;
+		}
+		if (universal && std::find(names.begin(), names.end(), "radv") == names.end()) {
+			std::fprintf(stderr, "macrdna runtime install: --universal only applies to the 'radv' runtime\n");
 			return 2;
 		}
 
@@ -946,6 +958,8 @@ int cmd_runtime(const InstallPaths &paths, const std::vector<std::string> &args)
 		};
 		if (no_deps)
 			cmd.push_back("--no-deps");
+		if (universal)
+			cmd.push_back("--radv-universal");
 
 		int rc = run_subprocess_inherit(cmd);
 		if (rc == 0 && target.mode == LayoutMode::Installed) {

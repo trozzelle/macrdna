@@ -75,6 +75,17 @@ bash "$ROOT/install.sh" --help | grep -q -- "--with-hsa" || fail "install.sh --h
 bash "$ROOT/install.sh" --help | grep -q -- "--no-register" || fail "install.sh --help missing --no-register"
 dry_noreg="$(bash "$ROOT/install.sh" --dry-run --no-register)"
 grep -q "skipped (--no-register)" <<<"$dry_noreg" || fail "install.sh --no-register not honored in dry-run"
+dry_universal="$(bash "$ROOT/install.sh" --dry-run --radv-universal)"
+grep -q -- "--radv-universal" <<<"$dry_universal" || fail "--radv-universal not forwarded to install-prefix.sh"
+bash "$ROOT/install.sh" --help | grep -q -- "--radv-universal" || fail "install.sh --help missing --radv-universal"
+dry_default_args="$(grep "Stage cmd:" <<<"$dry_default")"
+if grep -q -- "--radv-universal" <<<"$dry_default_args"; then fail "default dry-run must not forward --radv-universal"; fi
+set +e
+universal_err="$(bash "$ROOT/install.sh" --dry-run --no-radv --radv-universal 2>&1)"
+universal_rc=$?
+set -e
+[[ "$universal_rc" -eq 2 ]] || fail "--no-radv --radv-universal should exit 2 (got $universal_rc)"
+grep -q -- "--radv-universal needs the radv runtime" <<<"$universal_err" || fail "--no-radv --radv-universal missing clear error"
 if bash "$ROOT/install.sh" --bogus >/dev/null 2>&1; then fail "install.sh should reject unknown options"; fi
 if bash "$ROOT/install.sh" --prefix >/dev/null 2>&1; then fail "install.sh should reject --prefix without a value"; fi
 
