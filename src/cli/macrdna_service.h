@@ -41,6 +41,17 @@ struct ServiceInstallConfig {
 	uint32_t                 dock_interval   = 2u;
 	uint32_t                 power_limit_w   = 0u;
 	bool                     no_overdrive    = false;
+	/* --gaming: macrdnad uses its gaming DART preset unless a slab flag is given explicitly. */
+	bool                     gaming          = false;
+	bool                     slabs_explicit     = false;
+	bool                     max_slabs_explicit = false;
+	bool                     slab_mib_explicit  = false;
+	/* --display: enable the macrdnad display engine. */
+	bool                     display         = false;
+	/* --desktop: also run macrdna-display-agent (implies display). */
+	bool                     desktop         = false;
+	std::string              desktop_connector = "auto";
+	uint32_t                 desktop_poll_ms = 250u;
 };
 
 /* Escape XML special characters for Apple plist string values. */
@@ -71,6 +82,10 @@ std::string render_dock_agent_plist(const InstallPaths &paths,
 				    const ServiceInstallConfig &cfg,
 				    const std::string &logs_dir);
 
+std::string render_display_agent_plist(const InstallPaths &paths,
+				       const ServiceInstallConfig &cfg,
+				       const std::string &logs_dir);
+
 /* CLI handlers: `macrdna service <subcmd>` and top-level `macrdna logs`. */
 int cmd_service(const InstallPaths &paths, const std::vector<std::string> &args);
 int cmd_logs(const InstallPaths &paths, const std::vector<std::string> &args);
@@ -80,6 +95,30 @@ bool is_managed_service_loaded(const std::string &label);
 std::vector<std::string> list_running_managed_servers();
 int stop_managed_service(const std::string &label);
 int start_managed_service(const std::string &label);
+
+/*
+ * Desktop display-agent LaunchAgent (com.macrdna.display-agent), used by
+ * `macrdna display desktop`. enable writes the plist and bootstraps it;
+ * disable boots it out and removes the plist. Both return 0 or a negative errno
+ * with err describing the failure.
+ */
+const char *display_agent_service_label();
+
+/* Remediation text for a missing macrdna-display-agent, by layout mode. */
+const char *display_agent_missing_hint(const InstallPaths &paths);
+int enable_display_agent_service(const InstallPaths &paths,
+				 const std::string &socket_path,
+				 const std::string &connector,
+				 uint32_t poll_ms,
+				 std::string &err);
+int disable_display_agent_service(std::string &err);
+
+/* True when connector is a non-empty name of [A-Za-z0-9._-] characters (or "auto"). */
+bool is_valid_display_connector(std::string_view connector);
+
+/* Bounds for the display-agent hotplug poll interval, in milliseconds. */
+constexpr uint32_t kDisplayPollMsMin = 50u;
+constexpr uint32_t kDisplayPollMsMax = 5000u;
 
 } /* namespace macrdna::cli */
 

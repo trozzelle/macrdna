@@ -1036,6 +1036,68 @@ static void test_cmd_display_engine_disabled()
 	std::printf("[PASS] cmd_display_engine_disabled\n");
 }
 
+/* `macrdna display desktop`: help, status, validation. Never touches launchd state. */
+static void test_cmd_display_desktop()
+{
+	Run r = run_display_args({"desktop", "--help"});
+	assert(r.rc == 0 && r.err.empty());
+	assert(contains(r.out, "Usage: macrdna display desktop"));
+	assert(contains(r.out, "--foreground") && contains(r.out, "--poll-ms"));
+
+	r = run_display_args({"--help"});
+	assert(r.rc == 0 && contains(r.out, "desktop [on|off|status]"));
+
+	/* status is the default action and is local-only (no daemon needed) */
+	r = run_display_args({"desktop", "status", "--json"});
+	assert(r.rc == 0 && r.err.empty());
+	const JsonValue j = parse_json(r.out);
+	assert(field(j, "service").as_string() == "com.macrdna.display-agent");
+	assert(field(j, "loaded").is_bool());
+	assert(field(j, "agent_installed").is_bool());
+	assert(contains(field(j, "agent_binary").as_string(), "macrdna-display-agent"));
+
+	r = run_display_args({"desktop"});
+	assert(r.rc == 0 && contains(r.out, "Desktop mirror:") && contains(r.out, "com.macrdna.display-agent"));
+
+	/* validation errors exit 2 with a diagnostic and no output */
+	const struct { std::vector<std::string> args; const char *needle; } bad[] = {
+		{{"desktop", "on", "--connector", "DP 1"}, "invalid --connector"},
+		{{"desktop", "on", "--connector", "../x"}, "invalid --connector"},
+		{{"desktop", "on", "--connector", ""}, "invalid --connector"},
+		{{"desktop", "on", "--connector", std::string(32, 'a')}, "invalid --connector"},
+		{{"desktop", "on", "--connector"}, "--connector requires a name"},
+		{{"desktop", "on", "--poll-ms", "49"}, "invalid --poll-ms"},
+		{{"desktop", "on", "--poll-ms", "5001"}, "invalid --poll-ms"},
+		{{"desktop", "on", "--poll-ms", "fast"}, "invalid --poll-ms"},
+		{{"desktop", "on", "--poll-ms"}, "--poll-ms requires a value"},
+		{{"desktop", "bogus"}, "unknown desktop action"},
+		{{"desktop", "on", "off"}, "at most one action"},
+		{{"desktop", "status", "--foreground"}, "--foreground is only valid with 'on'"},
+		{{"desktop", "--bogus"}, "unknown option"},
+	};
+	for (const auto &b : bad) {
+		r = run_display_args(b.args);
+		assert(r.rc == 2);
+		assert(contains(r.err, b.needle));
+		assert(r.out.empty());
+	}
+
+	/* value-taking options before the positional still route to desktop */
+	r = run_display_args({"--connector", "DP-1", "desktop", "status", "--json"});
+	assert(r.rc == 0 && r.err.empty());
+	assert(field(parse_json(r.out), "service").as_string() == "com.macrdna.display-agent");
+	r = run_display_args({"--socket", "--foreground", "desktop", "on"});
+	assert(r.rc == 2 && contains(r.err, "--socket requires a path") && r.out.empty());
+
+	/* a missing agent binary is reported before any LaunchAgent is written */
+	r = run_display_args({"desktop", "on", "--connector", "DP-1", "--poll-ms", "50"});
+	assert(r.rc == 1 && contains(r.err, "macrdna-display-agent not found"));
+	r = run_display_args({"desktop", "on", "--foreground"});
+	assert(r.rc == 1 && contains(r.err, "macrdna-display-agent not found"));
+
+	std::printf("[PASS] cmd_display_desktop\n");
+}
+
 int main()
 {
 	test_mode_spec_parsing();
@@ -1047,6 +1109,7 @@ int main()
 	test_cmd_display_error_paths();
 	test_cmd_display_unterminated_names();
 	test_cmd_display_engine_disabled();
-	std::printf("ALL MACRDNA DISPLAY CLI SUITES PASSED (9/9)\n");
+	test_cmd_display_desktop();
+	std::printf("ALL MACRDNA DISPLAY CLI SUITES PASSED (10/10)\n");
 	return 0;
 }
