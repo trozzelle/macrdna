@@ -30,7 +30,8 @@ Modes:
   bottle              configure CrossOver bottles once so CrossOver.app and Steam
                       launched from the GUI use the AMD GPU (list, status, enable,
                       disable); see 'run.sh bottle --help'. --prefix, --dry-run,
-                      --output and --mode given before it are forwarded.
+                      --output and --mode given before it are forwarded; --bottle
+                      and --wine do not apply to it (name the bottle after bottle).
 
 Options:
   --prefix <dir>      MacRDNA SDK prefix (default: \$MACRDNA_HOME, else installed
@@ -96,6 +97,8 @@ while (( $# )); do
       # executable that is literally named bottle goes after `--`.
       shift
       bottle_args=()
+      [[ -z "$bottle" ]] || usage_error "--bottle does not apply before 'bottle' (use: bottle <cmd> <bottle>)"
+      [[ -z "$wine_bin" ]] || usage_error "--wine does not apply to bottle mode"
       [[ -z "$PREFIX" ]] || bottle_args+=(--prefix "$PREFIX")
       (( ! dry_run )) || bottle_args+=(--dry-run)
       exec "$SCRIPT_DIR/bottle.sh" ${bottle_args[@]+"${bottle_args[@]}"} ${wsi_args[@]+"${wsi_args[@]}"} "$@" ;;

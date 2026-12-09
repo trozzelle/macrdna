@@ -43,9 +43,9 @@ Commands:
                       RADV ICD and the Khronos Vulkan loader
   disable <bottle>    undo `enable`, restoring every value and DLL it replaced
 
-<bottle> is a bottle name, looked up in CX_BOTTLE_PATH (default
-~/Library/Application Support/CrossOver/Bottles), or a path to a bottle directory
-(absolute, or relative and containing a slash, such as ./Steam).
+<bottle> is a bottle name, looked up in CX_BOTTLE_PATH (default: CrossOver's BottlePath
+preference, else ~/Library/Application Support/CrossOver/Bottles), or a path to a bottle
+directory (absolute, or relative and containing a slash, such as ./Steam).
 
 Options:
   --prefix <dir>      MacRDNA SDK prefix (default: $MACRDNA_HOME, else installed
@@ -73,6 +73,20 @@ die() { printf 'bottle.sh (%s): error: %s\n' "$APP" "$*" >&2; exit 1; }
 warn() { printf 'bottle.sh (%s): warning: %s\n' "$APP" "$*" >&2; }
 note() { printf '%s\n' "$*"; }
 
+# Temporary files, and a first-enable backup whose state file is not committed yet, that an
+# interrupted run must not leave behind in the bottle.
+tmp_cleanup_paths=()
+PENDING_BACKUP=""
+cleanup_tmp() {
+  local p
+  for p in ${tmp_cleanup_paths[@]+"${tmp_cleanup_paths[@]}"}; do rm -rf -- "$p"; done
+  if [[ -n "$PENDING_BACKUP" ]]; then rm -rf -- "$PENDING_BACKUP"; fi
+}
+trap cleanup_tmp EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 # Prefix: --prefix, then $MACRDNA_HOME, then the prefix this script is installed
 # in (<prefix>/libexec/macrdna/recipes/gaming), then ~/.local/macrdna.
 default_prefix() {
@@ -98,19 +112,19 @@ use warnings;
 my ($op, $kind, $file, @args) = @ARGV;
 my %kinds = (
   conf => {
-    hdr    => qr/^\[EnvironmentVariables\]\s*$/,
+    hdr    => qr/^\s*\[EnvironmentVariables\]\s*(?:;[^\]]*)?$/i,
     create => sub { return ('[EnvironmentVariables]') },
-    key    => sub { my $k = quotemeta $_[0]; return qr/^\s*"$k"\s*=/ },
+    key    => sub { my $k = quotemeta $_[0]; return qr/^\s*(?:"$k"|$k)\s*=/i },
     line   => sub { return qq{"$_[0]" = "$_[1]"} },
   },
   reg => {
-    hdr    => qr/^\[Software\\\\Wine\\\\DllOverrides\](?:\s+\d+)?\s*$/,
+    hdr    => qr/^\s*\[Software\\\\Wine\\\\DllOverrides\](?:\s+\d+)?\s*$/i,
     create => sub {
       my $now = time;
       my $ft  = sprintf '%x', ($now + 11644473600) * 10000000;
       return ("[Software\\\\Wine\\\\DllOverrides] $now", "#time=$ft");
     },
-    key    => sub { my $k = quotemeta $_[0]; return qr/^"$k"=/i },
+    key    => sub { my $k = quotemeta $_[0]; return qr/^\s*"$k"\s*=/i },
     line   => sub { return qq{"$_[0]"="$_[1]"} },
   },
 );
@@ -123,7 +137,11 @@ if ($exists) {
   $orig = do { local $/; <$in> };
   close $in;
 }
-my @lines = split /\n/, $orig, -1;
+# CrossOver's CXConfig and Wine both accept CRLF files: read lines without their terminators
+# and write them back with the file's own line ending, and without a final one if it had none.
+my $eol   = $orig =~ /\r\n/ ? "\r\n" : "\n";
+my $final = (length $orig == 0 || $orig =~ /\n\z/) ? 1 : 0;
+my @lines = split /\r?\n/, $orig, -1;
 pop @lines if @lines && $lines[-1] eq '';
 
 sub blank { return $_[0] !~ /\S/ }
@@ -133,18 +151,23 @@ sub find_section {
   for my $i (0 .. $#lines) {
     next unless $lines[$i] =~ $K->{hdr};
     my $j = $i + 1;
-    $j++ while $j <= $#lines && $lines[$j] !~ /^\[/;
+    $j++ while $j <= $#lines && $lines[$j] !~ /^\s*\[/;
     return ($i, $j);
   }
   return;
 }
 
+# The value of an active "key = value" line: a quoted value runs to its closing unescaped
+# quote (\" and \\ unescaped), an unquoted one stops before a trailing ; comment.
 sub value_of {
   my ($line) = @_;
-  $line =~ /=\s*(.*?)\s*$/ or return '';
-  my $v = $1;
-  $v =~ s/^"(.*)"$/$1/;
-  return $v;
+  if ($line =~ /^\s*(?:"[^"]*"|[^=\s]+)\s*=\s*"((?:[^\\"]|\\.)*)"\s*(?:;.*)?$/) {
+    my $v = $1;
+    $v =~ s/\\(["\\])/$1/g;
+    return $v;
+  }
+  $line =~ /^[^=]*=\s*([^;]*?)\s*(?:;.*)?$/ or return '';
+  return $1;
 }
 
 sub first_match {
@@ -163,6 +186,7 @@ sub edit_section {
     my @add = grep { defined $_->[1] } @edits;
     return unless @add;
     push @lines, '' if @lines && !blank($lines[-1]);
+    push @lines, 'WINE REGISTRY Version 2', ';; All keys relative to \\\\User\\\\S-1-5-21-0-0-0-1000', '' if $kind eq 'reg' && !@lines;
     push @lines, $K->{create}->(), map { $_->[1] } @add;
     return;
   }
@@ -197,13 +221,17 @@ sub edit_section {
 }
 
 sub write_back {
-  my $new = @lines ? join("\n", @lines) . "\n" : '';
+  my $new = @lines ? join($eol, @lines) . ($final ? $eol : '') : '';
   return if $new eq $orig;
-  my $tmp  = "$file.tmp.$$";
+  my $tmp  = "$file.macrdna-tmp";
   my $mode = $exists ? ((stat $file)[2] & 07777) : 0644;
+  unlink $tmp;
   open my $out, '>:raw', $tmp or die "cannot write $tmp: $!\n";
-  print {$out} $new or die "write failed: $!\n";
-  close $out or die "write failed: $!\n";
+  unless (print {$out} $new and close $out) {
+    my $err = $!;
+    unlink $tmp;
+    die "write failed: $err\n";
+  }
   chmod $mode, $tmp;
   rename $tmp, $file or do { unlink $tmp; die "cannot replace $file: $!\n" };
 }
@@ -270,11 +298,55 @@ PERL_BIN="/usr/bin/perl"
 edit_tool() { "$PERL_BIN" -e "$PERL_SRC" -- "$@"; }
 
 # --- bottle lookup ----------------------------------------------------------------------------
-# bottle_dirs: every non-empty CX_BOTTLE_PATH directory, one per line (CrossOver's own lookup
-# order; empty segments such as a leading or doubled colon are ignored).
+# bottle_path_exists <colon list>: true when any entry is an existing directory.
+bottle_path_exists() {
+  local rest="$1:" dir
+  while [[ -n "$rest" ]]; do
+    dir="${rest%%:*}"; rest="${rest#*:}"
+    if [[ -n "$dir" && -d "$dir" ]]; then return 0; fi
+  done
+  return 1
+}
+
+# expand_tilde <path>: a leading ~ or ~/ becomes $HOME, as CrossOver's own preferences allow.
+expand_tilde() {
+  case "$1" in
+    \~) printf '%s' "$HOME" ;;
+    \~/*) printf '%s' "$HOME/${1#\~/}" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# cx_bottle_path: where CrossOver keeps its bottles. CX_BOTTLE_PATH wins; otherwise CrossOver's
+# own BottlePath preference (the com.codeweavers.CrossOver defaults domain, then [CrossOver]
+# BottlePath in CrossOver.conf) when it names an existing directory, else the stock directory.
+cx_bottle_path() {
+  local p conf="$HOME/Library/Application Support/CrossOver/CrossOver.conf"
+  if [[ -n "${CX_BOTTLE_PATH:-}" ]]; then printf '%s\n' "$CX_BOTTLE_PATH"; return; fi
+  if command -v defaults >/dev/null 2>&1; then
+    p="$(expand_tilde "$(defaults read com.codeweavers.CrossOver BottlePath 2>/dev/null || true)")"
+    if [[ -n "$p" ]] && bottle_path_exists "$p"; then printf '%s\n' "$p"; return; fi
+  fi
+  if [[ -f "$conf" ]]; then
+    p="$(expand_tilde "$(awk '
+      { sub(/\r$/, "") }
+      /^[[:space:]]*\[/ { insec = (tolower($0) ~ /^[[:space:]]*\[crossover\][[:space:]]*(;.*)?$/); next }
+      insec && tolower($0) ~ /^[[:space:]]*"?bottlepath"?[[:space:]]*=/ {
+        v = $0; sub(/^[^=]*=[[:space:]]*/, "", v)
+        if (v ~ /^"/) { sub(/^"/, "", v); sub(/".*$/, "", v) }
+        else { sub(/[[:space:]]*;.*$/, "", v); sub(/[[:space:]]+$/, "", v) }
+        print v; exit
+      }' "$conf" 2>/dev/null || true)")"
+    if [[ -n "$p" ]] && bottle_path_exists "$p"; then printf '%s\n' "$p"; return; fi
+  fi
+  printf '%s\n' "$DEFAULT_BOTTLE_PATH"
+}
+
+# bottle_dirs: every non-empty entry of the bottle search path, one per line (CrossOver's own
+# lookup order; empty segments such as a leading or doubled colon are ignored).
 bottle_dirs() {
   local rest dir
-  rest="${CX_BOTTLE_PATH:-$DEFAULT_BOTTLE_PATH}:"
+  rest="$BOTTLE_PATH:"
   while [[ -n "$rest" ]]; do
     dir="${rest%%:*}"; rest="${rest#*:}"
     [[ -n "$dir" ]] || continue
@@ -310,14 +382,39 @@ Pass a bottle path (./$arg) or run '$(basename "$0") list' to see the bottles."
   BACKUP="$BOTTLE/$BACKUP_NAME"
 }
 
+# check_bottle_safety: enable and disable edit cxbottle.conf and user.reg in place and copy files
+# in and out of drive_c/windows; refuse a bottle where any of those is a symbolic link that
+# would send those writes (or the backups) somewhere else, or a directory that resolves
+# outside the bottle.
+check_bottle_safety() {
+  local f d real bottle_real
+  bottle_real="$(cd "$BOTTLE" && pwd -P)"
+  for f in cxbottle.conf user.reg "$STATE_NAME" "$BACKUP_NAME"; do
+    if [[ -L "$BOTTLE/$f" ]]; then
+      die "$BOTTLE/$f is a symbolic link; refusing to modify a bottle whose managed files are links (replace it with a regular file first)"
+    fi
+  done
+  for d in drive_c drive_c/windows drive_c/windows/system32 drive_c/windows/syswow64; do
+    [[ -e "$BOTTLE/$d" || -L "$BOTTLE/$d" ]] || continue
+    real="$(cd "$BOTTLE/$d" 2>/dev/null && pwd -P)" || die "$BOTTLE/$d is not a usable directory (a dangling or non-directory link?); refusing to modify this bottle"
+    case "$real" in
+      "$bottle_real"/*) ;;
+      *) die "$BOTTLE/$d resolves to $real, outside the bottle; refusing to modify this bottle" ;;
+    esac
+  done
+  tmp_cleanup_paths+=("$BOTTLE/cxbottle.conf.macrdna-tmp" "$BOTTLE/user.reg.macrdna-tmp")
+}
+
 # --- live wineserver detection ----------------------------------------------------------------
 # A wineserver that serves the bottle either holds system.reg/user.reg open or runs with the
 # bottle as its working directory. Without lsof nothing can be detected.
 wineserver_pids() {
-  command -v lsof >/dev/null 2>&1 || return 0
+  local lsof_bin
+  lsof_bin="$(command -v lsof 2>/dev/null || { [[ -x /usr/sbin/lsof ]] && echo /usr/sbin/lsof; } || true)"
+  [[ -n "$lsof_bin" ]] || return 0
   {
-    lsof -F pcn -- "$BOTTLE/system.reg" "$BOTTLE/user.reg" 2>/dev/null || true
-    lsof -a -c wineserver -d cwd -F pcn 2>/dev/null || true
+    "$lsof_bin" -n -P -F pcn -- "$BOTTLE/system.reg" "$BOTTLE/user.reg" 2>/dev/null || true
+    "$lsof_bin" -n -P -a -c wineserver -d cwd -F pcn 2>/dev/null || true
   } | awk -v b="$BOTTLE" '
     /^p/ { pid = substr($0, 2); cmd = "" }
     /^c/ { cmd = substr($0, 2) }
@@ -378,7 +475,30 @@ dll_plan() {
   done
 }
 
-state_has_dll() { grep -qF -- "dll$TAB$1$TAB$2$TAB" "$STATE" 2>/dev/null; }
+state_has_dll() { grep -qF -- "dll$TAB$1$TAB$2$TAB" "${3:-$STATE}" 2>/dev/null; }
+
+# backup_dlls <state-file>: back up every bottle DLL the plan will replace that the state file
+# does not list yet and record it there: "pre" for one that existed (copied verbatim to
+# $BACKUP/<dir>/<name>; a symbolic link, live or dangling, is copied as the link itself),
+# "new" for one that did not.
+backup_dlls() {
+  local state_file="$1" src sub name dest
+  while IFS="$TAB" read -r src sub; do
+    [[ -n "$src" ]] || continue
+    [[ -d "$BOTTLE/drive_c/windows/$sub" ]] || continue
+    name="${src##*/}"
+    if state_has_dll "$sub" "$name" "$state_file"; then continue; fi
+    dest="$BOTTLE/drive_c/windows/$sub/$name"
+    if [[ -e "$dest" || -L "$dest" ]]; then
+      mkdir -p "$BACKUP/$sub"
+      rm -f "$BACKUP/$sub/$name"
+      cp -Pp "$dest" "$BACKUP/$sub/$name"
+      printf 'dll\t%s\t%s\tpre\n' "$sub" "$name" >> "$state_file"
+    else
+      printf 'dll\t%s\t%s\tnew\n' "$sub" "$name" >> "$state_file"
+    fi
+  done < <(dll_plan)
+}
 
 # value_of_conf <key>: the bottle's current setting, or empty.
 conf_value() { edit_tool get conf "$BOTTLE/cxbottle.conf" "$1" | awk -F'\t' '{ sub(/^[^\t]*\t/, ""); print; exit }'; }
@@ -446,6 +566,8 @@ case "$PREFIX" in /*) ;; *) PREFIX="$PWD/$PREFIX" ;; esac
 PREFIX="${PREFIX%/}"
 
 [[ -x "$PERL_BIN" ]] || die "perl is required to edit cxbottle.conf and user.reg"
+
+BOTTLE_PATH="$(cx_bottle_path)"
 
 # --- list / status ----------------------------------------------------------------------------
 # each_bottle <callback>: call the callback with every bottle directory found in CX_BOTTLE_PATH.
@@ -526,6 +648,7 @@ cmd_status() {
 # --- enable -----------------------------------------------------------------------------------
 cmd_enable() {
   resolve_bottle "$bottle_arg"
+  check_bottle_safety
   local icd="$PREFIX/share/vulkan/icd.d/radeon_icd.json"
   local dxvk_probe="$PREFIX/apps/$APP/dlls/dxvk/x64/d3d11.dll"
   local vkd3d_probe="$PREFIX/apps/$APP/dlls/vkd3d-proton/x64/d3d12.dll"
@@ -547,9 +670,12 @@ CrossOver would fall back to MoltenVK. Run: macrdna app install $APP
   [[ -n "$socket" ]] || socket="${MACRDNA_SOCKET:-/tmp/macrdnad.sock}"
 
   local value
-  for value in "$libvulkan" "$socket" "$output" "$hud" "$PREFIX"; do
+  # CrossOver expands ${VAR} and a leading or :-separated ~ in these values, and a quote,
+  # backslash or line break would break the line itself.
+  for value in "$libvulkan" "$socket" "$output" "$hud" "$icd"; do
     case "$value" in
-      *\"*|*\\*|*$'\n'*) die "refusing a value with a quote, backslash or newline: $value" ;;
+      *\"*|*\\*|*$'\n'*|*$'\r'*|*\$\{*|\~*|*:\~*)
+        die "refusing a value that CrossOver would misread (a quote, backslash, line break, \${...} or a leading ~): $value" ;;
     esac
   done
 
@@ -582,6 +708,7 @@ CrossOver would fall back to MoltenVK. Run: macrdna app install $APP
     done
     note "user.reg [Software\\\\Wine\\\\DllOverrides]:"
     for edit in ${reg_edits[@]+"${reg_edits[@]}"}; do note "  \"${edit%%=*}\" = \"native,builtin\""; done
+    if [[ ! -s "$BOTTLE/user.reg" ]]; then note "  (user.reg is missing or empty: it will be created)"; fi
     note "DLLs:"
     local src sub dest
     while IFS="$TAB" read -r src sub; do
@@ -605,15 +732,25 @@ EOF
 
   check_wineserver "$force" 0
 
-  # First enable: record every value and file about to change before touching anything.
+  # First enable: back up every DLL it replaces and record every value about to change in
+  # a complete state file, and only then commit that file; an interrupted run leaves the
+  # bottle untouched and the next enable starts over.
   if [[ ! -f "$STATE" ]]; then
     local tmp_state="$STATE.tmp.$$"
+    tmp_cleanup_paths+=("$tmp_state")
+    rm -rf "$BACKUP"
+    PENDING_BACKUP="$BACKUP"
     {
       printf 'macrdna-gaming-bottle-state 1\n'
       edit_tool snapshot conf "$BOTTLE/cxbottle.conf" "${CONF_KEYS[@]}"
       edit_tool snapshot reg "$BOTTLE/user.reg" "${REG_KEYS[@]}"
-    } > "$tmp_state" || { rm -f "$tmp_state"; die "could not read the bottle's settings"; }
+      if [[ ! -s "$BOTTLE/user.reg" ]]; then printf 'meta\tuser_reg_created\t1\n'; fi
+    } > "$tmp_state" || die "could not read the bottle's settings"
+    backup_dlls "$tmp_state"
     mv -f "$tmp_state" "$STATE"
+    PENDING_BACKUP=""
+  else
+    backup_dlls "$STATE"
   fi
 
   local src sub name dest
@@ -625,16 +762,10 @@ EOF
       continue
     fi
     dest="$BOTTLE/drive_c/windows/$sub/$name"
-    if ! state_has_dll "$sub" "$name"; then
-      if [[ -e "$dest" || -L "$dest" ]]; then
-        mkdir -p "$BACKUP/$sub"
-        cp -p "$dest" "$BACKUP/$sub/$name"
-        printf 'dll\t%s\t%s\tpre\n' "$sub" "$name" >> "$STATE"
-      else
-        printf 'dll\t%s\t%s\tnew\n' "$sub" "$name" >> "$STATE"
-      fi
-    fi
-    if ! cmp -s "$src" "$dest"; then
+    # A link is always replaced by a real file, never written through.
+    if [[ -L "$dest" ]] || ! cmp -s "$src" "$dest"; then
+      tmp_cleanup_paths+=("$dest.macrdna-tmp")
+      rm -f "$dest.macrdna-tmp"
       cp -f "$src" "$dest.macrdna-tmp"
       mv -f "$dest.macrdna-tmp" "$dest"
     fi
@@ -659,6 +790,7 @@ EOF
 # --- disable ----------------------------------------------------------------------------------
 cmd_disable() {
   resolve_bottle "$bottle_arg"
+  check_bottle_safety
   [[ -f "$STATE" ]] || die "the R9700 is not enabled for this bottle (no $STATE_NAME): $BOTTLE"
   check_wineserver "$force" "$dry_run"
 
@@ -678,13 +810,21 @@ cmd_disable() {
     return 0
   fi
 
+  local user_reg_created=0
+  if grep -qxF "meta${TAB}user_reg_created${TAB}1" "$STATE"; then user_reg_created=1; fi
   edit_tool restore conf "$BOTTLE/cxbottle.conf" "$STATE"
   edit_tool restore reg "$BOTTLE/user.reg" "$STATE"
+  # enable created user.reg: take it away again unless Wine has since put other sections in it.
+  if (( user_reg_created )) && [[ -f "$BOTTLE/user.reg" ]] && ! grep -q '^[[:space:]]*\[' "$BOTTLE/user.reg"; then
+    rm -f "$BOTTLE/user.reg"
+  fi
   while IFS="$TAB" read -r kind sub name flag; do
     [[ "$kind" == dll ]] || continue
     if [[ "$flag" == pre ]]; then
       if [[ -e "$BACKUP/$sub/$name" || -L "$BACKUP/$sub/$name" ]]; then
-        cp -p "$BACKUP/$sub/$name" "$BOTTLE/drive_c/windows/$sub/$name.macrdna-tmp"
+        tmp_cleanup_paths+=("$BOTTLE/drive_c/windows/$sub/$name.macrdna-tmp")
+        rm -f "$BOTTLE/drive_c/windows/$sub/$name.macrdna-tmp"
+        cp -Pp "$BACKUP/$sub/$name" "$BOTTLE/drive_c/windows/$sub/$name.macrdna-tmp"
         mv -f "$BOTTLE/drive_c/windows/$sub/$name.macrdna-tmp" "$BOTTLE/drive_c/windows/$sub/$name"
       else
         warn "the backup of $sub/$name is missing; leaving the current file"
