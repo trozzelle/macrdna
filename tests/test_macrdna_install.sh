@@ -435,6 +435,19 @@ for sys_prefix in /usr/local /opt /Applications /Library /System/Library /usr/bi
   grep -q "refusing to install into system directory" <<<"$sys_out" ||
     fail "expected a system-directory refusal for $sys_prefix, got: $sys_out"
 done
+if command -v zsh >/dev/null 2>&1; then
+  # Native zsh (e.g. 'curl ... | zsh') must emulate sh word splitting for protected-prefix checks.
+  for zsh_prefix in "$FAKE_HOME/Documents" "$FAKE_HOME/.local" /usr/local /opt/homebrew; do
+    if zsh_out="$(HOME="$FAKE_HOME" zsh "$RENDERED_INSTALL" --prefix "$zsh_prefix" --dry-run 2>&1)"; then
+      fail "install-release.sh under native zsh must refuse protected prefix $zsh_prefix"
+    fi
+    grep -q "refusing to install into" <<<"$zsh_out" ||
+      fail "expected protected-prefix refusal under native zsh for $zsh_prefix, got: $zsh_out"
+  done
+  zsh_ok="$(HOME="$FAKE_HOME" zsh "$RENDERED_INSTALL" --prefix "$FAKE_HOME/.local/macrdna" --dry-run)"
+  grep -qF "Prefix:     $(cd "$FAKE_HOME" && pwd -P)/.local/macrdna" <<<"$zsh_ok" ||
+    fail "install-release.sh under native zsh should still accept ~/.local/macrdna, got: $zsh_ok"
+fi
 # Canonicalization keeps ordinary relative prefixes working and reports the resolved path.
 dotdot_dry="$(in_dir "$TMP_ROOT/rel_cwd" sh "$RENDERED_INSTALL" --prefix ./missing/../dotdot_prefix --dry-run)"
 grep -qF "Prefix:     $(cd "$TMP_ROOT" && pwd -P)/rel_cwd/dotdot_prefix" <<<"$dotdot_dry" ||

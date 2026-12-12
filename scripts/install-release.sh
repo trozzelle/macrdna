@@ -12,6 +12,9 @@
 #   MACRDNA_REPO              GitHub owner/repo (default: trozzelle/macrdna)
 #   MACRDNA_RELEASE_BASE_URL  Override download base URL (for mirrors or offline tests)
 
+if [ -n "${ZSH_VERSION:-}" ]; then
+  emulate sh
+fi
 set -eu
 
 DEFAULT_REPO="@GITHUB_REPO@"
@@ -86,8 +89,8 @@ physical_dir() {
 }
 # ASCII lowercase, for the case-insensitive spelling match.
 lowercase() { printf '%s\n' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]'; }
-# True when $1 and $2 both exist and are one file (same device and inode). '-ef' is outside
-# POSIX, but every macOS /bin/sh (bash, dash, zsh) supports it.
+# True when $1 and $2 both exist and are one file (same device and inode). Older shellcheck
+# releases flag '-ef' under sh (SC3013), even though POSIX.1-2024 and every macOS /bin/sh support it.
 same_file() {
   # shellcheck disable=SC3013
   [ "$1" -ef "$2" ]
