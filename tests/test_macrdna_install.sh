@@ -15,7 +15,8 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/macrdna_install_test.XXXXXX")"
-cleanup() { rm -rf "$TMP_ROOT"; }
+# Restore permissions first so refusal tests that lock directories never block the cleanup.
+cleanup() { chmod -R u+rwx "$TMP_ROOT" 2>/dev/null || true; rm -rf "$TMP_ROOT"; }
 trap cleanup EXIT
 
 fail() {
@@ -168,11 +169,12 @@ grep -q '<string>pci:1002:7551</string>' "$PLIST_OUT" || fail "rendered plist mi
 grep -q '<string>--no-overdrive</string>' "$PLIST_OUT" || fail "rendered plist missing --no-overdrive"
 
 # 6. Binary release installer against a local fake release
-echo "  [6/12] testing scripts/install-release.sh (rendered, relative prefix, upgrade, dangling symlink, tamper)"
+echo "  [6/12] testing scripts/install-release.sh (rendered, relative prefix, upgrade, refusals, rollback, tamper)"
 REL_VER="0.1.0-test"
 REL_NAME="macrdna-${REL_VER}-macos-arm64"
 REL_DIST="$TMP_ROOT/dist"
-mkdir -p "$REL_DIST" "$TMP_ROOT/archive_src/$REL_NAME/bin"
+mkdir -p "$REL_DIST" "$TMP_ROOT/archive_src/$REL_NAME/bin" "$TMP_ROOT/archive_src/$REL_NAME/share/macrdna"
+printf '%s\n' "$REL_VER" > "$TMP_ROOT/archive_src/$REL_NAME/share/macrdna/VERSION"
 cat > "$TMP_ROOT/archive_src/$REL_NAME/bin/macrdna" <<EOF
 #!/bin/sh
 if [ "\${1:-}" = "sdk" ] && [ "\${2:-}" = "register" ] && [ -n "\${TEST_REG_LOG:-}" ]; then
@@ -194,6 +196,20 @@ grep -q "$REL_NAME.tar.gz" <<<"$rel_dry" || fail "release dry-run missing archiv
 grep -q "macrdna sdk register" <<<"$rel_dry" || fail "release dry-run missing discovery registration plan"
 rel_dry_noreg="$(sh "$RENDERED_INSTALL" --dry-run --no-register)"
 grep -q "skipped (--no-register)" <<<"$rel_dry_noreg" || fail "release --no-register not honored in dry-run"
+# Every network call in the release installer, including the latest-release lookup, is bounded.
+untimed_curl="$(grep -n '/usr/bin/curl' "$ROOT/scripts/install-release.sh" |
+  grep -vE -- '--connect-timeout [0-9]+ --max-time [0-9]+' || true)"
+[[ -z "$untimed_curl" ]] || fail "install-release.sh curl calls without timeouts: $untimed_curl"
+grep -qE -- '/usr/bin/curl -fsSLI --connect-timeout 15 --max-time 60 .*releases/latest' \
+  "$ROOT/scripts/install-release.sh" || fail "latest-release lookup must use bounded curl timeouts"
+
+# Paths and SHA-256 digests of every entry below $1 (restricted to $2... when given).
+tree_digest() {
+  local dir="$1"
+  shift
+  (cd "$dir" && find "${@:-.}" -print | LC_ALL=C sort &&
+    find "${@:-.}" -type f -exec shasum -a 256 {} + | LC_ALL=C sort)
+}
 
 REL_BIN="$TMP_ROOT/rel_bin"
 mkdir -p "$TMP_ROOT/rel_cwd" "$REL_BIN" "$TMP_ROOT/dummy_dir"
@@ -213,9 +229,273 @@ REL_PREFIX="$TMP_ROOT/rel_cwd/rel_prefix"
 [[ "$(readlink "$REL_BIN/macrdna")" == /* ]] || fail "relative --prefix produced non-absolute symlink target"
 [[ ! -e "$TMP_ROOT/dummy_dir/macrdna" ]] || fail "ln -sfn followed existing directory symlink"
 grep -q "$REL_VER" <<<"$("$REL_BIN/macrdna")" || fail "installed release binary output mismatch"
+printf 'stale\n' > "$REL_PREFIX/share/macrdna/stale-file"
+# Recipe apps inside the prefix survive an upgrade byte for byte.
+mkdir -p "$REL_PREFIX/apps/llama/bin" "$REL_PREFIX/apps/sd/bin"
+printf '#!/bin/sh\necho llama-server\n' > "$REL_PREFIX/apps/llama/bin/llama-server"
+chmod +x "$REL_PREFIX/apps/llama/bin/llama-server"
+printf '#!/bin/sh\necho sd\n' > "$REL_PREFIX/apps/sd/bin/sd"
+chmod +x "$REL_PREFIX/apps/sd/bin/sd"
+user_state_before="$(tree_digest "$REL_PREFIX" apps)"
 MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
   sh "$RENDERED_INSTALL" --prefix "$REL_PREFIX" --bin-dir "$REL_BIN" >/dev/null
 [[ -x "$REL_PREFIX/bin/macrdna" ]] || fail "in-place upgrade lost bin/macrdna"
+[[ ! -e "$REL_PREFIX/share/macrdna/stale-file" ]] || fail "upgrade must replace the old macrdna SDK files"
+[[ "$(tree_digest "$REL_PREFIX" apps)" == "$user_state_before" ]] ||
+  fail "upgrade must preserve apps/ byte for byte"
+[[ -x "$REL_PREFIX/apps/llama/bin/llama-server" ]] || fail "upgrade dropped the llama-server executable bit"
+if ls -d "$REL_PREFIX".bak.* "$REL_PREFIX".tmp.* >/dev/null 2>&1; then
+  fail "upgrade left a backup or staging directory behind"
+fi
+# A failure while carrying user state into the new tree (here: the move of apps/ fails)
+# restores the old prefix intact.
+prefix_before="$(tree_digest "$REL_PREFIX")"
+CARRY_BIN="$TMP_ROOT/carry_bin"
+mkdir -p "$CARRY_BIN"
+cat > "$CARRY_BIN/mv" <<'MVEOF'
+#!/bin/sh
+case "${1:-}" in
+  *.bak.*/apps) echo "mv: simulated carry failure" >&2; exit 1 ;;
+esac
+exec /bin/mv "$@"
+MVEOF
+chmod +x "$CARRY_BIN/mv"
+if carry_out="$(PATH="$CARRY_BIN:$PATH" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
+  sh "$RENDERED_INSTALL" --prefix "$REL_PREFIX" --no-symlink --no-register 2>&1)"; then
+  fail "install-release.sh must fail when user state cannot be carried over: $carry_out"
+fi
+grep -q "failed to carry apps into the new installation; keeping the previous installation" <<<"$carry_out" ||
+  fail "expected a carry-over failure, got: $carry_out"
+[[ "$(tree_digest "$REL_PREFIX")" == "$prefix_before" ]] ||
+  fail "failed upgrade must restore the previous installation, including user state"
+if ls -d "$REL_PREFIX".bak.* "$REL_PREFIX".tmp.* >/dev/null 2>&1; then
+  fail "failed upgrade left a backup or staging directory behind"
+fi
+# A signal arriving immediately after carrying user state (and a second signal during cleanup)
+# must still restore the previous installation intact with no leftover staging directories.
+sig_before="$(tree_digest "$REL_PREFIX")"
+SIG_BIN="$TMP_ROOT/sig_bin"
+mkdir -p "$SIG_BIN"
+cat > "$SIG_BIN/mv" <<'MVEOF'
+#!/bin/sh
+/bin/mv "$@"
+rc=$?
+case "${1:-}" in
+  *.bak.*/apps) kill -TERM "$PPID" 2>/dev/null || true ;;
+  *.tmp.*/apps) kill -TERM "$PPID" 2>/dev/null || true ;;
+esac
+exit "$rc"
+MVEOF
+chmod +x "$SIG_BIN/mv"
+set +e
+PATH="$SIG_BIN:$PATH" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
+  sh "$RENDERED_INSTALL" --prefix "$REL_PREFIX" --no-symlink --no-register >/dev/null 2>&1
+sig_rc=$?
+set -e
+[[ "$sig_rc" -eq 143 ]] || fail "install-release.sh must exit 143 on SIGTERM during upgrade carry (got $sig_rc)"
+[[ "$(tree_digest "$REL_PREFIX")" == "$sig_before" ]] ||
+  fail "SIGTERM during upgrade carry/cleanup must restore the previous installation intact"
+if ls -d "$REL_PREFIX".bak.* "$REL_PREFIX".tmp.* >/dev/null 2>&1; then
+  fail "SIGTERM during upgrade left a backup or staging directory behind"
+fi
+# An archive that ships a preserved user-state path is refused before the prefix is touched.
+BUNDLED_DIST="$TMP_ROOT/bundled_dist"
+BUNDLED_SRC="$TMP_ROOT/bundled_src"
+mkdir -p "$BUNDLED_DIST" "$BUNDLED_SRC"
+cp -R "$TMP_ROOT/archive_src/$REL_NAME" "$BUNDLED_SRC/$REL_NAME"
+mkdir -p "$BUNDLED_SRC/$REL_NAME/apps/llama/bin"
+printf 'shipped\n' > "$BUNDLED_SRC/$REL_NAME/apps/llama/bin/llama-server"
+COPYFILE_DISABLE=1 tar -czf "$BUNDLED_DIST/$REL_NAME.tar.gz" -C "$BUNDLED_SRC" "$REL_NAME"
+(cd "$BUNDLED_DIST" && shasum -a 256 "$REL_NAME.tar.gz" > SHA256SUMS)
+bundled_before="$(tree_digest "$REL_PREFIX")"
+if bundled_out="$(MACRDNA_RELEASE_BASE_URL="file://$BUNDLED_DIST" \
+  sh "$RENDERED_INSTALL" --prefix "$REL_PREFIX" --no-symlink --no-register 2>&1)"; then
+  fail "install-release.sh must refuse an archive that contains apps/: $bundled_out"
+fi
+grep -q "extracted archive unexpectedly contains apps" <<<"$bundled_out" ||
+  fail "expected a bundled-apps refusal, got: $bundled_out"
+[[ "$(tree_digest "$REL_PREFIX")" == "$bundled_before" ]] ||
+  fail "refused archive must leave the previous installation intact"
+if ls -d "$REL_PREFIX".bak.* "$REL_PREFIX".tmp.* >/dev/null 2>&1; then
+  fail "refused archive left a backup or staging directory behind"
+fi
+
+# The installer never replaces a directory that is not a macrdna installation: an arbitrary
+# directory, a source checkout reached through a stale MACRDNA_HOME, a git work tree, or the
+# home directory.
+assert_refused_untouched() {
+  local what="$1" dir="$2" out
+  shift 2
+  local before after
+  before="$(tree_digest "$dir")"
+  if out="$("$@" 2>&1)"; then
+    fail "install-release.sh replaced $what: $out"
+  fi
+  grep -q "refusing" <<<"$out" || fail "install-release.sh gave no refusal for $what: $out"
+  after="$(tree_digest "$dir")"
+  [[ "$before" == "$after" ]] || fail "install-release.sh modified $what"
+  if ls -d "$dir".bak.* "$dir".tmp.* >/dev/null 2>&1; then
+    fail "install-release.sh left staging next to $what"
+  fi
+}
+USER_DIR="$TMP_ROOT/user-data"
+mkdir -p "$USER_DIR/notes"
+printf 'precious\n' > "$USER_DIR/notes/todo.txt"
+printf 'keep\n' > "$USER_DIR/readme"
+assert_refused_untouched "a non-macrdna directory" "$USER_DIR" \
+  env MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" sh "$RENDERED_INSTALL" --prefix "$USER_DIR" --no-symlink --no-register
+CHECKOUT="$TMP_ROOT/macrdna-src"
+mkdir -p "$CHECKOUT/src" "$CHECKOUT/share/macrdna" "$CHECKOUT/libexec/macrdna"
+printf 'all:\n' > "$CHECKOUT/Makefile"
+printf 'int main(void) { return 0; }\n' > "$CHECKOUT/src/macrdnad.c"
+printf '/* uncommitted work */\n' > "$CHECKOUT/src/work.c"
+printf '0.1.0\n' > "$CHECKOUT/share/macrdna/VERSION"
+assert_refused_untouched "a source checkout (MACRDNA_HOME)" "$CHECKOUT" \
+  env MACRDNA_HOME="$CHECKOUT" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" sh "$RENDERED_INSTALL" --no-symlink --no-register
+GIT_TREE="$TMP_ROOT/git-tree"
+mkdir -p "$GIT_TREE/libexec/macrdna"
+printf 'gitdir: elsewhere\n' > "$GIT_TREE/.git"
+printf '#!/bin/sh\n' > "$GIT_TREE/libexec/macrdna/macrdnad"
+assert_refused_untouched "a git work tree" "$GIT_TREE" \
+  env MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" sh "$RENDERED_INSTALL" --prefix "$GIT_TREE" --no-symlink --no-register
+FAKE_HOME="$TMP_ROOT/fake-home"
+# Protected HOME directories are refused even when they look installable: ~/.local carries
+# macrdna markers and ~/Documents is empty, so only the protected-path check stops them.
+mkdir -p "$FAKE_HOME/.local/share/macrdna" "$FAKE_HOME/Documents"
+printf 'dotfile\n' > "$FAKE_HOME/.profile"
+printf '0.1.0\n' > "$FAKE_HOME/.local/share/macrdna/VERSION"
+assert_refused_untouched "the home directory" "$FAKE_HOME" \
+  env HOME="$FAKE_HOME" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" sh "$RENDERED_INSTALL" --prefix "$FAKE_HOME/" --no-symlink --no-register
+assert_refused_untouched "the HOME/.local directory" "$FAKE_HOME/.local" \
+  env HOME="$FAKE_HOME" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" sh "$RENDERED_INSTALL" --prefix "$FAKE_HOME/.local" --no-symlink --no-register
+assert_refused_untouched "the HOME/Documents directory" "$FAKE_HOME/Documents" \
+  env HOME="$FAKE_HOME" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" sh "$RENDERED_INSTALL" --prefix "$FAKE_HOME/Documents" --no-symlink --no-register
+# '.' and '..' segments, relative prefixes, and symlinked parents or HOME never slip past the
+# protected-path check: the prefix is compared in its physical form.
+in_dir() { local dir="$1"; shift; (cd "$dir" && "$@"); }
+mkdir -p "$FAKE_HOME/Downloads"
+HOME_LINK="$TMP_ROOT/home-link"
+ln -s "$FAKE_HOME" "$HOME_LINK"
+assert_refused_untouched "HOME/Documents via ./Documents from HOME" "$FAKE_HOME/Documents" \
+  in_dir "$FAKE_HOME" env HOME="$FAKE_HOME" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
+  sh "$RENDERED_INSTALL" --prefix ./Documents --no-symlink --no-register
+assert_refused_untouched "HOME/.local via ./.local from HOME" "$FAKE_HOME/.local" \
+  in_dir "$FAKE_HOME" env HOME="$FAKE_HOME" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
+  sh "$RENDERED_INSTALL" --prefix ./.local --no-symlink --no-register
+assert_refused_untouched "HOME/Documents via ../Documents from HOME/Downloads" "$FAKE_HOME/Documents" \
+  in_dir "$FAKE_HOME/Downloads" env HOME="$FAKE_HOME" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
+  sh "$RENDERED_INSTALL" --prefix ../Documents --no-symlink --no-register
+assert_refused_untouched "HOME/.local via HOME/./.local" "$FAKE_HOME/.local" \
+  env HOME="$FAKE_HOME" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
+  sh "$RENDERED_INSTALL" --prefix "$FAKE_HOME/./.local" --no-symlink --no-register
+assert_refused_untouched "HOME/.local via a symlinked parent" "$FAKE_HOME/.local" \
+  env HOME="$FAKE_HOME" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
+  sh "$RENDERED_INSTALL" --prefix "$HOME_LINK/.local" --no-symlink --no-register
+assert_refused_untouched "HOME/Documents when HOME is a symlink" "$FAKE_HOME/Documents" \
+  env HOME="$HOME_LINK" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
+  sh "$RENDERED_INSTALL" --prefix "$FAKE_HOME/Documents" --no-symlink --no-register
+# Case variants (the default APFS volume is case-insensitive), Unicode normalization variants, a
+# symlink to '/' among the parents, and a symlink prefix naming a protected directory are refused
+# by spelling or by file identity.
+mkdir -p "$FAKE_HOME/Desktop"
+assert_refused_untouched "HOME/Documents via HOME/documents" "$FAKE_HOME/Documents" \
+  env HOME="$FAKE_HOME" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
+  sh "$RENDERED_INSTALL" --prefix "$FAKE_HOME/documents" --no-symlink --no-register
+assert_refused_untouched "HOME/.local via HOME/.LOCAL" "$FAKE_HOME/.local" \
+  env HOME="$FAKE_HOME" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
+  sh "$RENDERED_INSTALL" --prefix "$FAKE_HOME/.LOCAL" --no-symlink --no-register
+ROOT_LINK="$TMP_ROOT/root-link"
+ln -s / "$ROOT_LINK"
+assert_refused_untouched "HOME/Desktop through a symlink to /" "$FAKE_HOME/Desktop" \
+  env HOME="$FAKE_HOME" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
+  sh "$RENDERED_INSTALL" --prefix "$ROOT_LINK$FAKE_HOME/Desktop" --no-symlink --no-register
+DOCS_LINK="$TMP_ROOT/documents-link"
+ln -s "$FAKE_HOME/Documents" "$DOCS_LINK"
+assert_refused_untouched "a symlink prefix naming HOME/Documents" "$FAKE_HOME/Documents" \
+  env HOME="$FAKE_HOME" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
+  sh "$RENDERED_INSTALL" --prefix "$DOCS_LINK" --no-symlink --no-register
+[[ -L "$DOCS_LINK" ]] || fail "install-release.sh replaced a symlink prefix naming HOME/Documents"
+NFC_HOME="$TMP_ROOT/caf$(printf '\303\251')-home"
+NFD_HOME="$TMP_ROOT/cafe$(printf '\314\201')-home"
+mkdir -p "$NFC_HOME/Documents"
+if [[ -d "$NFD_HOME/Documents" ]]; then
+  # Only on a normalization-insensitive volume (APFS) do both spellings name one directory.
+  assert_refused_untouched "HOME/Documents via a Unicode normalization variant" "$NFC_HOME/Documents" \
+    env HOME="$NFC_HOME" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
+    sh "$RENDERED_INSTALL" --prefix "$NFD_HOME/Documents" --no-symlink --no-register
+fi
+SYS_LINK="$TMP_ROOT/usr-link"
+ln -s /usr "$SYS_LINK"
+for sys_prefix in /usr/local /opt /Applications /Library /System/Library /usr/bin/macrdna \
+  /opt/./homebrew /usr/./local /usr/local/../bin/macrdna "$SYS_LINK/local" /USR/LOCAL \
+  /system/library /Opt/Homebrew "$ROOT_LINK/usr/local" "$ROOT_LINK/usr/bin/macrdna"; do
+  if sys_out="$(sh "$RENDERED_INSTALL" --prefix "$sys_prefix" --dry-run 2>&1)"; then
+    fail "install-release.sh must refuse system prefix $sys_prefix"
+  fi
+  grep -q "refusing to install into system directory" <<<"$sys_out" ||
+    fail "expected a system-directory refusal for $sys_prefix, got: $sys_out"
+done
+if command -v zsh >/dev/null 2>&1; then
+  # Native zsh (e.g. 'curl ... | zsh') must emulate sh word splitting for protected-prefix checks.
+  for zsh_prefix in "$FAKE_HOME/Documents" "$FAKE_HOME/.local" /usr/local /opt/homebrew; do
+    if zsh_out="$(HOME="$FAKE_HOME" zsh "$RENDERED_INSTALL" --prefix "$zsh_prefix" --dry-run 2>&1)"; then
+      fail "install-release.sh under native zsh must refuse protected prefix $zsh_prefix"
+    fi
+    grep -q "refusing to install into" <<<"$zsh_out" ||
+      fail "expected protected-prefix refusal under native zsh for $zsh_prefix, got: $zsh_out"
+  done
+  zsh_ok="$(HOME="$FAKE_HOME" zsh "$RENDERED_INSTALL" --prefix "$FAKE_HOME/.local/macrdna" --dry-run)"
+  grep -qF "Prefix:     $(cd "$FAKE_HOME" && pwd -P)/.local/macrdna" <<<"$zsh_ok" ||
+    fail "install-release.sh under native zsh should still accept ~/.local/macrdna, got: $zsh_ok"
+fi
+# Canonicalization keeps ordinary relative prefixes working and reports the resolved path.
+dotdot_dry="$(in_dir "$TMP_ROOT/rel_cwd" sh "$RENDERED_INSTALL" --prefix ./missing/../dotdot_prefix --dry-run)"
+grep -qF "Prefix:     $(cd "$TMP_ROOT" && pwd -P)/rel_cwd/dotdot_prefix" <<<"$dotdot_dry" ||
+  fail "expected a canonical relative prefix in the dry-run plan, got: $dotdot_dry"
+if [[ "$(id -u)" -ne 0 ]]; then
+  # A directory the installer cannot list is never mistaken for an empty one.
+  LOCKED_PREFIX="$TMP_ROOT/locked-prefix"
+  LOCKED_TMP="$TMP_ROOT/locked_tmp"
+  mkdir -p "$LOCKED_PREFIX" "$LOCKED_TMP"
+  printf 'precious\n' > "$LOCKED_PREFIX/data"
+  for locked_mode in 000 311; do
+    chmod "$locked_mode" "$LOCKED_PREFIX"
+    if locked_out="$(TMPDIR="$LOCKED_TMP" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
+      sh "$RENDERED_INSTALL" --prefix "$LOCKED_PREFIX" --no-symlink --no-register 2>&1)"; then
+      chmod 755 "$LOCKED_PREFIX"
+      fail "install-release.sh replaced an unreadable directory (mode $locked_mode): $locked_out"
+    fi
+    chmod 755 "$LOCKED_PREFIX"
+    grep -q "cannot read existing directory" <<<"$locked_out" ||
+      fail "expected an unreadable-directory refusal (mode $locked_mode), got: $locked_out"
+    [[ "$(ls -A "$LOCKED_PREFIX")" == "data" && "$(cat "$LOCKED_PREFIX/data")" == "precious" ]] ||
+      fail "install-release.sh modified an unreadable directory (mode $locked_mode)"
+    [[ -z "$(ls -A "$LOCKED_TMP")" ]] ||
+      fail "install-release.sh downloaded before refusing an unreadable directory (mode $locked_mode)"
+    if ls -d "$LOCKED_PREFIX".bak.* "$LOCKED_PREFIX".tmp.* >/dev/null 2>&1; then
+      fail "install-release.sh left staging next to an unreadable directory (mode $locked_mode)"
+    fi
+  done
+fi
+EMPTY_PREFIX="$TMP_ROOT/empty-prefix"
+mkdir -p "$EMPTY_PREFIX"
+MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
+  sh "$RENDERED_INSTALL" --prefix "$EMPTY_PREFIX" --no-symlink --no-register >/dev/null ||
+  fail "install-release.sh must install into an existing empty directory"
+[[ -f "$EMPTY_PREFIX/share/macrdna/VERSION" ]] || fail "install into an empty directory missing VERSION"
+# An archive that is not a macrdna release tree is rejected.
+BARE_DIST="$TMP_ROOT/bare_dist"
+BARE_SRC="$TMP_ROOT/bare_src"
+mkdir -p "$BARE_DIST" "$BARE_SRC/$REL_NAME/bin"
+cp "$TMP_ROOT/archive_src/$REL_NAME/bin/macrdna" "$BARE_SRC/$REL_NAME/bin/macrdna"
+COPYFILE_DISABLE=1 tar -czf "$BARE_DIST/$REL_NAME.tar.gz" -C "$BARE_SRC" "$REL_NAME"
+(cd "$BARE_DIST" && shasum -a 256 "$REL_NAME.tar.gz" > SHA256SUMS)
+if bare_out="$(MACRDNA_RELEASE_BASE_URL="file://$BARE_DIST" \
+  sh "$RENDERED_INSTALL" --prefix "$TMP_ROOT/bare_prefix" --no-symlink --no-register 2>&1)"; then
+  fail "install-release.sh must reject an archive without share/macrdna/VERSION: $bare_out"
+fi
+grep -q "missing share/macrdna/VERSION" <<<"$bare_out" || fail "expected a non-release archive refusal, got: $bare_out"
+[[ ! -e "$TMP_ROOT/bare_prefix" ]] || fail "rejected archive must not create the prefix"
 
 DANGLING_PREFIX="$TMP_ROOT/dangling_prefix"
 ln -s "$TMP_ROOT/does_not_exist" "$DANGLING_PREFIX"

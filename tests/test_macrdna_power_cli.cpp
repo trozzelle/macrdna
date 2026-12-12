@@ -179,6 +179,11 @@ void test_parse_power_cli_args()
 	assert(parse({"set", "balanced"}, p) == 0 && p.preset == PowerPreset::Balanced);
 	assert(parse({"set", "full"}, p) == 0 && p.preset == PowerPreset::Full);
 	assert((p.req.flags & MACRDNA_POWER_SET_FLAG_PERSIST) != 0u);
+	/* --no-persist is an alias for --no-save on set and reset. */
+	assert(parse({"set", "230", "--no-persist"}, p) == 0 && p.req.power_limit_w == 230u);
+	assert((p.req.flags & MACRDNA_POWER_SET_FLAG_PERSIST) == 0u);
+	assert(parse({"set", "--no-persist", "320", "--allow-over-default"}, p) == 0);
+	assert(p.req.flags == MACRDNA_POWER_SET_FLAG_ALLOW_OVER_DEFAULT);
 
 	/* power + fan knobs */
 	assert(parse({"set", "240", "--acoustic-limit", "1800", "--fan-target-temp", "80",
@@ -211,6 +216,10 @@ void test_parse_power_cli_args()
 	assert(parse({"reset", "all"}, p) == 0 && p.req.reset_mask == MACRDNA_POWER_FIELD_ALL);
 	assert(parse({"reset", "fan", "--no-save"}, p) == 0);
 	assert(p.req.reset_mask == MACRDNA_POWER_FIELD_ALL_FAN && p.req.flags == 0u);
+	assert(parse({"reset", "watts", "--no-persist"}, p) == 0);
+	assert(p.req.reset_mask == MACRDNA_POWER_FIELD_POWER_LIMIT && p.req.flags == 0u);
+	assert(parse({"reset", "--no-persist"}, p) == 0);
+	assert(p.req.reset_mask == MACRDNA_POWER_FIELD_ALL && p.req.flags == 0u);
 	assert(parse({"reset", "acoustic-limit"}, p) == 0 && p.req.reset_mask == MACRDNA_POWER_FIELD_ACOUSTIC_LIMIT);
 	assert(parse({"reset", "watts"}, p) == 0 && p.req.reset_mask == MACRDNA_POWER_FIELD_POWER_LIMIT);
 	assert(parse({"reset", "acoustic-target"}, p) == 0 && p.req.reset_mask == MACRDNA_POWER_FIELD_ACOUSTIC_TARGET);
@@ -237,12 +246,15 @@ void test_parse_power_cli_args()
 	assert(parse({"set", "--fan-target-temp", "80", "--fan-target-temp", "81"}, p) == -EINVAL);
 	assert(parse({"set", "--fan-curve", "70:40,60:50"}, p) == -EINVAL);
 	assert(parse({"set", "--no-save=1", "230"}, p) == -EINVAL);
+	assert(parse({"set", "--no-persist=1", "230"}, p) == -EINVAL);
+	assert(parse({"set", "--no-persist"}, p) == -EINVAL);
 	assert(parse({"set", "--bogus", "1"}, p) == -EINVAL);
 	assert(parse({"reset", "bogus"}, p) == -EINVAL);
 	assert(parse({"reset", "fan", "watts"}, p) == -EINVAL);
 	assert(parse({"reset", "--allow-over-default"}, p) == -EINVAL);
 	assert(parse({"reset", "--watts", "230"}, p) == -EINVAL);
 	assert(parse({"show", "--no-save"}, p) == -EINVAL);
+	assert(parse({"show", "--no-persist"}, p) == -EINVAL);
 	assert(parse({"show", "230"}, p) == -EINVAL);
 	assert(parse({"frobnicate"}, p) == -EINVAL);
 	assert(parse({"--socket"}, p) == -EINVAL);
@@ -723,6 +735,11 @@ void test_cmd_power_mock_daemon()
 
 	/* set quiet --no-save: live only, file untouched */
 	r = run_power(d.sock, {"set", "quiet", "--no-save"});
+	assert(r.rc == 0);
+	assert(d.hw.cur == 210u);
+	assert(contains(slurp(cfg), "\"power_limit_w\": 230"));
+	/* set quiet --no-persist (alias): live only, file still holds 230 */
+	r = run_power(d.sock, {"set", "quiet", "--no-persist"});
 	assert(r.rc == 0);
 	assert(d.hw.cur == 210u);
 	assert(contains(slurp(cfg), "\"power_limit_w\": 230"));

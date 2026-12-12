@@ -5,6 +5,7 @@
 #include "cli/macrdna_service.h"
 #include "cli/macrdna_daemon_check.h"
 #include "cli/macrdna_doctor.h"
+#include "cli/json.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -12,10 +13,12 @@
 #include <cstring>
 #include <fcntl.h>
 #include <fstream>
+#include <initializer_list>
 #include <sstream>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <utility>
 
 namespace macrdna::cli {
 namespace {
@@ -129,6 +132,64 @@ std::string render_plist_xml(const PlistSpec &spec)
 	    << "</dict>\n"
 	    << "</plist>\n";
 	return oss.str();
+}
+
+/*
+ * Control characters a plist value may not hold: the C0 controls XML 1.0 forbids (all but TAB,
+ * LF, and CR), plus DEL, which XML 1.0 allows but macrdna rejects as a control character.
+ */
+bool is_control_byte(unsigned char c)
+{
+	return (c < 0x20u && c != '\t' && c != '\n' && c != '\r') || c == 0x7fu;
+}
+
+std::string plist_unsafe_error(std::string_view what)
+{
+	return std::string(what) + " contains control characters, characters XML 1.0 forbids, or "
+	                           "invalid UTF-8 that a LaunchAgent plist cannot hold";
+}
+
+/* True when every named value can be carried by a plist; otherwise err names the first one. */
+bool plist_values_safe(
+	std::initializer_list<std::pair<std::string_view, std::string_view>> named_values,
+	std::string &err)
+{
+	for (const auto &[what, value] : named_values) {
+		if (!is_plist_safe_text(value)) {
+			err = plist_unsafe_error(what);
+			return false;
+		}
+	}
+	return true;
+}
+
+/*
+ * Render spec into out only when every value it embeds can be carried by a plist. Renderers name
+ * their options first; this names what remains (install prefix, PATH, log path, inherited
+ * environment, discovered binary paths) and never drops or rewrites bytes.
+ */
+int render_checked_plist(const PlistSpec &spec, std::string &out, std::string &err)
+{
+	if (!plist_values_safe(
+		    {{"the install prefix", spec.working_dir},
+	             {"PATH (from HOMEBREW_PREFIX or the install prefix)", spec.launch_path},
+	             {"the log directory", spec.log_path}},
+		    err))
+		return -EINVAL;
+	for (const auto &[name, value] : spec.env_vars) {
+		if (!is_plist_safe_text(value)) {
+			err = plist_unsafe_error("environment variable " + name);
+			return -EINVAL;
+		}
+	}
+	for (const auto &arg : spec.program_args) {
+		if (!is_plist_safe_text(arg)) {
+			err = plist_unsafe_error("a program path or argument");
+			return -EINVAL;
+		}
+	}
+	out = render_plist_xml(spec);
+	return 0;
 }
 
 std::string macrdna_cli_binary_path(const InstallPaths &paths)
@@ -628,6 +689,20 @@ std::string xml_escape(std::string_view s)
 	return out;
 }
 
+bool is_plist_safe_text(std::string_view s)
+{
+	for (char c : s) {
+		if (is_control_byte(static_cast<unsigned char>(c)))
+			return false;
+	}
+	/*
+	 * XML 1.0 excludes the noncharacters U+FFFE and U+FFFF. Their encodings cannot
+	 * straddle code point boundaries in valid UTF-8, so a byte search is exact.
+	 */
+	return is_valid_utf8(s) && s.find("\xef\xbf\xbe") == std::string_view::npos &&
+	       s.find("\xef\xbf\xbf") == std::string_view::npos;
+}
+
 bool path_is_external_volume(std::string_view path)
 {
 	return path == "/Volumes" || path.rfind("/Volumes/", 0u) == 0u;
@@ -759,13 +834,33 @@ int parse_service_install_args(const std::vector<std::string> &args,
 		err = "--model PATH is required when a model server is enabled (or pass --no-server)";
 		return -EINVAL;
 	}
+
+	/* Every value lands in a LaunchAgent plist: refuse what a plist value may not hold. */
+	if (!plist_values_safe({{"--socket", cfg.socket_path},
+	                        {"--model", cfg.model_path},
+	                        {"--mode", cfg.serve_mode},
+	                        {"--host/--listen", cfg.listen_host},
+	                        {"--preset", cfg.loom_preset},
+	                        {"--dock-host", cfg.dock_host},
+	                        {"--dock-fallback-host", cfg.dock_fallback_host},
+	                        {"--dock-volume", cfg.dock_volume}},
+	                       err))
+		return -EINVAL;
+	for (const auto &extra : cfg.extra_server_args) {
+		if (!plist_values_safe({{"a model server argument", extra}}, err))
+			return -EINVAL;
+	}
 	return 0;
 }
 
-std::string render_macrdnad_plist(const InstallPaths &raw_paths,
-				 const ServiceInstallConfig &cfg,
-				 const std::string &logs_dir)
+int render_macrdnad_plist(const InstallPaths &raw_paths, const ServiceInstallConfig &cfg,
+                          const std::string &logs_dir, std::string &out, std::string &err)
 {
+	out.clear();
+	err.clear();
+	if (!plist_values_safe({{"--socket", cfg.socket_path}, {"the log directory", logs_dir}},
+	                       err))
+		return -EINVAL;
 	const InstallPaths paths = resolve_stable_service_paths(raw_paths);
 	PlistSpec spec;
 	spec.label        = kLabelmacrdnad;
@@ -792,13 +887,25 @@ std::string render_macrdnad_plist(const InstallPaths &raw_paths,
 		if (const char *val = std::getenv(name); val && val[0] != '\0')
 			spec.env_vars.emplace_back(name, val);
 	}
-	return render_plist_xml(spec);
+	return render_checked_plist(spec, out, err);
 }
 
-std::string render_macrdna_serve_plist(const InstallPaths &raw_paths,
-				      const ServiceInstallConfig &cfg,
-				      const std::string &logs_dir)
+int render_macrdna_serve_plist(const InstallPaths &raw_paths, const ServiceInstallConfig &cfg,
+                               const std::string &logs_dir, std::string &out, std::string &err)
 {
+	out.clear();
+	err.clear();
+	if (!plist_values_safe({{"--socket", cfg.socket_path},
+	                        {"--model", cfg.model_path},
+	                        {"--mode", cfg.serve_mode},
+	                        {"--host/--listen", cfg.listen_host},
+	                        {"the log directory", logs_dir}},
+	                       err))
+		return -EINVAL;
+	for (const auto &extra : cfg.extra_server_args) {
+		if (!plist_values_safe({{"a model server argument", extra}}, err))
+			return -EINVAL;
+	}
 	const InstallPaths paths = resolve_stable_service_paths(raw_paths);
 	PlistSpec spec;
 	spec.label        = kLabelServe;
@@ -843,13 +950,25 @@ std::string render_macrdna_serve_plist(const InstallPaths &raw_paths,
 	for (const auto &arg : serve_flags)
 		spec.program_args.push_back(arg);
 
-	return render_plist_xml(spec);
+	return render_checked_plist(spec, out, err);
 }
 
-std::string render_loom_serve_plist(const InstallPaths &raw_paths,
-				    const ServiceInstallConfig &cfg,
-				    const std::string &logs_dir)
+int render_loom_serve_plist(const InstallPaths &raw_paths, const ServiceInstallConfig &cfg,
+                            const std::string &logs_dir, std::string &out, std::string &err)
 {
+	out.clear();
+	err.clear();
+	if (!plist_values_safe({{"--socket", cfg.socket_path},
+	                        {"--model", cfg.model_path},
+	                        {"--preset", cfg.loom_preset},
+	                        {"--host/--listen", cfg.listen_host},
+	                        {"the log directory", logs_dir}},
+	                       err))
+		return -EINVAL;
+	for (const auto &extra : cfg.extra_server_args) {
+		if (!plist_values_safe({{"a model server argument", extra}}, err))
+			return -EINVAL;
+	}
 	const InstallPaths paths = resolve_stable_service_paths(raw_paths);
 	PlistSpec spec;
 	spec.label        = kLabelLoomServe;
@@ -878,13 +997,27 @@ std::string render_loom_serve_plist(const InstallPaths &raw_paths,
 	for (const auto &extra : cfg.extra_server_args)
 		spec.program_args.push_back(extra);
 
-	return render_plist_xml(spec);
+	return render_checked_plist(spec, out, err);
 }
 
-std::string render_dock_agent_plist(const InstallPaths &raw_paths,
-				    const ServiceInstallConfig &cfg,
-				    const std::string &logs_dir)
+int render_dock_agent_plist(const InstallPaths &raw_paths, const ServiceInstallConfig &cfg,
+                            const std::string &logs_dir, std::string &out, std::string &err)
 {
+	out.clear();
+	err.clear();
+	if (!plist_values_safe({{"--dock-host", cfg.dock_host},
+	                        {"--dock-fallback-host", cfg.dock_fallback_host},
+	                        {"--dock-volume", cfg.dock_volume},
+	                        {"--socket", cfg.socket_path},
+	                        {"--host/--listen", cfg.listen_host},
+	                        {"the log directory", logs_dir}},
+	                       err))
+		return -EINVAL;
+	const std::string python_bin = find_python3_bin();
+	if (!plist_values_safe(
+		    {{"the python3 path (MACRDNA_PYTHON, HOMEBREW_PREFIX, or PATH)", python_bin}},
+		    err))
+		return -EINVAL;
 	const InstallPaths paths = resolve_stable_service_paths(raw_paths);
 	PlistSpec spec;
 	spec.label        = kLabelDockAgent;
@@ -900,9 +1033,10 @@ std::string render_dock_agent_plist(const InstallPaths &raw_paths,
 		server_url = listen_to_client_url(cfg.listen_host, cfg.listen_port);
 
 	spec.program_args = {
-		find_python3_bin(),
+		python_bin,
 		find_libexec_binary(paths, "macrdna_dock_agent.py"),
-		"--host", cfg.dock_host,
+		"--host",
+		cfg.dock_host,
 	};
 	if (!cfg.dock_fallback_host.empty()) {
 		spec.program_args.push_back("--fallback-host");
@@ -921,7 +1055,7 @@ std::string render_dock_agent_plist(const InstallPaths &raw_paths,
 	spec.program_args.push_back("--interval");
 	spec.program_args.push_back(std::to_string(cfg.dock_interval));
 
-	return render_plist_xml(spec);
+	return render_checked_plist(spec, out, err);
 }
 
 int cmd_logs(const InstallPaths & /*paths*/, const std::vector<std::string> &args)
@@ -1088,6 +1222,23 @@ int cmd_service(const InstallPaths &paths, const std::vector<std::string> &args)
 				     cfg.model_path.c_str());
 		}
 
+		/* Render every agent before touching launchd so a bad value leaves services as-is. */
+		std::string macrdnad_xml;
+		std::string server_xml;
+		std::string dock_xml;
+		int render_rc = render_macrdnad_plist(paths, cfg, logs_dir, macrdnad_xml, err);
+		if (render_rc == 0 && cfg.server_kind == ServiceServerKind::macrdnaServe)
+			render_rc =
+				render_macrdna_serve_plist(paths, cfg, logs_dir, server_xml, err);
+		else if (render_rc == 0 && cfg.server_kind == ServiceServerKind::LoomServe)
+			render_rc = render_loom_serve_plist(paths, cfg, logs_dir, server_xml, err);
+		if (render_rc == 0 && !cfg.dock_host.empty())
+			render_rc = render_dock_agent_plist(paths, cfg, logs_dir, dock_xml, err);
+		if (render_rc != 0) {
+			std::fprintf(stderr, "macrdna service install: %s\n", err.c_str());
+			return 1;
+		}
+
 		if (int rc = mkdir_p(agents_dir); rc != 0) {
 			std::fprintf(stderr, "macrdna service install: cannot create %s: %s\n",
 				     agents_dir.c_str(), std::strerror(-rc));
@@ -1103,7 +1254,7 @@ int cmd_service(const InstallPaths &paths, const std::vector<std::string> &args)
 			bootout_label(agents_dir, lbl);
 
 		const std::string macrdnad_plist = plist_path_for(agents_dir, kLabelmacrdnad);
-		if (int rc = write_text_file(macrdnad_plist, render_macrdnad_plist(paths, cfg, logs_dir)); rc != 0) {
+		if (int rc = write_text_file(macrdnad_plist, macrdnad_xml); rc != 0) {
 			std::fprintf(stderr, "macrdna service install: failed to write %s: %s\n",
 				     macrdnad_plist.c_str(), std::strerror(-rc));
 			return 1;
@@ -1115,7 +1266,7 @@ int cmd_service(const InstallPaths &paths, const std::vector<std::string> &args)
 		if (cfg.server_kind == ServiceServerKind::macrdnaServe) {
 			remove_label(agents_dir, kLabelLoomServe);
 			const std::string p = plist_path_for(agents_dir, kLabelServe);
-			if (int rc = write_text_file(p, render_macrdna_serve_plist(paths, cfg, logs_dir)); rc != 0) {
+			if (int rc = write_text_file(p, server_xml); rc != 0) {
 				std::fprintf(stderr, "macrdna service install: failed to write %s: %s\n",
 					     p.c_str(), std::strerror(-rc));
 				return 1;
@@ -1126,7 +1277,7 @@ int cmd_service(const InstallPaths &paths, const std::vector<std::string> &args)
 		} else if (cfg.server_kind == ServiceServerKind::LoomServe) {
 			remove_label(agents_dir, kLabelServe);
 			const std::string p = plist_path_for(agents_dir, kLabelLoomServe);
-			if (int rc = write_text_file(p, render_loom_serve_plist(paths, cfg, logs_dir)); rc != 0) {
+			if (int rc = write_text_file(p, server_xml); rc != 0) {
 				std::fprintf(stderr, "macrdna service install: failed to write %s: %s\n",
 					     p.c_str(), std::strerror(-rc));
 				return 1;
@@ -1141,7 +1292,7 @@ int cmd_service(const InstallPaths &paths, const std::vector<std::string> &args)
 
 		if (!cfg.dock_host.empty()) {
 			const std::string p = plist_path_for(agents_dir, kLabelDockAgent);
-			if (int rc = write_text_file(p, render_dock_agent_plist(paths, cfg, logs_dir)); rc != 0) {
+			if (int rc = write_text_file(p, dock_xml); rc != 0) {
 				std::fprintf(stderr, "macrdna service install: failed to write %s: %s\n",
 					     p.c_str(), std::strerror(-rc));
 				return 1;

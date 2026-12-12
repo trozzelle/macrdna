@@ -4,6 +4,15 @@ All notable changes to macrdna are documented here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Added
+- **`macrdna gpu queue` and `macrdna gpu clean [--keep N]`:** `queue` lists running jobs and the FIFO wait queue with each job's position, pause blocking, and device reservations (`--json` for scripts); `clean` reaps dead workers and drops finished job history and logs, keeping the `N` newest (0..50, default 0).
+- **`--no-persist` alias for `--no-save`** on `macrdna power set` and `macrdna power reset`.
+
+### Fixed
+- **Release installer (`scripts/install-release.sh`):** refuses to replace system directories, the home directory and its standard subdirectories, source checkouts, unreadable directories, and non-empty directories that are not a macrdna installation, comparing the prefix in its physical form and by file identity, and its spelling case-insensitively, so relative paths, `.` and `..` segments, symlinked parent directories (including a symlink to `/`), symlinks to a protected directory, and case or Unicode normalization variants cannot bypass the check; keeps installed recipe apps (`apps/`) across in-place upgrades and restores the previous installation intact if carrying them over fails or the upgrade is interrupted (`SIGHUP`, `SIGINT`, `SIGTERM`); bounds the latest-release lookup with connect and total timeouts; and rejects archives that are not a macrdna release tree.
+- **LaunchAgent plists (`macrdna service install`):** every value embedded in the `macrdnad`, `llama-server`, `loom-serve`, and `dock-agent` agents (options, inherited environment, PATH, install, binary, and log paths) must be valid UTF-8 without ASCII control characters (other than TAB, LF, and CR) or the noncharacters U+FFFE and U+FFFF that XML 1.0 forbids; the first offending value is named and nothing is written. All agents are rendered before any running service is stopped.
+- **GPU scheduler text:** job commands, labels, working directories, the `gpu submit` state directory (which holds recorded job logs), and `gpu pause --reason` must be valid UTF-8, and a scheduler state that is not valid UTF-8 is never saved (`-EILSEQ`).
+
 ## [0.3.2] - 2026-12-09
 
 ### Fixed

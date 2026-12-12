@@ -163,6 +163,24 @@ std::string current_cwd()
 	return "/";
 }
 
+/*
+ * Job records persist as JSON, which only carries well-formed UTF-8 strings. Returns the first
+ * field that is not valid UTF-8, or nullptr.
+ */
+const char *non_utf8_job_field(const std::vector<std::string> &argv, const std::string &label,
+                               const std::string &cwd)
+{
+	for (const auto &a : argv) {
+		if (!is_valid_utf8(a))
+			return "command";
+	}
+	if (!is_valid_utf8(label))
+		return "--label";
+	if (!is_valid_utf8(cwd))
+		return "current directory";
+	return nullptr;
+}
+
 std::string basename_of(std::string_view p)
 {
 	size_t slash = p.rfind('/');
@@ -841,8 +859,10 @@ void print_gpu_usage()
 		"\n"
 		"Multi-device GPU scheduler (Apple Silicon Metal + AMD R9700):\n"
 		"  status  [--json] [--socket PATH] [--state-dir DIR]\n"
-		"          Show Metal & R9700 leases, FIFO reservations, queue, history, and live telemetry\n"
-		"  run     --device <metal|amd|both|all> [--timeout SECS] [--no-wait] [--label NAME]\n"
+		"          Show Metal & R9700 leases, FIFO reservations, queue, history, and live "
+		"telemetry\n"
+		"  run     --device <metal|amd|both|all> [--timeout SECS] [--no-wait] [--label "
+		"NAME]\n"
 		"          [--no-yield] [--socket PATH] [--state-dir DIR] -- <cmd...>\n"
 		"          Acquire GPU(s) in strict FIFO order and run command synchronously\n"
 		"  submit  --device <metal|amd|both|all> [--label NAME] [--no-yield] [--json]\n"
@@ -854,10 +874,15 @@ void print_gpu_usage()
 		"          Print or follow an async job's log output\n"
 		"  cancel  <job_id> [--force] [--json] [--socket PATH] [--state-dir DIR]\n"
 		"          Cancel a queued job or terminate a running job's process group\n"
+		"  queue   [--json] [--state-dir DIR]\n"
+		"          List running jobs and the FIFO wait queue with per-job reservations\n"
 		"  pause   <metal|amd|both|all> [--reason TEXT] [--stop-services] [--json]\n"
 		"          Pause scheduling on one or both GPUs\n"
 		"  resume  <metal|amd|both|all> [--json]\n"
-		"          Resume scheduling on one or both GPUs (and restore yielded services if idle)\n");
+		"          Resume scheduling on one or both GPUs (and restore yielded services if "
+		"idle)\n"
+		"  clean   [--keep N] [--json] [--state-dir DIR]\n"
+		"          Reap dead workers and drop finished history/logs (keep N newest)\n");
 }
 
 std::string device_state_label(uint32_t dev_bit, const GpuReservationSnapshot &snap)
@@ -1126,6 +1151,13 @@ int cmd_gpu_run(const std::vector<std::string> &args, const GpuPlatformOps &ops)
 	}
 	if (label.empty())
 		label = basename_of(cmd_argv[0]);
+	if (const char *field = non_utf8_job_field(cmd_argv, label, current_cwd())) {
+		std::fprintf(stderr,
+		             "macrdna gpu run: the %s must be valid UTF-8 (job records are stored "
+		             "as JSON)\n",
+		             field);
+		return 2;
+	}
 
 	SignalGuard sig_guard;
 
@@ -1371,6 +1403,21 @@ int cmd_gpu_submit(const InstallPaths &paths,
 	}
 	if (label.empty())
 		label = basename_of(cmd_argv[0]);
+	if (const char *field = non_utf8_job_field(cmd_argv, label, current_cwd())) {
+		std::fprintf(
+			stderr,
+			"macrdna gpu submit: the %s must be valid UTF-8 (job records are stored "
+			"as JSON)\n",
+			field);
+		return 2;
+	}
+	/* Detached jobs record their log path under the state directory in state.json. */
+	if (!is_valid_utf8(state_dir)) {
+		std::fprintf(stderr,
+		             "macrdna gpu submit: the state directory must be valid UTF-8 (job log "
+		             "paths are stored as JSON)\n");
+		return 2;
+	}
 
 	if (!ops.use_in_process_worker_fork &&
 	    (paths.exe_path.empty() || ::access(paths.exe_path.c_str(), X_OK) != 0)) {
@@ -1931,6 +1978,12 @@ int cmd_gpu_pause(const std::vector<std::string> &args, const GpuPlatformOps &op
 		std::fprintf(stderr, "macrdna gpu pause: %s\n", err.c_str());
 		return 2;
 	}
+	if (!is_valid_utf8(reason)) {
+		std::fprintf(stderr,
+		             "macrdna gpu pause: --reason must be valid UTF-8 (the scheduler "
+		             "state is stored as JSON)\n");
+		return 2;
+	}
 
 	const int64_t now = ops.now_sec();
 	int rc = with_locked_state(
@@ -2040,6 +2093,170 @@ int cmd_gpu_resume(const std::vector<std::string> &args, const GpuPlatformOps &o
 	return 0;
 }
 
+int cmd_gpu_queue(const std::vector<std::string> &args, const GpuPlatformOps &ops)
+{
+	std::string state_dir = default_gpu_state_dir();
+	bool json_out = false;
+
+	for (size_t i = 0u; i < args.size(); ++i) {
+		const std::string &a = args[i];
+		if (a == "-h" || a == "--help") {
+			std::printf("Usage: macrdna gpu queue [--json] [--state-dir DIR]\n");
+			return 0;
+		} else if (a == "--json") {
+			json_out = true;
+		} else if (a == "--state-dir" && i + 1u < args.size()) {
+			state_dir = args[++i];
+		} else {
+			std::fprintf(stderr, "macrdna gpu queue: unknown option '%s'\n", a.c_str());
+			return 2;
+		}
+	}
+
+	GpuSchedState st;
+	std::string err;
+	int rc = with_locked_state(
+		state_dir, ops,
+		[&](GpuSchedState &cur, bool &, std::vector<std::string> &) -> int {
+			st = cur;
+			return 0;
+		},
+		err);
+	if (rc != 0) {
+		std::fprintf(stderr, "macrdna gpu queue: %s\n", err.c_str());
+		return 1;
+	}
+
+	const GpuReservationSnapshot snap = compute_gpu_reservations(st);
+	auto reserved_devices = [&](const GpuJobRecord &j) -> uint32_t {
+		uint32_t mask = 0u;
+		if (snap.metal_reserved_by == j.id)
+			mask |= kGpuDevMetal;
+		if (snap.r9700_reserved_by == j.id)
+			mask |= kGpuDevR9700;
+		return mask;
+	};
+
+	if (json_out) {
+		JsonValue root = JsonValue::make_object();
+		JsonValue active = JsonValue::make_array();
+		for (const auto &j : st.active)
+			active.push_back(gpu_job_to_json(j));
+		root["active"] = std::move(active);
+		JsonValue queue = JsonValue::make_array();
+		for (size_t i = 0u; i < st.queue.size(); ++i) {
+			JsonValue o = gpu_job_to_json(st.queue[i]);
+			o["position"] = static_cast<int64_t>(i + 1u);
+			o["blocked_by_pause"] = (st.queue[i].devices & snap.paused_mask) != 0u;
+			o["reserved"] = format_gpu_device_mask(reserved_devices(st.queue[i]));
+			queue.push_back(std::move(o));
+		}
+		root["queue"] = std::move(queue);
+		std::string s = json_stringify(root) + "\n";
+		std::fwrite(s.data(), 1u, s.size(), stdout);
+		return 0;
+	}
+
+	if (st.active.empty() && st.queue.empty()) {
+		std::printf("GPU queue is empty\n");
+		return 0;
+	}
+	std::printf("Active (%zu):\n", st.active.size());
+	for (const auto &j : st.active) {
+		std::printf("  %-10s %-11s %-5s pid=%-7lld label=%s\n", j.id.c_str(),
+		            format_gpu_device_mask(j.devices).c_str(), gpu_job_mode_name(j.mode),
+		            static_cast<long long>(j.worker_pid),
+		            j.label.empty() ? "-" : j.label.c_str());
+	}
+	std::printf("Queue (%zu, FIFO order):\n", st.queue.size());
+	for (size_t i = 0u; i < st.queue.size(); ++i) {
+		const auto &j = st.queue[i];
+		const uint32_t reserved = reserved_devices(j);
+		const std::string reserves =
+			reserved != 0u ? " [reserves " + format_gpu_device_mask(reserved) + "]"
+				       : "";
+		std::printf("  %2zu. %-10s %-11s %-5s pid=%-7lld label=%s%s%s\n", i + 1u,
+		            j.id.c_str(), format_gpu_device_mask(j.devices).c_str(),
+		            gpu_job_mode_name(j.mode), static_cast<long long>(j.worker_pid),
+		            j.label.empty() ? "-" : j.label.c_str(),
+		            (j.devices & snap.paused_mask) != 0u ? " [paused]" : "",
+		            reserves.c_str());
+	}
+	return 0;
+}
+
+int cmd_gpu_clean(const std::vector<std::string> &args, const GpuPlatformOps &ops)
+{
+	std::string state_dir = default_gpu_state_dir();
+	uint32_t keep = 0u;
+	bool json_out = false;
+
+	for (size_t i = 0u; i < args.size(); ++i) {
+		const std::string &a = args[i];
+		if (a == "-h" || a == "--help") {
+			std::printf(
+				"Usage: macrdna gpu clean [--keep N] [--json] [--state-dir DIR]\n");
+			return 0;
+		} else if (a == "--json") {
+			json_out = true;
+		} else if (a == "--keep" && i + 1u < args.size()) {
+			if (!parse_u32_strict(args[++i], keep) || keep > kGpuMaxHistoryJobs) {
+				std::fprintf(
+					stderr,
+					"macrdna gpu clean: invalid --keep value '%s' (0..%zu)\n",
+					args[i].c_str(), kGpuMaxHistoryJobs);
+				return 2;
+			}
+		} else if (a == "--state-dir" && i + 1u < args.size()) {
+			state_dir = args[++i];
+		} else {
+			std::fprintf(stderr, "macrdna gpu clean: unknown option '%s'\n", a.c_str());
+			return 2;
+		}
+	}
+
+	/* Stale-PID reaping happens inside with_locked_state(); its pruned ids join ours. */
+	std::vector<std::string> removed;
+	size_t active = 0u;
+	size_t queued = 0u;
+	std::string err;
+	int rc = with_locked_state(
+		state_dir, ops,
+		[&](GpuSchedState &st, bool &dirty, std::vector<std::string> &pruned) -> int {
+			const size_t before = pruned.size();
+			prune_gpu_history(st, keep, &pruned);
+			if (pruned.size() != before)
+				dirty = true;
+			removed = pruned;
+			active = st.active.size();
+			queued = st.queue.size();
+			return 0;
+		},
+		err);
+	if (rc != 0) {
+		std::fprintf(stderr, "macrdna gpu clean: %s\n", err.c_str());
+		return 1;
+	}
+	maybe_restore_r9700_services(state_dir, ops);
+
+	if (json_out) {
+		JsonValue o = JsonValue::make_object();
+		JsonValue ids = JsonValue::make_array();
+		for (const auto &id : removed)
+			ids.push_back(id);
+		o["removed"] = std::move(ids);
+		o["kept_history"] = static_cast<uint32_t>(keep);
+		o["active"] = static_cast<int64_t>(active);
+		o["queued"] = static_cast<int64_t>(queued);
+		std::string s = json_stringify(o) + "\n";
+		std::fwrite(s.data(), 1u, s.size(), stdout);
+	} else {
+		std::printf("removed %zu finished job%s (active=%zu queued=%zu)\n", removed.size(),
+		            removed.size() == 1u ? "" : "s", active, queued);
+	}
+	return 0;
+}
+
 int cmd_gpu_worker(const std::vector<std::string> &args, const GpuPlatformOps &ops)
 {
 	std::string state_dir = default_gpu_state_dir();
@@ -2132,10 +2349,14 @@ int cmd_gpu_with_ops(const InstallPaths &paths,
 		return cmd_gpu_logs(rest, ops);
 	if (sub == "cancel")
 		return cmd_gpu_cancel(rest, ops);
+	if (sub == "queue")
+		return cmd_gpu_queue(rest, ops);
 	if (sub == "pause")
 		return cmd_gpu_pause(rest, ops);
 	if (sub == "resume")
 		return cmd_gpu_resume(rest, ops);
+	if (sub == "clean")
+		return cmd_gpu_clean(rest, ops);
 	if (sub == "__worker")
 		return cmd_gpu_worker(rest, ops);
 
