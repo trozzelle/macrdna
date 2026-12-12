@@ -247,24 +247,29 @@ MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
 if ls -d "$REL_PREFIX".bak.* "$REL_PREFIX".tmp.* >/dev/null 2>&1; then
   fail "upgrade left a backup or staging directory behind"
 fi
-if [[ "$(id -u)" -ne 0 ]]; then
-  # A failure while carrying user state (apps/ cannot leave a read-only prefix) restores the
-  # old prefix intact.
-  prefix_before="$(tree_digest "$REL_PREFIX")"
-  chmod 555 "$REL_PREFIX"
-  if carry_out="$(MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
-    sh "$RENDERED_INSTALL" --prefix "$REL_PREFIX" --no-symlink --no-register 2>&1)"; then
-    chmod 755 "$REL_PREFIX"
-    fail "install-release.sh must fail when user state cannot be carried over: $carry_out"
-  fi
-  chmod 755 "$REL_PREFIX"
-  grep -q "failed to carry apps into the new installation; keeping the previous installation" <<<"$carry_out" ||
-    fail "expected a carry-over failure, got: $carry_out"
-  [[ "$(tree_digest "$REL_PREFIX")" == "$prefix_before" ]] ||
-    fail "failed upgrade must restore the previous installation, including user state"
-  if ls -d "$REL_PREFIX".bak.* "$REL_PREFIX".tmp.* >/dev/null 2>&1; then
-    fail "failed upgrade left a backup or staging directory behind"
-  fi
+# A failure while carrying user state into the new tree (here: the move of apps/ fails)
+# restores the old prefix intact.
+prefix_before="$(tree_digest "$REL_PREFIX")"
+CARRY_BIN="$TMP_ROOT/carry_bin"
+mkdir -p "$CARRY_BIN"
+cat > "$CARRY_BIN/mv" <<'MVEOF'
+#!/bin/sh
+case "${1:-}" in
+  *.bak.*/apps) echo "mv: simulated carry failure" >&2; exit 1 ;;
+esac
+exec /bin/mv "$@"
+MVEOF
+chmod +x "$CARRY_BIN/mv"
+if carry_out="$(PATH="$CARRY_BIN:$PATH" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
+  sh "$RENDERED_INSTALL" --prefix "$REL_PREFIX" --no-symlink --no-register 2>&1)"; then
+  fail "install-release.sh must fail when user state cannot be carried over: $carry_out"
+fi
+grep -q "failed to carry apps into the new installation; keeping the previous installation" <<<"$carry_out" ||
+  fail "expected a carry-over failure, got: $carry_out"
+[[ "$(tree_digest "$REL_PREFIX")" == "$prefix_before" ]] ||
+  fail "failed upgrade must restore the previous installation, including user state"
+if ls -d "$REL_PREFIX".bak.* "$REL_PREFIX".tmp.* >/dev/null 2>&1; then
+  fail "failed upgrade left a backup or staging directory behind"
 fi
 # A signal arriving immediately after carrying user state (and a second signal during cleanup)
 # must still restore the previous installation intact with no leftover staging directories.
