@@ -86,6 +86,12 @@ physical_dir() {
 }
 # ASCII lowercase, for the case-insensitive spelling match.
 lowercase() { printf '%s\n' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]'; }
+# True when $1 and $2 both exist and are one file (same device and inode). '-ef' is outside
+# POSIX, but every macOS /bin/sh (bash, dash, zsh) supports it.
+same_file() {
+  # shellcheck disable=SC3013
+  [ "$1" -ef "$2" ]
+}
 
 # Resolve an absolute path to its physical form: drop '.' segments, resolve every existing
 # directory component (symlinks included) with 'pwd -P', and apply '..' to the resolved path so
@@ -170,7 +176,7 @@ check_protected_prefix() {
     fi
   done
   for _protected in $SYSTEM_DIRS; do
-    if [ "$PREFIX" -ef "$_protected" ]; then
+    if same_file "$PREFIX" "$_protected"; then
       refuse_protected "system directory " "$_protected"
     fi
   done
@@ -186,7 +192,7 @@ check_protected_prefix() {
   [ -n "$_home_norm" ] || return 0
   for _sfx in "" $HOME_SUBDIRS; do
     _protected="${_home_norm%/}${_sfx}"
-    if [ "$PREFIX" -ef "$_protected" ]; then
+    if same_file "$PREFIX" "$_protected"; then
       refuse_protected "" "$_protected"
     fi
   done
