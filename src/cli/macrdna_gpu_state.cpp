@@ -1014,6 +1014,13 @@ int save_gpu_sched_state_file_atomic(const std::string &path,
 {
 	err.clear();
 	const std::string payload = json_stringify(gpu_sched_state_to_json(state)) + "\n";
+	/* JSON carries only well-formed UTF-8 (RFC 8259) and the writer copies string bytes
+	 * verbatim; never persist a state.json that strict JSON readers reject. */
+	if (!is_valid_utf8(payload)) {
+		err = "refusing to save scheduler state: a job record holds a string that is not "
+		      "valid UTF-8";
+		return -EILSEQ;
+	}
 	std::string tmp;
 	int fd = -1;
 	for (int attempt = 0; attempt < 64; ++attempt) {
