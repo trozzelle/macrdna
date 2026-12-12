@@ -50,8 +50,9 @@ struct ServiceInstallConfig {
 std::string xml_escape(std::string_view s);
 
 /*
- * True when s is valid UTF-8 free of the characters XML 1.0 forbids: C0 controls other than
- * TAB, LF, and CR, DEL, and the noncharacters U+FFFE and U+FFFF.
+ * True when s is valid UTF-8 free of control characters (C0 controls other than TAB, LF, and CR,
+ * which XML 1.0 forbids, and DEL) and of the noncharacters U+FFFE and U+FFFF, which XML 1.0 also
+ * forbids.
  */
 bool is_plist_safe_text(std::string_view s);
 
@@ -69,8 +70,8 @@ int parse_service_install_args(const std::vector<std::string> &args,
 /*
  * Render launchd property list XML for each managed LaunchAgent into out. Returns 0, or -EINVAL
  * (out left empty) with err naming the first value (option, inherited environment variable,
- * install, binary, or log path) that holds characters XML 1.0 forbids or invalid UTF-8 a plist
- * cannot carry.
+ * install, binary, or log path) that holds control characters, characters XML 1.0 forbids, or
+ * invalid UTF-8 a plist cannot carry.
  */
 int render_macrdnad_plist(const InstallPaths &paths, const ServiceInstallConfig &cfg,
                           const std::string &logs_dir, std::string &out, std::string &err);

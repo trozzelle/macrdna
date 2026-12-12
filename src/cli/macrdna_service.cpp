@@ -134,16 +134,19 @@ std::string render_plist_xml(const PlistSpec &spec)
 	return oss.str();
 }
 
-/* Bytes XML 1.0 cannot carry (C0 controls other than TAB, LF, CR) plus DEL. */
-bool is_xml_forbidden_byte(unsigned char c)
+/*
+ * Control characters a plist value may not hold: the C0 controls XML 1.0 forbids (all but TAB,
+ * LF, and CR), plus DEL, which XML 1.0 allows but macrdna rejects as a control character.
+ */
+bool is_control_byte(unsigned char c)
 {
 	return (c < 0x20u && c != '\t' && c != '\n' && c != '\r') || c == 0x7fu;
 }
 
 std::string plist_unsafe_error(std::string_view what)
 {
-	return std::string(what) + " contains characters XML 1.0 forbids or invalid UTF-8 that a "
-	                           "LaunchAgent plist cannot hold";
+	return std::string(what) + " contains control characters, characters XML 1.0 forbids, or "
+	                           "invalid UTF-8 that a LaunchAgent plist cannot hold";
 }
 
 /* True when every named value can be carried by a plist; otherwise err names the first one. */
@@ -689,11 +692,11 @@ std::string xml_escape(std::string_view s)
 bool is_plist_safe_text(std::string_view s)
 {
 	for (char c : s) {
-		if (is_xml_forbidden_byte(static_cast<unsigned char>(c)))
+		if (is_control_byte(static_cast<unsigned char>(c)))
 			return false;
 	}
 	/*
-	 * XML 1.0 also excludes the noncharacters U+FFFE and U+FFFF. Their encodings cannot
+	 * XML 1.0 excludes the noncharacters U+FFFE and U+FFFF. Their encodings cannot
 	 * straddle code point boundaries in valid UTF-8, so a byte search is exact.
 	 */
 	return is_valid_utf8(s) && s.find("\xef\xbf\xbe") == std::string_view::npos &&
@@ -832,7 +835,7 @@ int parse_service_install_args(const std::vector<std::string> &args,
 		return -EINVAL;
 	}
 
-	/* Every value lands in a LaunchAgent plist: refuse what XML 1.0 cannot represent. */
+	/* Every value lands in a LaunchAgent plist: refuse what a plist value may not hold. */
 	if (!plist_values_safe({{"--socket", cfg.socket_path},
 	                        {"--model", cfg.model_path},
 	                        {"--mode", cfg.serve_mode},

@@ -225,7 +225,7 @@ static void test_service_plist_render()
 		CHECK(!is_plist_safe_text(bad), "is_plist_safe_text must reject '%s'", bad);
 	}
 
-	/* The parser refuses option values XML 1.0 cannot carry and names the option. */
+	/* The parser refuses option values a plist cannot carry and names the option. */
 	for (const auto &[bad_args, option] :
 	     std::vector<std::pair<std::vector<std::string>, std::string>>{
 		     {{"--socket", "/tmp/s\x01.sock"}, "--socket"},
