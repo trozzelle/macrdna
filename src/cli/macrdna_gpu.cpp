@@ -1411,6 +1411,13 @@ int cmd_gpu_submit(const InstallPaths &paths,
 			field);
 		return 2;
 	}
+	/* Detached jobs record their log path under the state directory in state.json. */
+	if (!is_valid_utf8(state_dir)) {
+		std::fprintf(stderr,
+		             "macrdna gpu submit: the state directory must be valid UTF-8 (job log "
+		             "paths are stored as JSON)\n");
+		return 2;
+	}
 
 	if (!ops.use_in_process_worker_fork &&
 	    (paths.exe_path.empty() || ::access(paths.exe_path.c_str(), X_OK) != 0)) {

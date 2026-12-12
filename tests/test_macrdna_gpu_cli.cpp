@@ -526,6 +526,16 @@ void test_queue_clean_flags_and_utf8_rejection()
 	assert(run_gpu_captured({"pause", "metal", "--reason", "hot\xff", "--state-dir", state_dir},
 	                        ops)
 	               .exit_code == 2);
+	/*
+	 * A detached job records its log path under the state directory, so a state directory that
+	 * is not UTF-8 is refused before a job ID, log file, or worker exists.
+	 */
+	const std::string bad_state_dir = root + "/state\xff";
+	assert(run_gpu_captured({"submit", "--device", "r9700", "--state-dir", bad_state_dir, "--",
+	                         "/bin/sh", "-c", touch},
+	                        ops)
+	               .exit_code == 2);
+	assert(!file_exists(bad_state_dir));
 	assert(!file_exists(marker));
 	GpuSchedState st;
 	std::string err;
