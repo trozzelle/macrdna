@@ -16,6 +16,7 @@
 #include "cli/macrdna_setup.h"
 #include "cli/macrdna_uninstall.h"
 
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -24,6 +25,8 @@
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <utility>
+#include <vector>
 
 namespace fs = std::filesystem;
 using namespace macrdna::cli;
@@ -151,14 +154,203 @@ static void test_app_lifecycle_isolation()
 	fs::remove_all(root);
 }
 
+/* Set (or unset, with nullptr) an environment variable for one scope, then restore it. */
+struct ScopedEnv {
+	std::string name;
+	std::string saved;
+	bool had = false;
+	ScopedEnv(const char *n, const char *value) : name(n)
+	{
+		if (const char *old = std::getenv(n)) {
+			had = true;
+			saved = old;
+		}
+		if (value)
+			::setenv(n, value, 1);
+		else
+			::unsetenv(n);
+	}
+	~ScopedEnv()
+	{
+		if (had)
+			::setenv(name.c_str(), saved.c_str(), 1);
+		else
+			::unsetenv(name.c_str());
+	}
+	ScopedEnv(const ScopedEnv &) = delete;
+	ScopedEnv &operator=(const ScopedEnv &) = delete;
+};
+
 static void test_service_plist_render()
 {
 	InstallPaths p = resolve_install_paths_from_exe("/Users/example/.local/macrdna/bin/macrdna");
 	ServiceInstallConfig cfg;
-	std::string xml = render_macrdnad_plist(p, cfg, "/Users/example/Library/Logs/macrdna");
+	std::string xml;
+	std::string err;
+	CHECK(render_macrdnad_plist(p, cfg, "/Users/example/Library/Logs/macrdna", xml, err) == 0,
+	      "render macrdnad: %s", err.c_str());
 	CHECK(xml.find("com.macrdna.macrdnad") != std::string::npos, "plist missing label");
 	CHECK(xml.find("macrdnad") != std::string::npos, "plist missing daemon path");
 	CHECK(xml.find("/tmp/macrdnad.sock") != std::string::npos, "plist missing socket");
+
+	ServiceInstallConfig srv = cfg;
+	srv.model_path = "/models/caf\xc3\xa9 & co.gguf";
+	srv.extra_server_args = {"--alias", "tab\there"};
+	std::string serve;
+	std::string loom;
+	std::string dock;
+	CHECK(render_macrdna_serve_plist(p, srv, "/logs", serve, err) == 0, "render serve: %s",
+	      err.c_str());
+	CHECK(serve.find("<string>/models/caf\xc3\xa9 &amp; co.gguf</string>") !=
+	                      std::string::npos &&
+	              serve.find("<string>tab\there</string>") != std::string::npos,
+	      "serve plist must escape XML and keep valid UTF-8 and TAB byte for byte: %s",
+	      serve.c_str());
+	CHECK(render_loom_serve_plist(p, srv, "/logs", loom, err) == 0, "render loom: %s",
+	      err.c_str());
+	CHECK(loom.find("com.macrdna.loom-serve") != std::string::npos, "loom plist missing label");
+	ServiceInstallConfig dk = cfg;
+	dk.dock_host = "http://dock.example:8080";
+	CHECK(render_dock_agent_plist(p, dk, "/logs", dock, err) == 0, "render dock: %s",
+	      err.c_str());
+	CHECK(dock.find("com.macrdna.dock-agent") != std::string::npos, "dock plist missing label");
+
+	CHECK(is_plist_safe_text("caf\xc3\xa9\ttab\r\n") && is_plist_safe_text(""),
+	      "valid UTF-8 with TAB/CR/LF is plist-safe");
+	for (const char *bad :
+	     {"nul\x01", "esc\x1b", "del\x7f", "bad\xff", "trunc\xc3", "overlong\xc0\xaf",
+	      "surrogate\xed\xa0\x80", "big\xf4\x90\x80\x80"}) {
+		CHECK(!is_plist_safe_text(bad), "is_plist_safe_text must reject '%s'", bad);
+	}
+
+	/* The parser refuses option values XML 1.0 cannot carry and names the option. */
+	for (const auto &[bad_args, option] :
+	     std::vector<std::pair<std::vector<std::string>, std::string>>{
+		     {{"--socket", "/tmp/s\x01.sock"}, "--socket"},
+		     {{"--model", "/m\xff.gguf"}, "--model"},
+		     {{"--model", "/m.gguf", "--mode", "fast\x1b"}, "--mode"},
+		     {{"--host", "h\x7f"}, "--host/--listen"},
+		     {{"--server", "loom", "--model", "/m", "--preset", "p\xc0\x80"}, "--preset"},
+		     {{"--dock-host", "http://h\x02"}, "--dock-host"},
+		     {{"--dock-fallback-host", "http://h\xed\xa0\x80"}, "--dock-fallback-host"},
+		     {{"--dock-volume", "/Volumes/v\x05"}, "--dock-volume"},
+		     {{"--model", "/m.gguf", "--", "--alias", "a\x1b"},
+	              "a model server argument"}}) {
+		ServiceInstallConfig c2;
+		std::string perr;
+		CHECK(parse_service_install_args(bad_args, c2, perr) == -EINVAL &&
+		              perr.find(option) != std::string::npos &&
+		              perr.find("plist") != std::string::npos,
+		      "parser must reject a plist-unsafe %s: %s", option.c_str(), perr.c_str());
+	}
+
+	/*
+	 * The renderers validate every value they embed (inherited environment, install, binary and
+	 * log paths, PATH, and configs built without the CLI parser), name the source, and never
+	 * rewrite or drop bytes.
+	 */
+	auto rejects = [&err](int rc, const std::string &out, const char *source) {
+		return rc == -EINVAL && out.empty() && err.find(source) != std::string::npos &&
+		       err.find("plist") != std::string::npos;
+	};
+	std::string out;
+	for (const char *name : {"MACRDNA_TINYGPU_APP", "MACRDNA_FW_DIR", "MACRDNA_POWER_CONFIG",
+	                         "XDG_CONFIG_HOME", "XDG_DATA_HOME"}) {
+		ScopedEnv bad(name, "/dir\x01x");
+		CHECK(rejects(render_macrdnad_plist(p, cfg, "/logs", out, err), out, name),
+		      "control character in %s: %s", name, err.c_str());
+	}
+	{
+		ScopedEnv bad("XDG_DATA_HOME", "/data/\xc3\x28");
+		CHECK(rejects(render_macrdnad_plist(p, cfg, "/logs", out, err), out,
+		              "XDG_DATA_HOME"),
+		      "invalid UTF-8 in XDG_DATA_HOME: %s", err.c_str());
+	}
+	{
+		ScopedEnv bad("MACRDNA_SCOPE_DIR", "/scope\x7f");
+		CHECK(rejects(render_macrdna_serve_plist(p, srv, "/logs", out, err), out,
+		              "MACRDNA_SCOPE_DIR"),
+		      "DEL in MACRDNA_SCOPE_DIR: %s", err.c_str());
+	}
+	{
+		ScopedEnv bad("HOMEBREW_PREFIX", "/opt/brew\x1b");
+		CHECK(rejects(render_macrdnad_plist(p, cfg, "/logs", out, err), out, "PATH"),
+		      "control character in PATH (macrdnad): %s", err.c_str());
+		CHECK(rejects(render_loom_serve_plist(p, srv, "/logs", out, err), out, "PATH"),
+		      "control character in PATH (loom-serve): %s", err.c_str());
+	}
+	{
+		/* A runnable python3 whose path holds a control character. */
+		char tmpl[] = "/tmp/macrdna_plist_py.XXXXXX";
+		char *dir = ::mkdtemp(tmpl);
+		CHECK(dir != nullptr, "mkdtemp failed");
+		if (dir) {
+			const std::string py = std::string(dir) + "/py\x01thon3";
+			{
+				std::ofstream f(py);
+				f << "#!/bin/sh\nexit 0\n";
+			}
+			::chmod(py.c_str(), 0755);
+			ScopedEnv bad("MACRDNA_PYTHON", py.c_str());
+			CHECK(rejects(render_dock_agent_plist(p, dk, "/logs", out, err), out,
+			              "python3"),
+			      "control character in the python3 path: %s", err.c_str());
+			fs::remove_all(dir);
+		}
+	}
+	CHECK(rejects(render_macrdnad_plist(p, cfg, "/logs\xff", out, err), out, "log directory"),
+	      "invalid UTF-8 in the log directory: %s", err.c_str());
+	CHECK(rejects(render_dock_agent_plist(p, dk, "/lo\x01gs", out, err), out, "log directory"),
+	      "control character in the dock log directory: %s", err.c_str());
+	const InstallPaths bad_prefix = resolve_install_paths_from_exe("/Users/example/pre\x7f"
+	                                                               "fix/bin/macrdna");
+	CHECK(rejects(render_macrdna_serve_plist(bad_prefix, srv, "/logs", out, err), out,
+	              "install prefix"),
+	      "DEL in the install prefix: %s", err.c_str());
+	CHECK(rejects(render_macrdnad_plist(bad_prefix, cfg, "/logs", out, err), out,
+	              "install prefix"),
+	      "DEL in the install prefix (macrdnad): %s", err.c_str());
+
+	ServiceInstallConfig direct = cfg;
+	direct.socket_path = "/tmp/s\x01";
+	CHECK(rejects(render_macrdnad_plist(p, direct, "/logs", out, err), out, "--socket"),
+	      "unparsed --socket: %s", err.c_str());
+	direct = srv;
+	direct.model_path = "/m\xed\xa0\x80.gguf";
+	CHECK(rejects(render_macrdna_serve_plist(p, direct, "/logs", out, err), out, "--model"),
+	      "surrogate in --model (serve): %s", err.c_str());
+	CHECK(rejects(render_loom_serve_plist(p, direct, "/logs", out, err), out, "--model"),
+	      "surrogate in --model (loom): %s", err.c_str());
+	direct = srv;
+	direct.serve_mode = "m\x02";
+	CHECK(rejects(render_macrdna_serve_plist(p, direct, "/logs", out, err), out, "--mode"),
+	      "unparsed --mode: %s", err.c_str());
+	direct = srv;
+	direct.loom_preset = "p\xff";
+	CHECK(rejects(render_loom_serve_plist(p, direct, "/logs", out, err), out, "--preset"),
+	      "unparsed --preset: %s", err.c_str());
+	direct = srv;
+	direct.listen_host = "h\x1b";
+	CHECK(rejects(render_loom_serve_plist(p, direct, "/logs", out, err), out, "--host"),
+	      "unparsed --host: %s", err.c_str());
+	direct = srv;
+	direct.extra_server_args = {"-c", "bad\xc0\x80"};
+	CHECK(rejects(render_macrdna_serve_plist(p, direct, "/logs", out, err), out,
+	              "model server argument"),
+	      "overlong UTF-8 in a server argument (serve): %s", err.c_str());
+	CHECK(rejects(render_loom_serve_plist(p, direct, "/logs", out, err), out,
+	              "model server argument"),
+	      "overlong UTF-8 in a server argument (loom): %s", err.c_str());
+	for (const auto &[field, label] :
+	     std::vector<std::pair<std::string ServiceInstallConfig::*, const char *>>{
+		     {&ServiceInstallConfig::dock_host, "--dock-host"},
+		     {&ServiceInstallConfig::dock_fallback_host, "--dock-fallback-host"},
+		     {&ServiceInstallConfig::dock_volume, "--dock-volume"}}) {
+		direct = dk;
+		direct.*field = "v\x03";
+		CHECK(rejects(render_dock_agent_plist(p, direct, "/logs", out, err), out, label),
+		      "unparsed %s: %s", label, err.c_str());
+	}
 }
 
 static void test_setup_args_and_flow()
