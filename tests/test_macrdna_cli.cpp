@@ -215,11 +215,13 @@ static void test_service_plist_render()
 	      err.c_str());
 	CHECK(dock.find("com.macrdna.dock-agent") != std::string::npos, "dock plist missing label");
 
-	CHECK(is_plist_safe_text("caf\xc3\xa9\ttab\r\n") && is_plist_safe_text(""),
-	      "valid UTF-8 with TAB/CR/LF is plist-safe");
-	for (const char *bad :
-	     {"nul\x01", "esc\x1b", "del\x7f", "bad\xff", "trunc\xc3", "overlong\xc0\xaf",
-	      "surrogate\xed\xa0\x80", "big\xf4\x90\x80\x80"}) {
+	CHECK(is_plist_safe_text("caf\xc3\xa9\ttab\r\n") && is_plist_safe_text("") &&
+	              is_plist_safe_text("repl\xef\xbf\xbd") &&
+	              is_plist_safe_text("astral\xf0\x9f\x98\x80"),
+	      "valid UTF-8 with TAB/CR/LF, U+FFFD, and astral code points is plist-safe");
+	for (const char *bad : {"nul\x01", "esc\x1b", "del\x7f", "bad\xff", "trunc\xc3",
+	                        "overlong\xc0\xaf", "surrogate\xed\xa0\x80", "big\xf4\x90\x80\x80",
+	                        "nonchar\xef\xbf\xbe", "nonchar\xef\xbf\xbf", "\xef\xbf\xbf"}) {
 		CHECK(!is_plist_safe_text(bad), "is_plist_safe_text must reject '%s'", bad);
 	}
 
@@ -234,6 +236,8 @@ static void test_service_plist_render()
 		     {{"--dock-host", "http://h\x02"}, "--dock-host"},
 		     {{"--dock-fallback-host", "http://h\xed\xa0\x80"}, "--dock-fallback-host"},
 		     {{"--dock-volume", "/Volumes/v\x05"}, "--dock-volume"},
+		     {{"--model", "/m\xef\xbf\xbe.gguf"}, "--model"},
+		     {{"--host", "h\xef\xbf\xbf"}, "--host/--listen"},
 		     {{"--model", "/m.gguf", "--", "--alias", "a\x1b"},
 	              "a model server argument"}}) {
 		ServiceInstallConfig c2;

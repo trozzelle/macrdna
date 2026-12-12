@@ -142,8 +142,8 @@ bool is_xml_forbidden_byte(unsigned char c)
 
 std::string plist_unsafe_error(std::string_view what)
 {
-	return std::string(what) +
-	       " contains control characters or invalid UTF-8 that a LaunchAgent plist cannot hold";
+	return std::string(what) + " contains characters XML 1.0 forbids or invalid UTF-8 that a "
+	                           "LaunchAgent plist cannot hold";
 }
 
 /* True when every named value can be carried by a plist; otherwise err names the first one. */
@@ -692,7 +692,12 @@ bool is_plist_safe_text(std::string_view s)
 		if (is_xml_forbidden_byte(static_cast<unsigned char>(c)))
 			return false;
 	}
-	return is_valid_utf8(s);
+	/*
+	 * XML 1.0 also excludes the noncharacters U+FFFE and U+FFFF. Their encodings cannot
+	 * straddle code point boundaries in valid UTF-8, so a byte search is exact.
+	 */
+	return is_valid_utf8(s) && s.find("\xef\xbf\xbe") == std::string_view::npos &&
+	       s.find("\xef\xbf\xbf") == std::string_view::npos;
 }
 
 bool path_is_external_volume(std::string_view path)
