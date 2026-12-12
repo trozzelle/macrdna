@@ -84,6 +84,66 @@ case "$(basename "$PREFIX")" in
   ""|"."|"..") die "invalid --prefix: '$PREFIX'" ;;
 esac
 
+# The installer replaces PREFIX wholesale, so it must never be a home, system, or shared
+# directory, and an existing non-empty PREFIX must already be a macrdna installation.
+_home_norm="${HOME:-}"
+while [ "$_home_norm" != "/" ] && [ "${_home_norm%/}" != "$_home_norm" ]; do
+  _home_norm="${_home_norm%/}"
+done
+case "$PREFIX" in
+  /Users|/usr|/usr/local|/opt|/opt/homebrew|/tmp|/private|/private/tmp|/var|/private/var|\
+  /Applications|/Library|/System|/Volumes|/bin|/sbin|/etc|/private/etc|/dev)
+    die "refusing to install into system directory '$PREFIX' (choose a dedicated prefix such as ~/.local/macrdna)" ;;
+  /System/*|/bin/*|/sbin/*|/usr/bin/*|/usr/sbin/*|/usr/lib/*|/etc/*|/private/etc/*|/dev/*)
+    die "refusing to install into system directory '$PREFIX'" ;;
+esac
+if [ -n "$_home_norm" ]; then
+  for _protected in "$_home_norm" "$_home_norm/.local" "$_home_norm/.local/bin" \
+    "$_home_norm/.local/share" "$_home_norm/.local/state" "$_home_norm/.config" \
+    "$_home_norm/.cache" "$_home_norm/Desktop" "$_home_norm/Documents" "$_home_norm/Downloads" \
+    "$_home_norm/Library" "$_home_norm/Applications"; do
+    if [ "$PREFIX" = "$_protected" ]; then
+      die "refusing to install into '$PREFIX' (choose a dedicated prefix such as ~/.local/macrdna)"
+    fi
+  done
+fi
+
+# A source checkout is never an install prefix (a 'macrdna sdk env' from a build tree may have
+# pointed MACRDNA_HOME at one).
+is_source_checkout() {
+  [ -e "$1/.git" ] || [ -L "$1/.git" ] || { [ -e "$1/Makefile" ] && [ -e "$1/src/macrdnad.c" ]; }
+}
+is_macrdna_prefix() {
+  ! is_source_checkout "$1" &&
+    { [ -f "$1/share/macrdna/VERSION" ] || [ -f "$1/libexec/macrdna/macrdnad" ]; }
+}
+# Refuse to replace an existing, non-empty directory unless it is a macrdna installation.
+check_existing_prefix() {
+  if [ -L "$PREFIX" ] && [ ! -e "$PREFIX" ]; then
+    return 0
+  fi
+  [ -e "$PREFIX" ] || return 0
+  if [ ! -d "$PREFIX" ]; then
+    die "--prefix '$PREFIX' exists and is not a directory; refusing to replace it"
+  fi
+  # A directory that cannot be listed is never assumed empty.
+  if [ ! -r "$PREFIX" ] || [ ! -x "$PREFIX" ]; then
+    die "cannot read existing directory '$PREFIX'; refusing to replace it (check its permissions)"
+  fi
+  _entries="$(ls -A "$PREFIX")" ||
+    die "cannot list existing directory '$PREFIX'; refusing to replace it"
+  if [ -z "$_entries" ]; then
+    return 0
+  fi
+  if is_source_checkout "$PREFIX"; then
+    die "'$PREFIX' is a source checkout, not a macrdna installation; refusing to replace it (unset MACRDNA_HOME or pass --prefix ~/.local/macrdna)"
+  fi
+  if ! is_macrdna_prefix "$PREFIX"; then
+    die "'$PREFIX' is not empty and is not a macrdna installation (no share/macrdna/VERSION or libexec/macrdna/macrdnad); refusing to replace it"
+  fi
+}
+check_existing_prefix
+
 while [ "$BIN_DIR" != "/" ] && [ "${BIN_DIR%/}" != "$BIN_DIR" ]; do
   BIN_DIR="${BIN_DIR%/}"
 done
@@ -125,7 +185,7 @@ if [ -z "$VERSION" ]; then
   if [ "$DRY_RUN" -eq 1 ]; then
     VERSION="latest"
   else
-    _latest_url="$(/usr/bin/curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${MACRDNA_REPO}/releases/latest")" ||
+    _latest_url="$(/usr/bin/curl -fsSLI --connect-timeout 15 --max-time 60 -o /dev/null -w '%{url_effective}' "https://github.com/${MACRDNA_REPO}/releases/latest")" ||
       die "failed to resolve latest release for ${MACRDNA_REPO}"
     _latest_tag="${_latest_url##*/}"
     case "$_latest_url" in
@@ -172,12 +232,36 @@ if [ "$DRY_RUN" -eq 1 ]; then
   exit 0
 fi
 
+# User state that lives inside the prefix but never ships in the release archive: recipe apps
+# ('macrdna app install' into <prefix>/apps/<app>/). An upgrade carries it from the old prefix
+# into the new one. Optional runtimes are not carried: HIP, RADV, and HSA ship in release
+# archives and 'macrdna runtime install' merges their files into the shared lib/ and share/
+# trees, while firmware-all lives in the user data directory outside the prefix.
+PRESERVED_PATHS="apps"
+
 WORK_DIR=""
 STAGE_DIR=""
 BACKUP_DIR=""
+CARRIED=""
+# Move carried user state from the stage back into the backup so a rollback restores it.
+return_carried() {
+  _rc=0
+  for _rel in $CARRIED; do
+    if [ -e "${STAGE_DIR}/${_rel}" ] || [ -L "${STAGE_DIR}/${_rel}" ]; then
+      mv "${STAGE_DIR}/${_rel}" "${BACKUP_DIR}/${_rel}" || _rc=1
+    fi
+  done
+  CARRIED=""
+  return "$_rc"
+}
 cleanup() {
+  trap '' INT TERM HUP
   if [ -n "$WORK_DIR" ] && [ -d "$WORK_DIR" ]; then
     rm -rf "$WORK_DIR"
+  fi
+  if [ -n "$CARRIED" ] && [ -n "$STAGE_DIR" ] && ! return_carried; then
+    printf 'macrdna-install: error: could not restore user files; they remain in %s\n' "$STAGE_DIR" >&2
+    STAGE_DIR=""
   fi
   if [ -n "$STAGE_DIR" ] && [ -d "$STAGE_DIR" ]; then
     rm -rf "$STAGE_DIR"
@@ -190,15 +274,20 @@ cleanup() {
     fi
   fi
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/macrdna-install.XXXXXX")"
 ARCHIVE_PATH="${WORK_DIR}/${ARCHIVE_NAME}"
 SUMS_PATH="${WORK_DIR}/SHA256SUMS"
 
 step "Downloading macrdna ${VERSION} (macOS arm64)"
-/usr/bin/curl -fsSL "$ARCHIVE_URL" -o "$ARCHIVE_PATH" || die "failed to download ${ARCHIVE_URL}"
-/usr/bin/curl -fsSL "$SUMS_URL" -o "$SUMS_PATH" || die "failed to download ${SUMS_URL}"
+/usr/bin/curl -fsSL --connect-timeout 15 --max-time 600 "$ARCHIVE_URL" -o "$ARCHIVE_PATH" ||
+  die "failed to download ${ARCHIVE_URL}"
+/usr/bin/curl -fsSL --connect-timeout 15 --max-time 120 "$SUMS_URL" -o "$SUMS_PATH" ||
+  die "failed to download ${SUMS_URL}"
 
 step "Verifying SHA-256 checksum"
 EXPECTED_SHA="$(awk -v f="$ARCHIVE_NAME" '$2 == f || $2 == "*" f { print tolower($1); exit }' "$SUMS_PATH")"
@@ -228,13 +317,36 @@ mkdir -p "$STAGE_DIR"
 if [ ! -x "${STAGE_DIR}/bin/macrdna" ]; then
   die "extracted archive is missing executable bin/macrdna"
 fi
+if ! is_macrdna_prefix "$STAGE_DIR"; then
+  die "extracted archive is missing share/macrdna/VERSION and libexec/macrdna/macrdnad"
+fi
+for _rel in $PRESERVED_PATHS; do
+  if [ -e "${STAGE_DIR}/${_rel}" ] || [ -L "${STAGE_DIR}/${_rel}" ]; then
+    die "extracted archive unexpectedly contains ${_rel}"
+  fi
+done
 
+# Re-check after resolving the parent directory (PREFIX may now name a different path).
+check_existing_prefix
 if [ -e "$PREFIX" ] || [ -L "$PREFIX" ]; then
   BACKUP_DIR="${PREFIX}.bak.$$"
   rm -rf "$BACKUP_DIR"
   mv "$PREFIX" "$BACKUP_DIR"
 fi
+# Carry user state into the new tree; any failure rolls back to the untouched old prefix.
+if [ -n "$BACKUP_DIR" ] && [ -d "$BACKUP_DIR" ]; then
+  for _rel in $PRESERVED_PATHS; do
+    if [ -e "${BACKUP_DIR}/${_rel}" ] || [ -L "${BACKUP_DIR}/${_rel}" ]; then
+      mkdir -p "$(dirname "${STAGE_DIR}/${_rel}")" ||
+        die "failed to prepare ${_rel} in the new installation; keeping the previous installation"
+      CARRIED="${CARRIED} ${_rel}"
+      mv "${BACKUP_DIR}/${_rel}" "${STAGE_DIR}/${_rel}" ||
+        die "failed to carry ${_rel} into the new installation; keeping the previous installation"
+    fi
+  done
+fi
 mv "$STAGE_DIR" "$PREFIX"
+CARRIED=""
 STAGE_DIR=""
 if [ -n "$BACKUP_DIR" ] && { [ -e "$BACKUP_DIR" ] || [ -L "$BACKUP_DIR" ]; }; then
   rm -rf "$BACKUP_DIR"

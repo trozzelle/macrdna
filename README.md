@@ -74,7 +74,7 @@ Homebrew installs into its `libexec`, links `macrdna` / `macrdna-stat` / `macrdn
 curl -fsSL https://github.com/trozzelle/macrdna/releases/latest/download/install.sh | sh
 ```
 
-This downloads the release archive, verifies it against `SHA256SUMS`, installs into `~/.local/macrdna`, links `~/.local/bin/macrdna`, and registers `~/.config/macrdna/sdk.json` and user Vulkan ICD auto-discovery. Pass `sh -s -- --prefix /path --version 0.3.2` to customize, `--no-register` to skip discovery registration, or `--dry-run` to preview.
+This downloads the release archive, verifies it against `SHA256SUMS`, installs into `~/.local/macrdna`, links `~/.local/bin/macrdna`, and registers `~/.config/macrdna/sdk.json` and user Vulkan ICD auto-discovery. Re-running it upgrades the prefix in place and keeps installed recipe apps (`apps/`); it refuses to replace a directory that is not a macrdna installation (a source checkout, your home directory, or a system directory). Pass `sh -s -- --prefix /path --version 0.3.2` to customize, `--no-register` to skip discovery registration, or `--dry-run` to preview.
 
 <details>
 <summary>Manual tarball install &amp; checksum verification</summary>
