@@ -370,13 +370,44 @@ assert_refused_untouched "the HOME/.local directory" "$FAKE_HOME/.local" \
   env HOME="$FAKE_HOME" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" sh "$RENDERED_INSTALL" --prefix "$FAKE_HOME/.local" --no-symlink --no-register
 assert_refused_untouched "the HOME/Documents directory" "$FAKE_HOME/Documents" \
   env HOME="$FAKE_HOME" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" sh "$RENDERED_INSTALL" --prefix "$FAKE_HOME/Documents" --no-symlink --no-register
-for sys_prefix in /usr/local /opt /Applications /Library /System/Library /usr/bin/macrdna; do
+# '.' and '..' segments, relative prefixes, and symlinked parents or HOME never slip past the
+# protected-path check: the prefix is compared in its physical form.
+in_dir() { local dir="$1"; shift; (cd "$dir" && "$@"); }
+mkdir -p "$FAKE_HOME/Downloads"
+HOME_LINK="$TMP_ROOT/home-link"
+ln -s "$FAKE_HOME" "$HOME_LINK"
+assert_refused_untouched "HOME/Documents via ./Documents from HOME" "$FAKE_HOME/Documents" \
+  in_dir "$FAKE_HOME" env HOME="$FAKE_HOME" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
+  sh "$RENDERED_INSTALL" --prefix ./Documents --no-symlink --no-register
+assert_refused_untouched "HOME/.local via ./.local from HOME" "$FAKE_HOME/.local" \
+  in_dir "$FAKE_HOME" env HOME="$FAKE_HOME" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
+  sh "$RENDERED_INSTALL" --prefix ./.local --no-symlink --no-register
+assert_refused_untouched "HOME/Documents via ../Documents from HOME/Downloads" "$FAKE_HOME/Documents" \
+  in_dir "$FAKE_HOME/Downloads" env HOME="$FAKE_HOME" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
+  sh "$RENDERED_INSTALL" --prefix ../Documents --no-symlink --no-register
+assert_refused_untouched "HOME/.local via HOME/./.local" "$FAKE_HOME/.local" \
+  env HOME="$FAKE_HOME" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
+  sh "$RENDERED_INSTALL" --prefix "$FAKE_HOME/./.local" --no-symlink --no-register
+assert_refused_untouched "HOME/.local via a symlinked parent" "$FAKE_HOME/.local" \
+  env HOME="$FAKE_HOME" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
+  sh "$RENDERED_INSTALL" --prefix "$HOME_LINK/.local" --no-symlink --no-register
+assert_refused_untouched "HOME/Documents when HOME is a symlink" "$FAKE_HOME/Documents" \
+  env HOME="$HOME_LINK" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
+  sh "$RENDERED_INSTALL" --prefix "$FAKE_HOME/Documents" --no-symlink --no-register
+SYS_LINK="$TMP_ROOT/usr-link"
+ln -s /usr "$SYS_LINK"
+for sys_prefix in /usr/local /opt /Applications /Library /System/Library /usr/bin/macrdna \
+  /opt/./homebrew /usr/./local /usr/local/../bin/macrdna "$SYS_LINK/local"; do
   if sys_out="$(sh "$RENDERED_INSTALL" --prefix "$sys_prefix" --dry-run 2>&1)"; then
     fail "install-release.sh must refuse system prefix $sys_prefix"
   fi
   grep -q "refusing to install into system directory" <<<"$sys_out" ||
     fail "expected a system-directory refusal for $sys_prefix, got: $sys_out"
 done
+# Canonicalization keeps ordinary relative prefixes working and reports the resolved path.
+dotdot_dry="$(in_dir "$TMP_ROOT/rel_cwd" sh "$RENDERED_INSTALL" --prefix ./missing/../dotdot_prefix --dry-run)"
+grep -qF "Prefix:     $(cd "$TMP_ROOT" && pwd -P)/rel_cwd/dotdot_prefix" <<<"$dotdot_dry" ||
+  fail "expected a canonical relative prefix in the dry-run plan, got: $dotdot_dry"
 if [[ "$(id -u)" -ne 0 ]]; then
   # A directory the installer cannot list is never mistaken for an empty one.
   LOCKED_PREFIX="$TMP_ROOT/locked-prefix"

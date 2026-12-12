@@ -71,6 +71,34 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+# Resolve an absolute path to its physical form: drop '.' segments, resolve every existing
+# directory component (symlinks included) with 'pwd -P', and apply '..' to the resolved path so
+# the result names the directory the installer would actually touch. Components that do not
+# exist yet are kept literally.
+canonical_path() {
+  _cp_out=""
+  _cp_ifs="$IFS"
+  IFS=/
+  set -f
+  for _cp_seg in $1; do
+    case "$_cp_seg" in
+      ""|".") continue ;;
+      "..") _cp_out="${_cp_out%/*}"; continue ;;
+    esac
+    _cp_next="${_cp_out}/${_cp_seg}"
+    if [ -d "$_cp_next" ]; then
+      _cp_next="$(CDPATH='' cd -P -- "$_cp_next" && pwd -P)" ||
+        die "cannot resolve '${_cp_out}/${_cp_seg}'"
+    elif [ -e "$_cp_next" ] || [ -L "$_cp_next" ]; then
+      die "'$_cp_next' is not a directory"
+    fi
+    _cp_out="$_cp_next"
+  done
+  set +f
+  IFS="$_cp_ifs"
+  printf '%s\n' "${_cp_out:-/}"
+}
+
 # Normalize and validate PREFIX and BIN_DIR (resolve relative paths to absolute).
 while [ "$PREFIX" != "/" ] && [ "${PREFIX%/}" != "$PREFIX" ]; do
   PREFIX="${PREFIX%/}"
@@ -78,11 +106,15 @@ done
 case "$PREFIX" in
   ""|"/"|"."|"..") die "invalid --prefix: '$PREFIX'" ;;
   /*) ;;
-  *)  PREFIX="$(pwd)/${PREFIX}" ;;
+  *)  PREFIX="$(pwd -P)/${PREFIX}" ;;
 esac
 case "$(basename "$PREFIX")" in
   ""|"."|"..") die "invalid --prefix: '$PREFIX'" ;;
 esac
+# The prefix itself is replaced (a symlink prefix is replaced, never followed), so only its
+# parent is resolved.
+PREFIX_PARENT="$(canonical_path "$(dirname "$PREFIX")")" || exit 1
+PREFIX="${PREFIX_PARENT%/}/$(basename "$PREFIX")"
 
 # The installer replaces PREFIX wholesale, so it must never be a home, system, or shared
 # directory, and an existing non-empty PREFIX must already be a macrdna installation.
@@ -90,23 +122,33 @@ _home_norm="${HOME:-}"
 while [ "$_home_norm" != "/" ] && [ "${_home_norm%/}" != "$_home_norm" ]; do
   _home_norm="${_home_norm%/}"
 done
-case "$PREFIX" in
-  /Users|/usr|/usr/local|/opt|/opt/homebrew|/tmp|/private|/private/tmp|/var|/private/var|\
-  /Applications|/Library|/System|/Volumes|/bin|/sbin|/etc|/private/etc|/dev)
-    die "refusing to install into system directory '$PREFIX' (choose a dedicated prefix such as ~/.local/macrdna)" ;;
-  /System/*|/bin/*|/sbin/*|/usr/bin/*|/usr/sbin/*|/usr/lib/*|/etc/*|/private/etc/*|/dev/*)
-    die "refusing to install into system directory '$PREFIX'" ;;
-esac
-if [ -n "$_home_norm" ]; then
-  for _protected in "$_home_norm" "$_home_norm/.local" "$_home_norm/.local/bin" \
-    "$_home_norm/.local/share" "$_home_norm/.local/state" "$_home_norm/.config" \
-    "$_home_norm/.cache" "$_home_norm/Desktop" "$_home_norm/Documents" "$_home_norm/Downloads" \
-    "$_home_norm/Library" "$_home_norm/Applications"; do
-    if [ "$PREFIX" = "$_protected" ]; then
-      die "refusing to install into '$PREFIX' (choose a dedicated prefix such as ~/.local/macrdna)"
-    fi
-  done
+_home_phys=""
+if [ -n "$_home_norm" ] && [ -d "$_home_norm" ]; then
+  _home_phys="$(CDPATH='' cd -P -- "$_home_norm" 2>/dev/null && pwd -P)" || _home_phys=""
 fi
+# Refuse system directories and protected HOME directories, under HOME's logical and physical
+# spellings alike.
+check_protected_prefix() {
+  case "$PREFIX" in
+    /Users|/usr|/usr/local|/opt|/opt/homebrew|/tmp|/private|/private/tmp|/var|/private/var|\
+    /Applications|/Library|/System|/Volumes|/bin|/sbin|/etc|/private/etc|/dev)
+      die "refusing to install into system directory '$PREFIX' (choose a dedicated prefix such as ~/.local/macrdna)" ;;
+    /System/*|/bin/*|/sbin/*|/usr/bin/*|/usr/sbin/*|/usr/lib/*|/etc/*|/private/etc/*|/dev/*)
+      die "refusing to install into system directory '$PREFIX'" ;;
+  esac
+  for _home in "$_home_norm" "$_home_phys"; do
+    [ -n "$_home" ] || continue
+    for _protected in "$_home" "$_home/.local" "$_home/.local/bin" \
+      "$_home/.local/share" "$_home/.local/state" "$_home/.config" \
+      "$_home/.cache" "$_home/Desktop" "$_home/Documents" "$_home/Downloads" \
+      "$_home/Library" "$_home/Applications"; do
+      if [ "$PREFIX" = "$_protected" ]; then
+        die "refusing to install into '$PREFIX' (choose a dedicated prefix such as ~/.local/macrdna)"
+      fi
+    done
+  done
+}
+check_protected_prefix
 
 # A source checkout is never an install prefix (a 'macrdna sdk env' from a build tree may have
 # pointed MACRDNA_HOME at one).
@@ -306,8 +348,12 @@ printf '  verified: %s\n' "$ACTUAL_SHA"
 step "Installing into ${PREFIX}"
 PREFIX_PARENT="$(dirname "$PREFIX")"
 mkdir -p "$PREFIX_PARENT"
-PREFIX_PARENT="$(cd "$PREFIX_PARENT" && pwd)"
-PREFIX="${PREFIX_PARENT}/$(basename "$PREFIX")"
+PREFIX_PARENT="$(CDPATH='' cd -P -- "$PREFIX_PARENT" && pwd -P)"
+PREFIX="${PREFIX_PARENT%/}/$(basename "$PREFIX")"
+# Re-check against the physical parent (PREFIX may now name a different path) before anything
+# is written next to it.
+check_protected_prefix
+check_existing_prefix
 STAGE_DIR="${PREFIX}.tmp.$$"
 rm -rf "$STAGE_DIR"
 mkdir -p "$STAGE_DIR"
@@ -326,8 +372,6 @@ for _rel in $PRESERVED_PATHS; do
   fi
 done
 
-# Re-check after resolving the parent directory (PREFIX may now name a different path).
-check_existing_prefix
 if [ -e "$PREFIX" ] || [ -L "$PREFIX" ]; then
   BACKUP_DIR="${PREFIX}.bak.$$"
   rm -rf "$BACKUP_DIR"
