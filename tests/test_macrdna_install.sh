@@ -394,10 +394,41 @@ assert_refused_untouched "HOME/.local via a symlinked parent" "$FAKE_HOME/.local
 assert_refused_untouched "HOME/Documents when HOME is a symlink" "$FAKE_HOME/Documents" \
   env HOME="$HOME_LINK" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
   sh "$RENDERED_INSTALL" --prefix "$FAKE_HOME/Documents" --no-symlink --no-register
+# Case variants (the default APFS volume is case-insensitive), Unicode normalization variants, a
+# symlink to '/' among the parents, and a symlink prefix naming a protected directory are refused
+# by spelling or by file identity.
+mkdir -p "$FAKE_HOME/Desktop"
+assert_refused_untouched "HOME/Documents via HOME/documents" "$FAKE_HOME/Documents" \
+  env HOME="$FAKE_HOME" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
+  sh "$RENDERED_INSTALL" --prefix "$FAKE_HOME/documents" --no-symlink --no-register
+assert_refused_untouched "HOME/.local via HOME/.LOCAL" "$FAKE_HOME/.local" \
+  env HOME="$FAKE_HOME" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
+  sh "$RENDERED_INSTALL" --prefix "$FAKE_HOME/.LOCAL" --no-symlink --no-register
+ROOT_LINK="$TMP_ROOT/root-link"
+ln -s / "$ROOT_LINK"
+assert_refused_untouched "HOME/Desktop through a symlink to /" "$FAKE_HOME/Desktop" \
+  env HOME="$FAKE_HOME" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
+  sh "$RENDERED_INSTALL" --prefix "$ROOT_LINK$FAKE_HOME/Desktop" --no-symlink --no-register
+DOCS_LINK="$TMP_ROOT/documents-link"
+ln -s "$FAKE_HOME/Documents" "$DOCS_LINK"
+assert_refused_untouched "a symlink prefix naming HOME/Documents" "$FAKE_HOME/Documents" \
+  env HOME="$FAKE_HOME" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
+  sh "$RENDERED_INSTALL" --prefix "$DOCS_LINK" --no-symlink --no-register
+[[ -L "$DOCS_LINK" ]] || fail "install-release.sh replaced a symlink prefix naming HOME/Documents"
+NFC_HOME="$TMP_ROOT/caf$(printf '\303\251')-home"
+NFD_HOME="$TMP_ROOT/cafe$(printf '\314\201')-home"
+mkdir -p "$NFC_HOME/Documents"
+if [[ -d "$NFD_HOME/Documents" ]]; then
+  # Only on a normalization-insensitive volume (APFS) do both spellings name one directory.
+  assert_refused_untouched "HOME/Documents via a Unicode normalization variant" "$NFC_HOME/Documents" \
+    env HOME="$NFC_HOME" MACRDNA_RELEASE_BASE_URL="file://$REL_DIST" \
+    sh "$RENDERED_INSTALL" --prefix "$NFD_HOME/Documents" --no-symlink --no-register
+fi
 SYS_LINK="$TMP_ROOT/usr-link"
 ln -s /usr "$SYS_LINK"
 for sys_prefix in /usr/local /opt /Applications /Library /System/Library /usr/bin/macrdna \
-  /opt/./homebrew /usr/./local /usr/local/../bin/macrdna "$SYS_LINK/local"; do
+  /opt/./homebrew /usr/./local /usr/local/../bin/macrdna "$SYS_LINK/local" /USR/LOCAL \
+  /system/library /Opt/Homebrew "$ROOT_LINK/usr/local" "$ROOT_LINK/usr/bin/macrdna"; do
   if sys_out="$(sh "$RENDERED_INSTALL" --prefix "$sys_prefix" --dry-run 2>&1)"; then
     fail "install-release.sh must refuse system prefix $sys_prefix"
   fi

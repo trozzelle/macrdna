@@ -71,6 +71,22 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+# Collapse a run of leading slashes to one ('//usr' names '/usr').
+collapse_leading_slashes() {
+  case "$1" in
+    //*) printf '/%s\n' "${1#"${1%%[!/]*}"}" ;;
+    *)   printf '%s\n' "$1" ;;
+  esac
+}
+# Print the physical path of an existing directory. 'pwd -P' keeps a leading '//' (a path
+# reached through a symlink to '/' resolves to '//usr'), so leading slashes are collapsed.
+physical_dir() {
+  _pd="$(CDPATH='' cd -P -- "$1" && pwd -P)" || return 1
+  collapse_leading_slashes "$_pd"
+}
+# ASCII lowercase, for the case-insensitive spelling match.
+lowercase() { printf '%s\n' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]'; }
+
 # Resolve an absolute path to its physical form: drop '.' segments, resolve every existing
 # directory component (symlinks included) with 'pwd -P', and apply '..' to the resolved path so
 # the result names the directory the installer would actually touch. Components that do not
@@ -85,10 +101,9 @@ canonical_path() {
       ""|".") continue ;;
       "..") _cp_out="${_cp_out%/*}"; continue ;;
     esac
-    _cp_next="${_cp_out}/${_cp_seg}"
+    _cp_next="${_cp_out%/}/${_cp_seg}"
     if [ -d "$_cp_next" ]; then
-      _cp_next="$(CDPATH='' cd -P -- "$_cp_next" && pwd -P)" ||
-        die "cannot resolve '${_cp_out}/${_cp_seg}'"
+      _cp_next="$(physical_dir "$_cp_next")" || die "cannot resolve '$_cp_next'"
     elif [ -e "$_cp_next" ] || [ -L "$_cp_next" ]; then
       die "'$_cp_next' is not a directory"
     fi
@@ -112,40 +127,68 @@ case "$(basename "$PREFIX")" in
   ""|"."|"..") die "invalid --prefix: '$PREFIX'" ;;
 esac
 # The prefix itself is replaced (a symlink prefix is replaced, never followed), so only its
-# parent is resolved.
+# parent is resolved. A symlink prefix that names a protected directory is still refused below.
 PREFIX_PARENT="$(canonical_path "$(dirname "$PREFIX")")" || exit 1
 PREFIX="${PREFIX_PARENT%/}/$(basename "$PREFIX")"
 
 # The installer replaces PREFIX wholesale, so it must never be a home, system, or shared
 # directory, and an existing non-empty PREFIX must already be a macrdna installation.
-_home_norm="${HOME:-}"
+SYSTEM_DIRS="/ /Users /usr /usr/local /opt /opt/homebrew /tmp /private /private/tmp /var \
+/private/var /Applications /Library /System /Volumes /bin /sbin /etc /private/etc /dev"
+HOME_SUBDIRS="/.local /.local/bin /.local/share /.local/state /.config /.cache /Desktop \
+/Documents /Downloads /Library /Applications"
+SYSTEM_DIRS_LC="$(lowercase "$SYSTEM_DIRS")"
+HOME_SUBDIRS_LC="$(lowercase "$HOME_SUBDIRS")"
+_home_norm="$(collapse_leading_slashes "${HOME:-}")"
 while [ "$_home_norm" != "/" ] && [ "${_home_norm%/}" != "$_home_norm" ]; do
   _home_norm="${_home_norm%/}"
 done
 _home_phys=""
 if [ -n "$_home_norm" ] && [ -d "$_home_norm" ]; then
-  _home_phys="$(CDPATH='' cd -P -- "$_home_norm" 2>/dev/null && pwd -P)" || _home_phys=""
+  _home_phys="$(physical_dir "$_home_norm" 2>/dev/null)" || _home_phys=""
 fi
-# Refuse system directories and protected HOME directories, under HOME's logical and physical
-# spellings alike.
+# Name the protected directory $2 that PREFIX matched ($1 says what kind it is).
+refuse_protected() {
+  _named=""
+  [ "$PREFIX" = "$2" ] || _named="'$PREFIX' names it; "
+  die "refusing to install into $1'$2' (${_named}choose a dedicated prefix such as ~/.local/macrdna)"
+}
+# Refuse system directories and protected HOME directories (under HOME's logical and physical
+# spellings alike). A path matches by spelling, ASCII case-insensitively as on the default APFS
+# volume, or by file identity: '-ef' compares device and inode, so it also catches Unicode
+# normalization variants and a symlink to a protected directory. A dangling symlink matches
+# nothing and is replaced.
 check_protected_prefix() {
-  case "$PREFIX" in
-    /Users|/usr|/usr/local|/opt|/opt/homebrew|/tmp|/private|/private/tmp|/var|/private/var|\
-    /Applications|/Library|/System|/Volumes|/bin|/sbin|/etc|/private/etc|/dev)
-      die "refusing to install into system directory '$PREFIX' (choose a dedicated prefix such as ~/.local/macrdna)" ;;
-    /System/*|/bin/*|/sbin/*|/usr/bin/*|/usr/sbin/*|/usr/lib/*|/etc/*|/private/etc/*|/dev/*)
+  _prefix_lc="$(lowercase "$PREFIX")"
+  case "$_prefix_lc" in
+    /system/*|/bin/*|/sbin/*|/usr/bin/*|/usr/sbin/*|/usr/lib/*|/etc/*|/private/etc/*|/dev/*)
       die "refusing to install into system directory '$PREFIX'" ;;
   esac
+  for _protected in $SYSTEM_DIRS_LC; do
+    if [ "$_prefix_lc" = "$_protected" ]; then
+      refuse_protected "system directory " "$PREFIX"
+    fi
+  done
+  for _protected in $SYSTEM_DIRS; do
+    if [ "$PREFIX" -ef "$_protected" ]; then
+      refuse_protected "system directory " "$_protected"
+    fi
+  done
   for _home in "$_home_norm" "$_home_phys"; do
     [ -n "$_home" ] || continue
-    for _protected in "$_home" "$_home/.local" "$_home/.local/bin" \
-      "$_home/.local/share" "$_home/.local/state" "$_home/.config" \
-      "$_home/.cache" "$_home/Desktop" "$_home/Documents" "$_home/Downloads" \
-      "$_home/Library" "$_home/Applications"; do
-      if [ "$PREFIX" = "$_protected" ]; then
-        die "refusing to install into '$PREFIX' (choose a dedicated prefix such as ~/.local/macrdna)"
+    _home_lc="$(lowercase "${_home%/}")"
+    for _sfx in "" $HOME_SUBDIRS_LC; do
+      if [ "$_prefix_lc" = "${_home_lc}${_sfx}" ]; then
+        refuse_protected "" "$PREFIX"
       fi
     done
+  done
+  [ -n "$_home_norm" ] || return 0
+  for _sfx in "" $HOME_SUBDIRS; do
+    _protected="${_home_norm%/}${_sfx}"
+    if [ "$PREFIX" -ef "$_protected" ]; then
+      refuse_protected "" "$_protected"
+    fi
   done
 }
 check_protected_prefix
@@ -348,7 +391,7 @@ printf '  verified: %s\n' "$ACTUAL_SHA"
 step "Installing into ${PREFIX}"
 PREFIX_PARENT="$(dirname "$PREFIX")"
 mkdir -p "$PREFIX_PARENT"
-PREFIX_PARENT="$(CDPATH='' cd -P -- "$PREFIX_PARENT" && pwd -P)"
+PREFIX_PARENT="$(physical_dir "$PREFIX_PARENT")"
 PREFIX="${PREFIX_PARENT%/}/$(basename "$PREFIX")"
 # Re-check against the physical parent (PREFIX may now name a different path) before anything
 # is written next to it.
