@@ -607,8 +607,25 @@ size_t macrdna_mirror_take_gpu_dirty_in_span(struct macrdna_mirror_bo *m,
 		out[i].length = (s1 > s0) ? (s1 - s0) : 0u;
 	}
 
-	bitset_set_or_clear_range(&m->gpu_dirty_pages, first_page,
-				  last_page_excl, false);
+	/*
+	 * Clear only 4 KiB pages fully covered by [span_offset, span_end)
+	 * (or up to BO end) so unconsumed sub-page bytes on partially
+	 * covered boundary pages remain dirty until taken.
+	 */
+	size_t clear_first =
+		(span_offset == 0u)
+			? 0u
+			: (size_t)((span_offset - 1u) /
+					   MACRDNA_MIRROR_PAGE_BYTES +
+				   1u);
+	size_t clear_last_excl =
+		(span_end >= m->size)
+			? last_page_excl
+			: (size_t)(span_end / MACRDNA_MIRROR_PAGE_BYTES);
+	if (clear_first < clear_last_excl) {
+		bitset_set_or_clear_range(&m->gpu_dirty_pages, clear_first,
+					  clear_last_excl, false);
+	}
 	return n;
 }
 

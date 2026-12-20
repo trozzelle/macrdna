@@ -292,6 +292,42 @@ static int test_ro_isolation_and_gpu_dirty_intersection(void)
 	CHECK(n == 1u);
 	CHECK(spans[0].offset == 262144u && spans[0].length == 4096u);
 
+	/*
+	 * Partially covered boundary pages must stay dirty until a full page
+	 * is consumed.
+	 */
+	macrdna_mirror_mark_gpu_dirty(rw, 0u, 4096u);
+	n = macrdna_mirror_take_gpu_dirty_in_span(rw, 0u, 2048u, spans, 16u);
+	CHECK(n == 1u);
+	CHECK(spans[0].offset == 0u && spans[0].length == 2048u);
+
+	n = macrdna_mirror_take_gpu_dirty_in_span(rw, 2048u, 2048u, spans, 16u);
+	CHECK(n == 1u);
+	CHECK(spans[0].offset == 2048u && spans[0].length == 2048u);
+
+	n = macrdna_mirror_take_gpu_dirty_in_span(rw, 0u, 4096u, spans, 16u);
+	CHECK(n == 1u);
+	CHECK(spans[0].offset == 0u && spans[0].length == 4096u);
+	CHECK(macrdna_mirror_take_gpu_dirty_in_span(rw, 0u, 4096u, spans,
+						    16u) == 0u);
+
+	/*
+	 * Multi-page span [2048, 10240) clears only the fully covered middle
+	 * page [4096, 8192), leaving boundary pages [0, 4096) and [8192, 12288)
+	 * dirty.
+	 */
+	macrdna_mirror_mark_gpu_dirty(rw, 0u, 12288u);
+	n = macrdna_mirror_take_gpu_dirty_in_span(rw, 2048u, 8192u, spans, 16u);
+	CHECK(n == 1u);
+	CHECK(spans[0].offset == 2048u && spans[0].length == 8192u);
+
+	n = macrdna_mirror_take_gpu_dirty_in_span(rw, 0u, 12288u, spans, 16u);
+	CHECK(n == 2u);
+	CHECK(spans[0].offset == 0u && spans[0].length == 4096u);
+	CHECK(spans[1].offset == 8192u && spans[1].length == 4096u);
+	CHECK(macrdna_mirror_take_gpu_dirty_in_span(rw, 0u, 12288u, spans,
+						    16u) == 0u);
+
 	macrdna_mirror_bo_destroy(rw);
 	return 0;
 }
