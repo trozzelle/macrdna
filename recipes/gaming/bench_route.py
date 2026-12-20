@@ -2,6 +2,7 @@
 
 import json
 import mmap
+import os
 from pathlib import Path
 import re
 import struct
@@ -45,25 +46,29 @@ def load(name):
 
 
 def move(path, step, monitor):
-    with path.open("r+b") as f, mmap.mmap(f.fileno(), 32) as pad:
-        if not struct.unpack_from("<I", pad, 16)[0]:
-            raise RuntimeError("game is not polling the private XInput gamepad")
-        seq = struct.unpack_from("<I", pad)[0] + 1
-        axes = [round(step.get(k, 0) * 32767 / 100) for k in AXES]
-        struct.pack_into("<I4h", pad, 4, step["ms"], *axes)
-        struct.pack_into("<I", pad, 0, seq)
-        deadline = time.monotonic() + step["ms"] / 1000 + 3
-        while time.monotonic() < deadline:
-            monitor()
-            _, done, polls, actual = struct.unpack_from("<4I", pad, 16)
-            if done == seq:
-                if polls < 2 or not step["ms"] <= actual <= step["ms"] + 200:
-                    raise RuntimeError(
-                        f"unstable gamepad timing: {actual} ms, {polls} polls"
-                    )
-                return {"elapsed_ms": actual, "active_polls": polls}
-            time.sleep(0.05)
-        raise RuntimeError("timed out waiting for the game to consume the route step")
+    with path.open("r+b") as f:
+        fd = f.fileno()
+        with mmap.mmap(fd, 32) as pad:
+            if not struct.unpack_from("<I", pad, 16)[0]:
+                raise RuntimeError("game is not polling the private XInput gamepad")
+            seq = struct.unpack_from("<I", pad)[0] + 1
+            axes = [round(step.get(k, 0) * 32767 / 100) for k in AXES]
+            os.pwrite(fd, struct.pack("<I4h", step["ms"], *axes), 4)
+            os.pwrite(fd, struct.pack("<I", seq), 0)
+            deadline = time.monotonic() + step["ms"] / 1000 + 3
+            while time.monotonic() < deadline:
+                monitor()
+                _, done, polls, actual = struct.unpack_from("<4I", pad, 16)
+                if done == seq:
+                    if polls < 2 or not step["ms"] <= actual <= step["ms"] + 200:
+                        raise RuntimeError(
+                            f"unstable gamepad timing: {actual} ms, {polls} polls"
+                        )
+                    return {"elapsed_ms": actual, "active_polls": polls}
+                time.sleep(0.05)
+            raise RuntimeError(
+                "timed out waiting for the game to consume the route step"
+            )
 
 
 def fingerprint(png):

@@ -52,9 +52,9 @@ def _shm_open(name):
     global _libc
     if _libc is None:
         _libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
-        _libc.shm_open.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_uint]
+        _libc.shm_open.argtypes = [ctypes.c_char_p, ctypes.c_int]
         _libc.shm_open.restype = ctypes.c_int
-    return _libc.shm_open(name, os.O_RDONLY, 0)
+    return _libc.shm_open(name, os.O_RDONLY, ctypes.c_int(0))
 
 
 def parse_shm_bytes(raw, mono_ns=None):

@@ -1143,13 +1143,17 @@ static int vk_ctx_init(struct vk_ctx *vk)
 	}
 
 	uint32_t dev_count = 0;
-	vk->EnumeratePhysicalDevices(vk->instance, &dev_count, NULL);
-	if (dev_count == 0 || dev_count > 32) {
+	if (vk->EnumeratePhysicalDevices(vk->instance, &dev_count, NULL) != VK_SUCCESS ||
+	    dev_count == 0 || dev_count > 32) {
 		fprintf(stderr, "bench_micro: no Vulkan physical devices found\n");
 		return -1;
 	}
 	VkPhysicalDevice devs[32];
-	vk->EnumeratePhysicalDevices(vk->instance, &dev_count, devs);
+	if (vk->EnumeratePhysicalDevices(vk->instance, &dev_count, devs) != VK_SUCCESS ||
+	    dev_count == 0) {
+		fprintf(stderr, "bench_micro: vkEnumeratePhysicalDevices failed\n");
+		return -1;
+	}
 
 	/* Prefer AMD (vendor 0x1002). */
 	uint32_t chosen = 0;
@@ -1354,12 +1358,14 @@ static int vk_ctx_init(struct vk_ctx *vk)
 static void vk_ctx_destroy(struct vk_ctx *vk)
 {
 	if (vk->device) {
-		vk->DeviceWaitIdle(vk->device);
-		if (vk->cmd_pool)
+		if (vk->DeviceWaitIdle)
+			vk->DeviceWaitIdle(vk->device);
+		if (vk->cmd_pool && vk->DestroyCommandPool)
 			vk->DestroyCommandPool(vk->device, vk->cmd_pool, NULL);
-		vk->DestroyDevice(vk->device, NULL);
+		if (vk->DestroyDevice)
+			vk->DestroyDevice(vk->device, NULL);
 	}
-	if (vk->instance)
+	if (vk->instance && vk->DestroyInstance)
 		vk->DestroyInstance(vk->instance, NULL);
 	if (vk->lib)
 		dlclose(vk->lib);
