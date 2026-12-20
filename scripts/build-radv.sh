@@ -179,8 +179,10 @@ if [[ ! -d "$MESA_SRC/src/amd/vulkan" || "$want_stamp" != "$cur_stamp" ]]; then
   rm -rf "$BUILD" "$OUT/build-x86_64"
 fi
 
-step "Macrdna libdrm-mlg + Metal WSI (zero-SIP macrdnad transport)"
-make -s libdrm-mlg metal wsi-metal
+step "Macrdna libdrm-mlg + Metal WSI + mirror core (zero-SIP macrdnad transport)"
+make -s libdrm-mlg metal wsi-metal build/libmacrdna_mirror.a
+MIRROR_LIB="$ROOT/build/libmacrdna_mirror.a"
+[[ -f "$MIRROR_LIB" ]] || die "missing $MIRROR_LIB"
 export PKG_CONFIG_PATH="$LIBDRM/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 echo "    libdrm $(pkg-config --modversion libdrm) from $(pkg-config --variable=prefix libdrm)"
 
@@ -217,11 +219,13 @@ min_flag="-mmacosx-version-min=$MACOS_MIN_VERSION"
 # Disable ObjC selector stubs and link libobjc explicitly: on Xcode 16.x ld_prime,
 # linker-synthesized _objc_msgSend$selector stubs under -undefined dynamic_lookup
 # leave _objc_msgSend marked dynamically looked up instead of bound to libobjc.
+mirror_inc="-I$ROOT/src"
+c_args="['$min_flag', '$mirror_inc']"
 objc_args="['$min_flag', '-fno-objc-msgsend-selector-stubs']"
-link_args="['$min_flag', '-lobjc']"
+link_args="['$min_flag', '-lobjc', '-Wl,-load_hidden,$MIRROR_LIB']"
 options=(
   --buildtype="$buildtype" --prefix="$PREFIX" --libdir=lib
-  -Dc_args="$min_flag" -Dcpp_args="$min_flag" -Dobjc_args="$objc_args"
+  -Dc_args="$c_args" -Dcpp_args="$c_args" -Dobjc_args="$objc_args"
   -Dc_link_args="$link_args" -Dcpp_link_args="$link_args" -Dobjc_link_args="$link_args"
   -Dvulkan-drivers=amd -Dgallium-drivers= -Dplatforms=macos -Dllvm=disabled
   -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dglx=disabled -Degl=disabled
@@ -230,6 +234,8 @@ options=(
 )
 if [[ -f "$BUILD/build.ninja" ]] && (( ! reconfigure )); then
   if ! grep -qF -- "$min_flag" "$BUILD/meson-private/cmd_line.txt" 2>/dev/null || \
+     ! grep -qF -- "$mirror_inc" "$BUILD/meson-private/cmd_line.txt" 2>/dev/null || \
+     ! grep -qF -- "$MIRROR_LIB" "$BUILD/meson-private/cmd_line.txt" 2>/dev/null || \
      ! grep -qF -- "-lobjc" "$BUILD/meson-private/cmd_line.txt" 2>/dev/null || \
      ! grep -qF -- "-fno-objc-msgsend-selector-stubs" "$BUILD/meson-private/cmd_line.txt" 2>/dev/null || \
      ! grep -qF -- "zstd = ${zstd_opt#-Dzstd=}" "$BUILD/meson-private/cmd_line.txt" 2>/dev/null; then
@@ -271,16 +277,24 @@ XEOF
   x86_options=(
     --buildtype="$buildtype" --prefix="$PREFIX" --libdir=lib
     --cross-file="$CROSS_FILE"
-    -Dc_args="$min_flag" -Dcpp_args="$min_flag" -Dobjc_args="$objc_args"
+    -Dc_args="$c_args" -Dcpp_args="$c_args" -Dobjc_args="$objc_args"
     -Dc_link_args="$link_args" -Dcpp_link_args="$link_args" -Dobjc_link_args="$link_args"
     -Dvulkan-drivers=amd -Dgallium-drivers= -Dplatforms=macos -Dllvm=disabled
     -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dglx=disabled -Degl=disabled
     -Dgbm=disabled -Dvulkan-layers= -Dtools= -Dvideo-codecs= -Dbuild-tests=false
     -Dvalgrind=disabled -Dlibunwind=disabled -Dzstd=disabled -Dspirv-tools=disabled
   )
+  x86_reconfigure=$reconfigure
+  if [[ -f "$BUILD_X86/build.ninja" ]] && (( ! x86_reconfigure )); then
+    if ! grep -qF -- "$min_flag" "$BUILD_X86/meson-private/cmd_line.txt" 2>/dev/null || \
+       ! grep -qF -- "$mirror_inc" "$BUILD_X86/meson-private/cmd_line.txt" 2>/dev/null || \
+       ! grep -qF -- "$MIRROR_LIB" "$BUILD_X86/meson-private/cmd_line.txt" 2>/dev/null; then
+      x86_reconfigure=1
+    fi
+  fi
   if [[ ! -f "$BUILD_X86/build.ninja" ]]; then
     PKG_CONFIG_PATH="$LIBDRM_X86/lib/pkgconfig" meson setup "$BUILD_X86" "$MESA_SRC" "${x86_options[@]}"
-  elif (( reconfigure )); then
+  elif (( x86_reconfigure )); then
     PKG_CONFIG_PATH="$LIBDRM_X86/lib/pkgconfig" meson setup --reconfigure "$BUILD_X86" "$MESA_SRC" "${x86_options[@]}"
   fi
   step "Building libvulkan_radeon.dylib (x86_64)"
