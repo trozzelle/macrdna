@@ -13,10 +13,12 @@ MTL_LIB="$ROOT/build/radv/install/lib/libmacrdna_metal.dylib"
 [[ -f "$WSI_LIB" ]] || { echo "FAIL: missing $WSI_LIB" >&2; exit 1; }
 [[ -f "$MTL_LIB" ]] || { echo "FAIL: missing $MTL_LIB" >&2; exit 1; }
 
-# Linked libraries of a Mach-O, one per line (the first otool -L line is the file
-# name; for dylibs the second is its own install name).
+# Linked libraries of a Mach-O (thin or universal), one per line.
+# otool -L indents every install-name / dylib line and leaves file/architecture
+# header lines unindented, so filtering for leading whitespace drops headers
+# across all slices.
 macho_deps() {
-  otool -L "$1" | sed -n '2,$p' | sed -E 's/^[[:space:]]+//; s/ \(compatibility version .*$//'
+  otool -L "$1" | grep -E '^[[:space:]]+' | sed -E 's/^[[:space:]]+//; s/ \(compatibility version .*$//'
 }
 
 # LC_RPATH entries of a Mach-O, one per line.
@@ -37,6 +39,19 @@ if grep -q 'libmacrdna_wsi_metal' <<<"$rad_deps"; then
   echo "FAIL: libvulkan_radeon.dylib directly links libmacrdna_wsi_metal (must be lazy dlopen)" >&2
   exit 1
 fi
+
+# 1b. Verify macrdna_mirror core is statically linked in every slice of libvulkan_radeon.dylib
+#     and patch 0004-radv-macrdna-vram-mirror-core.patch is present.
+MIRROR_PATCH="$ROOT/patches/mesa/0004-radv-macrdna-vram-mirror-core.patch"
+[[ -f "$MIRROR_PATCH" ]] || { echo "FAIL: missing $MIRROR_PATCH" >&2; exit 1; }
+for slice_arch in $(lipo -archs "$RAD_LIB"); do
+  rad_syms="$(nm -arch "$slice_arch" -U "$RAD_LIB")"
+  for sym in _macrdna_mirror_bo_create _macrdna_mirror_bo_destroy \
+             _macrdna_mirror_mark_dirty _macrdna_mirror_collect_writer_spans; do
+    grep -qE "[[:space:]]${sym}\$" <<<"$rad_syms" ||
+      { echo "FAIL: missing symbol $sym ($slice_arch) in $RAD_LIB" >&2; exit 1; }
+  done
+done
 
 # 2. Verify libmacrdna_wsi_metal.dylib exports required ABI symbols (exact names)
 wsi_syms="$(nm -gU "$WSI_LIB" | awk '{print $NF}')"
