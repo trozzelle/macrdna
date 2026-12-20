@@ -53,6 +53,7 @@ int  macrdna_bridge_handle_bar0_fault(void *siginfo_ptr, void *ucontext_ptr);
 int  macrdna_bridge_start_irq_poller(void);
 void macrdna_bridge_stop_irq_poller(void);
 void macrdna_bridge_get_stats(struct macrdna_bridge_stats *out);
+void macrdna_bridge_get_bar0_traps(uint64_t *reads_out, uint64_t *writes_out);
 void macrdna_bridge_get_identity(struct macrdna_pci_identity *out);
 int  macrdna_bridge_va_to_slab(const void *va, uint32_t *slab_id, uint64_t *slab_off,
 			      uint64_t *slab_rem);

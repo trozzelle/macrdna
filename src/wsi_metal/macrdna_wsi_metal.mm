@@ -19,13 +19,18 @@
 
 #include "macrdna_metal.h"
 #include "macrdna_wsi_metal.h"
+#include "macrdna_wsi_shm.h"
 
+#include <fcntl.h>
 #include <pthread.h>
+#include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <atomic>
 #include <cerrno>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <new>
@@ -143,6 +148,7 @@ struct macrdna_wsi_metal {
 	bool            worker_started;
 	pthread_t       worker;
 	macrdna_wsi_metal *next_active; /* registry link of presenters bound to a layer (g_active_mu) */
+	bool            stats_attached = false; /* counted in g_stats_refs (g_active_mu) */
 
 	std::atomic<uint32_t> inflight;
 	std::atomic<uint64_t> frames_enqueued;
@@ -153,6 +159,41 @@ struct macrdna_wsi_metal {
 };
 
 namespace {
+
+/*
+ * Process-wide POSIX shared-memory telemetry object (macrdna_wsi_shm.h).
+ * g_stats_refs and g_stats_name are guarded by g_active_mu. g_stats_shm is
+ * updated only while holding both g_active_mu and g_stats_publish_mu; every
+ * publisher reads and updates it under g_stats_publish_mu so teardown cannot
+ * race a completion handler or worker thread.
+ */
+pthread_mutex_t g_stats_publish_mu = PTHREAD_MUTEX_INITIALIZER;
+macrdna_wsi_shm_stats *g_stats_shm = nullptr;
+int g_stats_refs = 0;
+char g_stats_name[32];
+
+void stats_note_presented(void)
+{
+	const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+
+	pthread_mutex_lock(&g_stats_publish_mu);
+	if (macrdna_wsi_shm_stats *s = g_stats_shm) {
+		const uint64_t head = __atomic_load_n(&s->ring_head, __ATOMIC_RELAXED);
+		__atomic_store_n(&s->present_ns[head % MACRDNA_WSI_SHM_RING_LEN], now,
+				 __ATOMIC_RELAXED);
+		__atomic_store_n(&s->ring_head, head + 1u, __ATOMIC_RELEASE);
+		__atomic_fetch_add(&s->frames_presented, 1u, __ATOMIC_RELEASE);
+	}
+	pthread_mutex_unlock(&g_stats_publish_mu);
+}
+
+void stats_bump(uint64_t macrdna_wsi_shm_stats::*counter)
+{
+	pthread_mutex_lock(&g_stats_publish_mu);
+	if (macrdna_wsi_shm_stats *s = g_stats_shm)
+		__atomic_fetch_add(&(s->*counter), 1u, __ATOMIC_RELAXED);
+	pthread_mutex_unlock(&g_stats_publish_mu);
+}
 
 void release_frame(macrdna_wsi_metal *wsi, uint32_t idx)
 {
@@ -203,6 +244,7 @@ void process_frame(macrdna_wsi_metal *wsi, const frame &f)
 	if (wsi->wait_fn &&
 	    wsi->wait_fn(wsi->cb_ctx, f.token, kFenceTimeoutNs) != 0) {
 		wsi->fence_timeouts.fetch_add(1u, std::memory_order_relaxed);
+		stats_bump(&macrdna_wsi_shm_stats::fence_timeouts);
 		release_frame(wsi, f.idx);
 		return;
 	}
@@ -231,12 +273,15 @@ void process_frame(macrdna_wsi_metal *wsi, const frame &f)
 					wsi->inflight.fetch_add(1u, std::memory_order_acq_rel);
 					[cmd presentDrawable:drawable];
 					[cmd addCompletedHandler:^(id<MTLCommandBuffer> done) {
-						if ([done status] == MTLCommandBufferStatusCompleted)
+						if ([done status] == MTLCommandBufferStatusCompleted) {
 							wsi->frames_presented.fetch_add(
 								1u, std::memory_order_relaxed);
-						else
+							stats_note_presented();
+						} else {
 							wsi->drawable_misses.fetch_add(
 								1u, std::memory_order_relaxed);
+							stats_bump(&macrdna_wsi_shm_stats::drawable_misses);
+						}
 						release_frame(wsi, idx);
 						/* Last access to wsi: destroy polls this counter. */
 						wsi->inflight.fetch_sub(1u, std::memory_order_acq_rel);
@@ -246,6 +291,7 @@ void process_frame(macrdna_wsi_metal *wsi, const frame &f)
 				}
 			} else {
 				wsi->drawable_misses.fetch_add(1u, std::memory_order_relaxed);
+				stats_bump(&macrdna_wsi_shm_stats::drawable_misses);
 				release_frame(wsi, f.idx);
 				return;
 			}
@@ -254,6 +300,7 @@ void process_frame(macrdna_wsi_metal *wsi, const frame &f)
 
 	if (!submitted) {
 		wsi->drawable_misses.fetch_add(1u, std::memory_order_relaxed);
+		stats_bump(&macrdna_wsi_shm_stats::drawable_misses);
 		release_frame(wsi, f.idx);
 	}
 }
@@ -341,6 +388,97 @@ void registry_remove(macrdna_wsi_metal *wsi)
 	pthread_mutex_unlock(&g_active_mu);
 }
 
+/* Map a fresh telemetry shm object for this pid; returns nullptr when disabled or unavailable. g_active_mu held. */
+macrdna_wsi_shm_stats *stats_map_new(void)
+{
+	const char *env = std::getenv("MACRDNA_WSI_STATS_SHM");
+	if (env && std::strcmp(env, "0") == 0)
+		return nullptr;
+
+	const int pid = static_cast<int>(getpid());
+	char name[sizeof(g_stats_name)];
+	const int len = std::snprintf(name, sizeof(name), MACRDNA_WSI_SHM_FMT, pid);
+	if (len <= 0 || static_cast<size_t>(len) >= sizeof(name))
+		return nullptr;
+
+	/* Replace any stale shm entry left behind by an earlier process with this pid. */
+	(void)shm_unlink(name);
+	const int fd = shm_open(name, O_CREAT | O_EXCL | O_RDWR, 0600);
+	if (fd < 0)
+		return nullptr;
+	void *p = MAP_FAILED;
+	if (ftruncate(fd, static_cast<off_t>(sizeof(macrdna_wsi_shm_stats))) == 0)
+		p = mmap(nullptr, sizeof(macrdna_wsi_shm_stats), PROT_READ | PROT_WRITE,
+			 MAP_SHARED, fd, 0);
+	close(fd);
+	if (p == MAP_FAILED) {
+		(void)shm_unlink(name);
+		return nullptr;
+	}
+
+	auto *s = static_cast<macrdna_wsi_shm_stats *>(p);
+	std::memset(s, 0, sizeof(*s));
+	s->version = MACRDNA_WSI_SHM_VERSION;
+	s->pid = static_cast<uint32_t>(pid);
+	std::memcpy(g_stats_name, name, static_cast<size_t>(len) + 1u);
+	return s;
+}
+
+/*
+ * Publish the newest presenter's geometry and attach wsi to the process-wide
+ * telemetry refcount. Must run after creation can no longer fail.
+ */
+void stats_attach(macrdna_wsi_metal *wsi)
+{
+	pthread_mutex_lock(&g_active_mu);
+	const bool fresh = (g_stats_refs == 0 && g_stats_shm == nullptr);
+	macrdna_wsi_shm_stats *s = fresh ? stats_map_new() : g_stats_shm;
+	if (s) {
+		pthread_mutex_lock(&g_stats_publish_mu);
+		const uint32_t gen = __atomic_load_n(&s->generation, __ATOMIC_RELAXED);
+		__atomic_store_n(&s->generation, gen + 1u, __ATOMIC_RELAXED);
+		__atomic_thread_fence(__ATOMIC_RELEASE);
+		__atomic_store_n(&s->width, wsi->width, __ATOMIC_RELAXED);
+		__atomic_store_n(&s->height, wsi->height, __ATOMIC_RELAXED);
+		__atomic_store_n(&s->present_mode, wsi->mode, __ATOMIC_RELAXED);
+		__atomic_store_n(&s->all_zero_copy, wsi->all_zero_copy ? 1u : 0u, __ATOMIC_RELAXED);
+		__atomic_store_n(&s->generation, gen + 2u, __ATOMIC_RELEASE);
+		if (fresh) {
+			/* Readers see magic only after the header is initialized. */
+			__atomic_store_n(&s->magic, MACRDNA_WSI_SHM_MAGIC, __ATOMIC_RELEASE);
+			g_stats_shm = s;
+		}
+		pthread_mutex_unlock(&g_stats_publish_mu);
+	}
+	g_stats_refs++;
+	wsi->stats_attached = true;
+	pthread_mutex_unlock(&g_active_mu);
+}
+
+/*
+ * Drop wsi's telemetry reference; the last reference unpublishes, unmaps, and
+ * unlinks the shm object. Must run only after quiesce().
+ */
+void stats_detach(macrdna_wsi_metal *wsi)
+{
+	pthread_mutex_lock(&g_active_mu);
+	if (wsi->stats_attached) {
+		wsi->stats_attached = false;
+		if (--g_stats_refs == 0) {
+			pthread_mutex_lock(&g_stats_publish_mu);
+			macrdna_wsi_shm_stats *s = g_stats_shm;
+			g_stats_shm = nullptr;
+			pthread_mutex_unlock(&g_stats_publish_mu);
+			if (s) {
+				(void)munmap(s, sizeof(*s));
+				(void)shm_unlink(g_stats_name);
+				g_stats_name[0] = '\0';
+			}
+		}
+	}
+	pthread_mutex_unlock(&g_active_mu);
+}
+
 macrdna_wsi_metal *registry_find(CAMetalLayer *layer)
 {
 	macrdna_wsi_metal *found = nullptr;
@@ -423,6 +561,7 @@ void teardown(macrdna_wsi_metal *wsi)
 {
 	/* 1. Stop the worker, drain producers, wait for the Metal queue and completion handlers. */
 	quiesce(wsi);
+	stats_detach(wsi);
 
 	/* 2. Release textures, pipeline and layer inside an autorelease pool. */
 	@autoreleasepool {
@@ -684,6 +823,7 @@ int macrdna_wsi_metal_create(const void *ca_metal_layer,
 		layer.allowsNextDrawableTimeout = YES;
 	}
 
+	stats_attach(wsi);
 	registry_add(wsi);
 	*out_wsi = wsi;
 	return 0;
@@ -735,8 +875,11 @@ int macrdna_wsi_metal_present(struct macrdna_wsi_metal *wsi, uint32_t image_inde
 		wsi->count++;
 	}
 	wsi->frames_enqueued.fetch_add(1u, std::memory_order_relaxed);
-	if (dropped)
+	stats_bump(&macrdna_wsi_shm_stats::frames_enqueued);
+	if (dropped) {
 		wsi->frames_dropped.fetch_add(1u, std::memory_order_relaxed);
+		stats_bump(&macrdna_wsi_shm_stats::frames_dropped);
+	}
 	pthread_cond_signal(&wsi->cv_work);
 	pthread_mutex_unlock(&wsi->mu);
 

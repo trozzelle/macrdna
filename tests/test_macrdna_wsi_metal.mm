@@ -26,6 +26,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #include <atomic>
@@ -1140,6 +1141,277 @@ static int test_other_layers_keep_their_presenters(void)
 	return 0;
 }
 
+/* Map the process-wide WSI telemetry shm read-only; returns nullptr (errno set) if absent. */
+static const macrdna_wsi_shm_stats *open_wsi_shm(void)
+{
+	char name[32];
+	snprintf(name, sizeof(name), MACRDNA_WSI_SHM_FMT, (int)getpid());
+	int fd = shm_open(name, O_RDONLY, 0);
+	if (fd < 0)
+		return nullptr;
+	void *p = mmap(nullptr, sizeof(macrdna_wsi_shm_stats), PROT_READ, MAP_SHARED, fd, 0);
+	int saved = errno;
+	close(fd);
+	if (p == MAP_FAILED) {
+		errno = saved;
+		return nullptr;
+	}
+	return static_cast<const macrdna_wsi_shm_stats *>(p);
+}
+
+static bool wsi_shm_exists(void)
+{
+	char name[32];
+	snprintf(name, sizeof(name), MACRDNA_WSI_SHM_FMT, (int)getpid());
+	int fd = shm_open(name, O_RDONLY, 0);
+	if (fd < 0)
+		return false;
+	close(fd);
+	return true;
+}
+
+static int test_wsi_shm_publish_and_ring(void)
+{
+	CHECK(!wsi_shm_exists());
+	CHECK(errno == ENOENT);
+
+	CAMetalLayer *layer = make_layer(256, 256);
+	slabs s;
+	CHECK(slabs_alloc(&s, 3, 256, 256, 1024));
+	macrdna_wsi_image_desc d[3];
+	fill_descs(d, &s, 256, 256, 1024, MACRDNA_WSI_FMT_B8G8R8A8_UNORM);
+
+	mock m;
+	mock_init(&m);
+	macrdna_wsi_metal *w = nullptr;
+	CHECK(macrdna_wsi_metal_create(layer, d, 3, MACRDNA_WSI_PRESENT_FIFO, mock_wait,
+				       mock_release, &m, &w) == 0);
+
+	const macrdna_wsi_shm_stats *shm = open_wsi_shm();
+	CHECK(shm != nullptr);
+	CHECK(__atomic_load_n(&shm->magic, __ATOMIC_ACQUIRE) == MACRDNA_WSI_SHM_MAGIC);
+	CHECK(shm->version == MACRDNA_WSI_SHM_VERSION);
+	CHECK(shm->pid == (uint32_t)getpid());
+	const uint32_t gen0 = __atomic_load_n(&shm->generation, __ATOMIC_ACQUIRE);
+	CHECK((gen0 & 1u) == 0u && gen0 != 0u);
+	CHECK(shm->width == 256u && shm->height == 256u);
+	CHECK(shm->present_mode == MACRDNA_WSI_PRESENT_FIFO);
+	CHECK(shm->all_zero_copy == 1u);
+	CHECK(__atomic_load_n(&shm->frames_enqueued, __ATOMIC_ACQUIRE) == 0u);
+	CHECK(__atomic_load_n(&shm->frames_presented, __ATOMIC_ACQUIRE) == 0u);
+	CHECK(__atomic_load_n(&shm->ring_head, __ATOMIC_ACQUIRE) == 0u);
+
+	const uint32_t frames = 6;
+	const uint64_t t_before = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+	for (uint32_t i = 0; i < frames; i++) {
+		if (i >= 3u)
+			CHECK(wait_released(&m, i - 2u));
+		CHECK(macrdna_wsi_metal_present(w, i % 3u, 4000u + i) == 0);
+	}
+	CHECK(wait_released(&m, frames));
+	const uint64_t t_after = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+
+	CHECK(__atomic_load_n(&shm->frames_enqueued, __ATOMIC_ACQUIRE) == frames);
+	const uint64_t presented = __atomic_load_n(&shm->frames_presented, __ATOMIC_ACQUIRE);
+	const uint64_t head = __atomic_load_n(&shm->ring_head, __ATOMIC_ACQUIRE);
+	CHECK(presented == frames);
+	CHECK(head == frames);
+	uint64_t prev = 0;
+	for (uint32_t i = 0; i < frames; i++) {
+		const uint64_t ts = shm->present_ns[i % MACRDNA_WSI_SHM_RING_LEN];
+		CHECK(ts != 0u);
+		CHECK(ts >= prev);
+		CHECK(ts >= t_before && ts <= t_after);
+		prev = ts;
+	}
+	CHECK(shm->frames_dropped == 0u);
+	CHECK(shm->fence_timeouts == 0u);
+	CHECK(shm->drawable_misses == 0u);
+
+	macrdna_wsi_metal_destroy(w);
+	CHECK(!wsi_shm_exists());
+	CHECK(errno == ENOENT);
+	munmap(const_cast<macrdna_wsi_shm_stats *>(shm), sizeof(macrdna_wsi_shm_stats));
+	mock_fini(&m);
+	slabs_free(&s);
+	return 0;
+}
+
+static int test_wsi_shm_multilayer_refcount_and_disable(void)
+{
+	CHECK(!wsi_shm_exists());
+
+	CAMetalLayer *layer_a = make_layer(256, 256);
+	CAMetalLayer *layer_b = make_layer(128, 64);
+	slabs sa, sb;
+	CHECK(slabs_alloc(&sa, 2, 256, 256, 1024));
+	CHECK(slabs_alloc(&sb, 2, 128, 64, 512));
+	macrdna_wsi_image_desc da[2], db[2];
+	fill_descs(da, &sa, 256, 256, 1024, MACRDNA_WSI_FMT_B8G8R8A8_UNORM);
+	fill_descs(db, &sb, 128, 64, 512, MACRDNA_WSI_FMT_B8G8R8A8_UNORM);
+
+	mock ma, mb;
+	mock_init(&ma);
+	mock_init(&mb);
+	macrdna_wsi_metal *a = nullptr;
+	macrdna_wsi_metal *b = nullptr;
+
+	CHECK(macrdna_wsi_metal_create(layer_a, da, 2, MACRDNA_WSI_PRESENT_FIFO, mock_wait,
+				       mock_release, &ma, &a) == 0);
+	const macrdna_wsi_shm_stats *shm = open_wsi_shm();
+	CHECK(shm != nullptr);
+	const uint32_t gen_a = __atomic_load_n(&shm->generation, __ATOMIC_ACQUIRE);
+	CHECK((gen_a & 1u) == 0u && gen_a != 0u);
+	CHECK(shm->width == 256u && shm->height == 256u);
+
+	CHECK(macrdna_wsi_metal_present(a, 0, 1u) == 0);
+	CHECK(wait_released(&ma, 1));
+	CHECK(__atomic_load_n(&shm->frames_presented, __ATOMIC_ACQUIRE) == 1u);
+
+	CHECK(macrdna_wsi_metal_create(layer_b, db, 2, MACRDNA_WSI_PRESENT_IMMEDIATE, mock_wait,
+				       mock_release, &mb, &b) == 0);
+	CHECK(__atomic_load_n(&shm->generation, __ATOMIC_ACQUIRE) == gen_a + 2u);
+	CHECK(shm->width == 128u && shm->height == 64u);
+	CHECK(shm->present_mode == MACRDNA_WSI_PRESENT_IMMEDIATE);
+
+	CHECK(macrdna_wsi_metal_present(b, 0, 2u) == 0);
+	CHECK(wait_released(&mb, 1));
+	CHECK(__atomic_load_n(&shm->frames_presented, __ATOMIC_ACQUIRE) == 2u);
+
+	/* Destroying first presenter decrements refcount without unlinking shm. */
+	macrdna_wsi_metal_destroy(a);
+	CHECK(wsi_shm_exists());
+
+	CHECK(macrdna_wsi_metal_present(b, 0, 3u) == 0);
+	CHECK(macrdna_wsi_metal_present(b, 1, 4u) == 0);
+	CHECK(wait_released(&mb, 3));
+	CHECK(__atomic_load_n(&shm->frames_presented, __ATOMIC_ACQUIRE) == 4u);
+	CHECK(__atomic_load_n(&shm->ring_head, __ATOMIC_ACQUIRE) == 4u);
+
+	/* Destroying last presenter unlinks shm. */
+	macrdna_wsi_metal_destroy(b);
+	CHECK(!wsi_shm_exists());
+	CHECK(errno == ENOENT);
+	munmap(const_cast<macrdna_wsi_shm_stats *>(shm), sizeof(macrdna_wsi_shm_stats));
+
+	/* MACRDNA_WSI_STATS_SHM=0 disables shm creation without impairing presentation. */
+	CHECK(setenv("MACRDNA_WSI_STATS_SHM", "0", 1) == 0);
+	macrdna_wsi_metal *c = nullptr;
+	int rc = macrdna_wsi_metal_create(layer_a, da, 2, MACRDNA_WSI_PRESENT_FIFO, mock_wait,
+					  mock_release, &ma, &c);
+	unsetenv("MACRDNA_WSI_STATS_SHM");
+	CHECK(rc == 0);
+	CHECK(!wsi_shm_exists());
+	CHECK(errno == ENOENT);
+	CHECK(macrdna_wsi_metal_present(c, 0, 5u) == 0);
+	CHECK(wait_released(&ma, 2));
+	macrdna_wsi_stats st;
+	CHECK(macrdna_wsi_metal_get_stats(c, &st) == 0);
+	CHECK(st.frames_presented == 1u);
+	macrdna_wsi_metal_destroy(c);
+	CHECK(!wsi_shm_exists());
+
+	mock_fini(&ma);
+	mock_fini(&mb);
+	slabs_free(&sa);
+	slabs_free(&sb);
+	return 0;
+}
+
+static int test_wsi_shm_replaces_stale_object(void)
+{
+	CHECK(!wsi_shm_exists());
+
+	char name[32];
+	snprintf(name, sizeof(name), MACRDNA_WSI_SHM_FMT, (int)getpid());
+	int stale_fd = shm_open(name, O_CREAT | O_EXCL | O_RDWR, 0600);
+	CHECK(stale_fd >= 0);
+	CHECK(ftruncate(stale_fd, 64) == 0);
+	void *stale_p = mmap(nullptr, 64, PROT_READ | PROT_WRITE, MAP_SHARED, stale_fd, 0);
+	CHECK(stale_p != MAP_FAILED);
+	memset(stale_p, 0xA5, 64);
+	munmap(stale_p, 64);
+	close(stale_fd);
+	CHECK(wsi_shm_exists());
+
+	CAMetalLayer *layer = make_layer(256, 256);
+	slabs s;
+	CHECK(slabs_alloc(&s, 2, 256, 256, 1024));
+	macrdna_wsi_image_desc d[2];
+	fill_descs(d, &s, 256, 256, 1024, MACRDNA_WSI_FMT_B8G8R8A8_UNORM);
+
+	mock m;
+	mock_init(&m);
+	macrdna_wsi_metal *w = nullptr;
+	CHECK(macrdna_wsi_metal_create(layer, d, 2, MACRDNA_WSI_PRESENT_FIFO, mock_wait,
+				       mock_release, &m, &w) == 0);
+
+	int fd = shm_open(name, O_RDONLY, 0);
+	CHECK(fd >= 0);
+	struct stat st;
+	CHECK(fstat(fd, &st) == 0);
+	CHECK((size_t)st.st_size >= sizeof(macrdna_wsi_shm_stats));
+	close(fd);
+
+	const macrdna_wsi_shm_stats *shm = open_wsi_shm();
+	CHECK(shm != nullptr);
+	CHECK(shm->magic == MACRDNA_WSI_SHM_MAGIC);
+	CHECK(shm->version == MACRDNA_WSI_SHM_VERSION);
+	CHECK(shm->pid == (uint32_t)getpid());
+	CHECK((shm->generation & 1u) == 0u && shm->generation != 0u);
+	CHECK(macrdna_wsi_metal_present(w, 0, 1u) == 0);
+	CHECK(wait_released(&m, 1));
+	CHECK(__atomic_load_n(&shm->frames_presented, __ATOMIC_ACQUIRE) == 1u);
+	CHECK(__atomic_load_n(&shm->ring_head, __ATOMIC_ACQUIRE) == 1u);
+
+	macrdna_wsi_metal_destroy(w);
+	CHECK(!wsi_shm_exists());
+	munmap(const_cast<macrdna_wsi_shm_stats *>(shm), sizeof(macrdna_wsi_shm_stats));
+	mock_fini(&m);
+	slabs_free(&s);
+	return 0;
+}
+
+static int test_wsi_shm_mailbox_drop(void)
+{
+	CHECK(!wsi_shm_exists());
+
+	CAMetalLayer *layer = make_layer(256, 256);
+	slabs s;
+	CHECK(slabs_alloc(&s, 3, 256, 256, 1024));
+	macrdna_wsi_image_desc d[3];
+	fill_descs(d, &s, 256, 256, 1024, MACRDNA_WSI_FMT_B8G8R8A8_UNORM);
+
+	mock m;
+	mock_init(&m);
+	m.block_enabled = true;
+	m.block_token = 1u;
+	macrdna_wsi_metal *w = nullptr;
+	CHECK(macrdna_wsi_metal_create(layer, d, 3, MACRDNA_WSI_PRESENT_MAILBOX, mock_wait,
+				       mock_release, &m, &w) == 0);
+	const macrdna_wsi_shm_stats *shm = open_wsi_shm();
+	CHECK(shm != nullptr);
+
+	CHECK(macrdna_wsi_metal_present(w, 0, 1u) == 0);
+	CHECK(wait_blocked(&m));
+	CHECK(macrdna_wsi_metal_present(w, 1, 2u) == 0);
+	CHECK(macrdna_wsi_metal_present(w, 2, 3u) == 0);
+	mock_unblock(&m);
+	CHECK(wait_released(&m, 3));
+
+	CHECK(__atomic_load_n(&shm->frames_enqueued, __ATOMIC_ACQUIRE) == 3u);
+	CHECK(__atomic_load_n(&shm->frames_dropped, __ATOMIC_ACQUIRE) == 1u);
+	CHECK(__atomic_load_n(&shm->frames_presented, __ATOMIC_ACQUIRE) == 2u);
+	CHECK(__atomic_load_n(&shm->ring_head, __ATOMIC_ACQUIRE) == 2u);
+
+	macrdna_wsi_metal_destroy(w);
+	CHECK(!wsi_shm_exists());
+	munmap(const_cast<macrdna_wsi_shm_stats *>(shm), sizeof(macrdna_wsi_shm_stats));
+	mock_fini(&m);
+	slabs_free(&s);
+	return 0;
+}
+
 static const char *g_filter;
 
 #define RUN(fn)                                                         \
@@ -1178,6 +1450,10 @@ int main(int argc, char **argv)
 	RUN(test_failed_create_keeps_layer_and_presenter);
 	RUN(test_recreate_after_destroy_on_same_layer);
 	RUN(test_other_layers_keep_their_presenters);
+	RUN(test_wsi_shm_publish_and_ring);
+	RUN(test_wsi_shm_multilayer_refcount_and_disable);
+	RUN(test_wsi_shm_replaces_stale_object);
+	RUN(test_wsi_shm_mailbox_drop);
 	printf("ALL PASS\n");
 	return 0;
 }

@@ -43,6 +43,7 @@
 #include <rt/drm_info.h>
 #include <rt/lx_abi.h>
 #include <rt/lx_files.h>
+#include <rt/lx_timing.h>
 
 #define MACRDNA_SYNTH_HDP_HANDLE 0xC1D3484450000001ULL
 
@@ -54,6 +55,7 @@
 #endif
 #define MACRDNA_KFD_MMAP_TYPE_MASK (0x3ULL << 62)
 #define MACRDNA_KFD_MMAP_TYPE_MMIO (0x0ULL << 62)
+#define MACRDNA_DRM_IOCTL_AMDGPU_CS 0xc0186444u
 
 MACRDNA_STATIC_ASSERT(MACRDNA_SLAB_MAX_SLABS <= MACRDNA_MAX_WIRE_SLABS,
 		     "MACRDNA_SLAB_MAX_SLABS must not exceed MACRDNA_MAX_WIRE_SLABS");
@@ -73,8 +75,10 @@ static int                 g_listen_fd = -1;
 static int                 g_lock_fd = -1;
 static char                g_lock_path[PATH_MAX];
 static int                 g_stop_pipe[2] = { -1, -1 };
+static int                 g_diag_pipe[2] = { -1, -1 };
 static char                g_sock_path[256] = MACRDNA_DEFAULT_SOCK_PATH;
 static atomic_bool         g_stopping = false;
+static volatile sig_atomic_t g_dump_diag = 0;
 
 #define MACRDNA_TELEMETRY_CACHE_NS (250ULL * 1000000ULL)
 
@@ -126,6 +130,9 @@ struct macrdna_conn {
 	struct rt_lx_client      *lx;
 	struct macrdna_hsa_client *hsa;
 	pthread_mutex_t           lx_lock;
+	uint64_t                  connected_ns;
+	atomic_uint_fast64_t      ioctl_count;
+	atomic_uint_fast64_t      cs_count;
 	atomic_bool               closed;
 	atomic_bool               has_gpu_session;
 	pthread_t                 thread;
@@ -140,12 +147,27 @@ static unsigned int       g_conn_count = 0;
 static void stop_signal_handler(int sig)
 {
 	(void)sig;
+	int saved_errno = errno;
 	atomic_store(&g_stopping, true);
 	if (g_stop_pipe[1] >= 0) {
 		char b = 1;
 		ssize_t r = write(g_stop_pipe[1], &b, 1);
 		(void)r;
 	}
+	errno = saved_errno;
+}
+
+static void diag_signal_handler(int sig)
+{
+	(void)sig;
+	int saved_errno = errno;
+	g_dump_diag = 1;
+	if (g_diag_pipe[1] >= 0) {
+		char b = 1;
+		ssize_t r = write(g_diag_pipe[1], &b, 1);
+		(void)r;
+	}
+	errno = saved_errno;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -728,6 +750,9 @@ static void handle_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 		memcpy(&req, payload, sizeof(req));
 		const void *frame = payload + sizeof(req);
 		size_t frame_bytes = hdr->payload_len - sizeof(req);
+		atomic_fetch_add_explicit(&conn->ioctl_count, 1, memory_order_relaxed);
+		if (req.cmd == MACRDNA_DRM_IOCTL_AMDGPU_CS)
+			atomic_fetch_add_explicit(&conn->cs_count, 1, memory_order_relaxed);
 
 		bool want_async = (hdr->flags & MACRDNA_FLAG_ASYNC) != 0;
 		if (!want_async) {
@@ -1084,6 +1109,8 @@ static void on_peer_disconnect(struct macrdna_peer *peer, int32_t reason, void *
 	conn->lx = NULL;
 	pthread_mutex_unlock(&conn->lx_lock);
 
+	bool had_gpu = (lx != NULL || conn->hsa != NULL);
+
 	macrdnad_display_cleanup_owner(g_display, conn);
 
 	if (lx) {
@@ -1097,6 +1124,21 @@ static void on_peer_disconnect(struct macrdna_peer *peer, int32_t reason, void *
 			(int)conn->peer_pid, conn->peer_comm);
 		macrdnad_hsa_destroy(conn->hsa);
 		conn->hsa = NULL;
+	}
+
+	uint64_t ioctls = (uint64_t)atomic_load_explicit(&conn->ioctl_count, memory_order_relaxed);
+	uint64_t cs = (uint64_t)atomic_load_explicit(&conn->cs_count, memory_order_relaxed);
+	if (had_gpu || ioctls > 0 || cs > 0) {
+		uint64_t now_ns = monotonic_ns();
+		uint64_t age_ms = (now_ns >= conn->connected_ns)
+					  ? ((now_ns - conn->connected_ns) / 1000000ULL)
+					  : 0;
+		fprintf(stderr,
+			"[macrdnad] client pid=%d (%s) disconnect summary: age_ms=%llu ioctls=%llu cs=%llu\n",
+			(int)conn->peer_pid, conn->peer_comm,
+			(unsigned long long)age_ms,
+			(unsigned long long)ioctls,
+			(unsigned long long)cs);
 	}
 }
 
@@ -1132,29 +1174,106 @@ static void *conn_thread_main(void *arg)
 /* Socket setup & daemon main                                                */
 /* ------------------------------------------------------------------------- */
 
-static int open_stop_pipe(void)
+static int open_signal_pipe(int fds[2])
 {
-	if (pipe(g_stop_pipe) != 0) {
+	if (pipe(fds) != 0) {
 		perror("[macrdnad] pipe");
 		return -1;
 	}
 	for (int i = 0; i < 2; i++) {
-		(void)fcntl(g_stop_pipe[i], F_SETFD, FD_CLOEXEC);
-		int fl = fcntl(g_stop_pipe[i], F_GETFL, 0);
+		(void)fcntl(fds[i], F_SETFD, FD_CLOEXEC);
+		int fl = fcntl(fds[i], F_GETFL, 0);
 		if (fl >= 0)
-			(void)fcntl(g_stop_pipe[i], F_SETFL, fl | O_NONBLOCK);
+			(void)fcntl(fds[i], F_SETFL, fl | O_NONBLOCK);
 	}
 	return 0;
 }
 
-static void close_stop_pipe(void)
+static void close_signal_pipe(int fds[2])
 {
 	for (int i = 0; i < 2; i++) {
-		int fd = g_stop_pipe[i];
-		g_stop_pipe[i] = -1;
+		int fd = fds[i];
+		fds[i] = -1;
 		if (fd >= 0)
 			close(fd);
 	}
+}
+
+static void drain_pipe(int fd)
+{
+	if (fd < 0)
+		return;
+	char buf[64];
+	while (read(fd, buf, sizeof(buf)) > 0) {
+	}
+}
+
+static void dump_daemon_diagnostics(void)
+{
+	struct macrdna_bridge_stats st;
+	uint64_t trap_reads = 0;
+	uint64_t trap_writes = 0;
+
+	macrdna_bridge_get_stats(&st);
+	macrdna_bridge_get_bar0_traps(&trap_reads, &trap_writes);
+
+	uint64_t now_ns = monotonic_ns();
+	uint64_t uptime_ms = (now_ns >= g_start_ns) ? ((now_ns - g_start_ns) / 1000000ULL) : 0;
+
+	fprintf(stderr,
+		"[macrdnad] diagnostics: version=%s build=%s uptime_ms=%llu\n"
+		"[macrdnad]   dart: used=%llu KiB ceiling=%llu KiB pool=%llu KiB peak=%llu KiB allocs=%llu frees=%llu\n"
+		"[macrdnad]   bar0_traps: reads=%llu writes=%llu irq_ticks=%llu irq_handled=%llu\n",
+		MACRDNA_VERSION, MACRDNA_BUILD_ID, (unsigned long long)uptime_ms,
+		(unsigned long long)(st.dart_used_bytes >> 10),
+		(unsigned long long)(g_dart_ceiling_bytes >> 10),
+		(unsigned long long)(st.dart_pool_bytes >> 10),
+		(unsigned long long)(st.dart_peak_bytes >> 10),
+		(unsigned long long)st.dart_alloc_count,
+		(unsigned long long)st.dart_free_count,
+		(unsigned long long)trap_reads,
+		(unsigned long long)trap_writes,
+		(unsigned long long)st.irq_poll_ticks,
+		(unsigned long long)st.irq_handled_count);
+
+	pthread_mutex_lock(&g_conns_lock);
+	unsigned int active = 0;
+	for (struct macrdna_conn *c = g_conns; c; c = c->next) {
+		if (!atomic_load(&c->closed))
+			active++;
+	}
+	fprintf(stderr, "[macrdnad]   clients: total=%u active=%u\n", g_conn_count, active);
+	for (struct macrdna_conn *c = g_conns; c; c = c->next) {
+		if (atomic_load(&c->closed))
+			continue;
+		uint64_t age_ms = (now_ns >= c->connected_ns)
+					  ? ((now_ns - c->connected_ns) / 1000000ULL)
+					  : 0;
+		uint64_t ioctls = (uint64_t)atomic_load_explicit(&c->ioctl_count,
+								 memory_order_relaxed);
+		uint64_t cs = (uint64_t)atomic_load_explicit(&c->cs_count,
+							     memory_order_relaxed);
+		bool gpu = atomic_load_explicit(&c->has_gpu_session, memory_order_acquire);
+		fprintf(stderr,
+			"[macrdnad]   client pid=%d (%s) gpu=%d ioctls=%llu cs=%llu age_ms=%llu\n",
+			(int)c->peer_pid, c->peer_comm, gpu ? 1 : 0,
+			(unsigned long long)ioctls,
+			(unsigned long long)cs,
+			(unsigned long long)age_ms);
+	}
+	pthread_mutex_unlock(&g_conns_lock);
+
+	char timing_buf[8192];
+	long tlen = rt_lx_timing_show(timing_buf, sizeof(timing_buf));
+	if (tlen > 0) {
+		if ((unsigned long)tlen >= sizeof(timing_buf))
+			tlen = (long)(sizeof(timing_buf) - 1);
+		timing_buf[tlen] = '\0';
+		fprintf(stderr, "[macrdnad]   lx_timing:\n%s", timing_buf);
+		if (timing_buf[tlen - 1] != '\n')
+			fputc('\n', stderr);
+	}
+	fflush(stderr);
 }
 
 /*
@@ -1438,8 +1557,12 @@ int main(int argc, char **argv)
 		return 2;
 	}
 
-	if (open_stop_pipe() != 0)
+	if (open_signal_pipe(g_stop_pipe) != 0)
 		return 1;
+	if (open_signal_pipe(g_diag_pipe) != 0) {
+		close_signal_pipe(g_stop_pipe);
+		return 1;
+	}
 
 	signal(SIGPIPE, SIG_IGN);
 
@@ -1448,6 +1571,11 @@ int main(int argc, char **argv)
 	sa_stop.sa_handler = stop_signal_handler;
 	sigaction(SIGINT, &sa_stop, NULL);
 	sigaction(SIGTERM, &sa_stop, NULL);
+
+	struct sigaction sa_diag;
+	memset(&sa_diag, 0, sizeof(sa_diag));
+	sa_diag.sa_handler = diag_signal_handler;
+	sigaction(SIGUSR1, &sa_diag, NULL);
 
 	fprintf(stderr, "=== macrdnad (Zero-SIP AMD RDNA 4 Userspace Daemon) ===\n");
 	fprintf(stderr, "[macrdnad] version %s build %s\n", MACRDNA_VERSION, MACRDNA_BUILD_ID);
@@ -1517,11 +1645,18 @@ int main(int argc, char **argv)
 	fflush(stderr);
 
 	while (!atomic_load(&g_stopping)) {
-		struct pollfd pfds[2] = {
+		if (g_dump_diag) {
+			g_dump_diag = 0;
+			drain_pipe(g_diag_pipe[0]);
+			dump_daemon_diagnostics();
+		}
+
+		struct pollfd pfds[3] = {
 			{ .fd = g_listen_fd,    .events = POLLIN, .revents = 0 },
 			{ .fd = g_stop_pipe[0], .events = POLLIN, .revents = 0 },
+			{ .fd = g_diag_pipe[0], .events = POLLIN, .revents = 0 },
 		};
-		int pr = poll(pfds, 2, -1);
+		int pr = poll(pfds, 3, -1);
 		if (pr < 0) {
 			if (errno == EINTR)
 				continue;
@@ -1530,6 +1665,11 @@ int main(int argc, char **argv)
 		}
 		if (atomic_load(&g_stopping) || (pfds[1].revents & (POLLIN | POLLHUP | POLLERR)))
 			break;
+		if ((pfds[2].revents & POLLIN) || g_dump_diag) {
+			g_dump_diag = 0;
+			drain_pipe(g_diag_pipe[0]);
+			dump_daemon_diagnostics();
+		}
 		if (pfds[0].revents & (POLLERR | POLLNVAL)) {
 			fprintf(stderr, "[macrdnad] listen socket error (revents=0x%x)\n",
 				(unsigned)pfds[0].revents);
@@ -1577,6 +1717,9 @@ int main(int argc, char **argv)
 			snprintf(conn->peer_comm, sizeof(conn->peer_comm), "pid-%d", (int)conn->peer_pid);
 
 		pthread_mutex_init(&conn->lx_lock, NULL);
+		conn->connected_ns = monotonic_ns();
+		atomic_init(&conn->ioctl_count, 0);
+		atomic_init(&conn->cs_count, 0);
 		atomic_store(&conn->closed, false);
 		atomic_store(&conn->has_gpu_session, false);
 
@@ -1655,7 +1798,8 @@ int main(int argc, char **argv)
 
 	macrdna_gpu_host_close(host);
 	release_instance_lock();
-	close_stop_pipe();
+	close_signal_pipe(g_diag_pipe);
+	close_signal_pipe(g_stop_pipe);
 	fprintf(stderr, "[macrdnad] Exited cleanly.\n");
 	return 0;
 
@@ -1670,6 +1814,7 @@ err_drm_info:
 err_lock:
 	release_instance_lock();
 err_stop_pipe:
-	close_stop_pipe();
+	close_signal_pipe(g_diag_pipe);
+	close_signal_pipe(g_stop_pipe);
 	return 1;
 }
