@@ -153,7 +153,7 @@ ASAN_METAL_DYLIB := $(ASAN_DIR)/libmacrdna_metal.dylib
 ASAN_WSI_METAL_DYLIB := $(ASAN_DIR)/libmacrdna_wsi_metal.dylib
 
 .PHONY: FORCE all lib-macrdna macrdna macrdnad macrdna-probe macrdna-stat libmlg-drm libdrm-mlg hsa metal wsi-metal display-agent \
-	libdrm-mlg-x86_64 metal-x86_64 wsi-metal-x86_64 test-wire-abi-cross-arch test-client-x86_64 hip rocm-sysroot radv radv-universal firmware \
+	libdrm-mlg-x86_64 metal-x86_64 wsi-metal-x86_64 test-wire-abi-cross-arch test-client-x86_64 test-mirror-x86_64 hip rocm-sysroot radv radv-universal firmware \
 	install dist test-drm test-kfd-lx test-hsa test-hip test-metal-dual test-macrdna-install test test-asan test-asan-bins coverage fuzz \
 	lint lint-sh lint-py lint-ci lint-docs format format-check clean
 
@@ -300,6 +300,22 @@ build/macrdna_gpu_host.o: src/macrdna_gpu_host.c src/macrdna_gpu_host.h src/macr
 build/macrdna_power_config.o: src/macrdna_power_config.c src/macrdna_power_config.h src/macrdna_wire.h
 	@mkdir -p build
 	$(CC) $(MOD_CFLAGS) $(DEPFLAGS) -c src/macrdna_power_config.c -o $@
+
+build/macrdna_mirror_arm64.o: src/macrdna_mirror.c src/macrdna_mirror.h
+	@mkdir -p build
+	$(CC) -arch arm64 $(MOD_CFLAGS) -fPIC $(DEPFLAGS) -c src/macrdna_mirror.c -o $@
+
+build/macrdna_mirror_x86_64.o: src/macrdna_mirror.c src/macrdna_mirror.h
+	@mkdir -p build
+	$(CC) -arch x86_64 $(MOD_CFLAGS) -fPIC $(DEPFLAGS) -c src/macrdna_mirror.c -o $@
+
+build/libmacrdna_mirror.a: build/macrdna_mirror_arm64.o build/macrdna_mirror_x86_64.o
+	@mkdir -p build
+	@rm -f build/libmacrdna_mirror_arm64.a build/libmacrdna_mirror_x86_64.a $@
+	ar rcs build/libmacrdna_mirror_arm64.a build/macrdna_mirror_arm64.o
+	ar rcs build/libmacrdna_mirror_x86_64.a build/macrdna_mirror_x86_64.o
+	lipo -create build/libmacrdna_mirror_arm64.a build/libmacrdna_mirror_x86_64.a -output $@
+	@rm -f build/libmacrdna_mirror_arm64.a build/libmacrdna_mirror_x86_64.a
 
 build/macrdnad_power.o: src/macrdnad_power.c src/macrdnad_power.h src/macrdna_power_config.h src/macrdna_wire.h
 	@mkdir -p build
@@ -571,6 +587,20 @@ $(ASAN_DIR)/test_macrdna_slab_pool: tests/test_macrdna_slab_pool.c src/macrdna_s
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_slab_pool.c src/macrdna_slab_pool.c -lpthread -o $@
 
+$(ASAN_DIR)/test_macrdna_mirror: tests/test_macrdna_mirror.c src/macrdna_mirror.c src/macrdna_mirror.h
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_mirror.c src/macrdna_mirror.c -o $@
+
+test-mirror-x86_64: tests/test_macrdna_mirror.c src/macrdna_mirror.c src/macrdna_mirror.h
+	@mkdir -p $(X86_64_TEST_DIR)
+	$(CC) $(X86_64_TEST_CFLAGS) $(STRICT_C_WARN) tests/test_macrdna_mirror.c src/macrdna_mirror.c -o $(X86_64_TEST_DIR)/test_macrdna_mirror
+	@if arch -x86_64 /usr/bin/true >/dev/null 2>&1; then \
+		echo "==> x86_64 test_macrdna_mirror"; \
+		./$(X86_64_TEST_DIR)/test_macrdna_mirror || exit 1; \
+	else \
+		echo "SKIP: Rosetta 2 unavailable; x86_64 test_macrdna_mirror compiled but not run"; \
+	fi
+
 $(ASAN_DIR)/test_macrdna_bar_trap: tests/test_macrdna_bar_trap.c src/macrdna_bar_trap.c src/macrdna_bar_trap.h
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_bar_trap.c src/macrdna_bar_trap.c -lpthread -o $@
@@ -819,6 +849,7 @@ $(ASAN_DIR)/test_macrdna_display_cli: tests/test_macrdna_display_cli.cpp $(ASAN_
 	$(CXX) $(ASAN_CXXFLAGS) tests/test_macrdna_display_cli.cpp $(ASAN_CLI_OBJS) $(ASAN_DIR)/macrdna_wire.o $(ASAN_DIR)/macrdna_power_config.o $(ASAN_DIR)/macrdnad_display.o -lpthread -o $@
 
 ASAN_TEST_BINS := \
+	$(ASAN_DIR)/test_macrdna_mirror \
 	$(ASAN_DIR)/test_macrdna_slab_pool \
 	$(ASAN_DIR)/test_macrdna_recovery_gate \
 	$(ASAN_DIR)/test_macrdna_bar_trap \
@@ -845,7 +876,7 @@ ASAN_TEST_BINS := \
 
 test-asan-bins: $(ASAN_TEST_BINS)
 
-test-asan: $(ASAN_TEST_BINS) test-wire-abi-cross-arch test-client-x86_64
+test-asan: $(ASAN_TEST_BINS) build/libmacrdna_mirror.a test-wire-abi-cross-arch test-client-x86_64 test-mirror-x86_64
 	@for bin in $(ASAN_TEST_BINS); do \
 		echo "==> $$bin"; \
 		./$$bin || exit 1; \
