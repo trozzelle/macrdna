@@ -1,0 +1,490 @@
+diff -r a/libmlg_drm/include/mlg_drm.h b/libmlg_drm/include/mlg_drm.h
+--- a/libmlg_drm/include/mlg_drm.h	2026-12-20 09:22:44.428376000 -0500
++++ b/libmlg_drm/include/mlg_drm.h	2026-12-20 09:22:58.007020498 -0500
+@@ -49,6 +49,7 @@
+ int mlg_open(const char *path, int flags);
+ int mlg_close(int fd);
+ int mlg_ioctl(int fd, unsigned long request, void *arg);
++int mlg_ioctl_noreply(int fd, unsigned long request, void *arg);
+ void *mlg_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset);
+ int mlg_munmap(void *addr, size_t length);
+ /* Whether [@addr, @addr + @length) is a mapping mlg_mmap made (and
+@@ -122,6 +123,10 @@
+ 	 * revokes a process's mmaps of an unplugged device: a store through
+ 	 * one, anywhere in the process, never reaches a GPU that left. */
+ 	int (*gone)(void *ctx);
++	/* Optional: fire-and-forget request frame (no reply waited or applied).
++	 * Returns 0 on send or a negative Linux errno on transport failure. */
++	int (*ioctl_noreply)(void *ctx, int fd, uint32_t cmd, const void *frame,
++			     size_t frame_bytes);
+ };
+ /* Install @t (copied) for every later call; NULL restores the default.
+  * Returns -1 with EBUSY once descriptors are open. */
+diff -r a/libmlg_drm/libdrm/include/xf86drm.h b/libmlg_drm/libdrm/include/xf86drm.h
+--- a/libmlg_drm/libdrm/include/xf86drm.h	2026-12-20 09:22:44.431445000 -0500
++++ b/libmlg_drm/libdrm/include/xf86drm.h	2026-12-20 09:22:58.054867327 -0500
+@@ -64,6 +64,7 @@
+ } drmVersion, *drmVersionPtr;
+ 
+ extern int drmIoctl(int fd, unsigned long request, void *arg);
++extern int drmIoctlNoreply(int fd, unsigned long request, void *arg);
+ extern drmVersionPtr drmGetVersion(int fd);
+ extern void drmFreeVersion(drmVersionPtr version);
+ extern int drmGetCap(int fd, uint64_t capability, uint64_t *value);
+@@ -82,6 +83,8 @@
+ 			   unsigned long size);
+ extern int drmCommandWriteRead(int fd, unsigned long drmCommandIndex, void *data,
+ 			       unsigned long size);
++extern int drmCommandWriteReadNoreply(int fd, unsigned long drmCommandIndex, void *data,
++				      unsigned long size);
+ 
+ /* ---- nodes and devices ---- */
+ 
+diff -r a/libmlg_drm/libdrm/src/xf86drm.c b/libmlg_drm/libdrm/src/xf86drm.c
+--- a/libmlg_drm/libdrm/src/xf86drm.c	2026-12-20 09:22:44.432568000 -0500
++++ b/libmlg_drm/libdrm/src/xf86drm.c	2026-12-20 09:22:58.076390808 -0500
+@@ -134,6 +134,7 @@
+ }
+ 
+ static int drm_ioctl_fd(int fd, unsigned long req, void *arg);
++static int drm_ioctl_noreply_fd(int fd, unsigned long req, void *arg);
+ 
+ /* LIBDRM_MLG_STATS=1: count every request by number with the time it took
+  * (the round trip to the driver, waits included) and print the table at
+@@ -271,6 +272,33 @@
+ 	return report("request", req, r);
+ }
+ 
++int drmIoctlNoreply(int fd, unsigned long req, void *arg)
++{
++	uint64_t start;
++	int r;
++
++	if (!stats_on())
++		return report("request_noreply", req, drm_ioctl_noreply_fd(fd, req, arg));
++	start = now_ns();
++	r = drm_ioctl_noreply_fd(fd, req, arg);
++	stat_add(stat_slot(req, arg), now_ns() - start, r != 0);
++	return report("request_noreply", req, r);
++}
++
++static int drm_ioctl_noreply_fd(int fd, unsigned long req, void *arg)
++{
++	const int dfd = drm_file_driver_fd(fd);
++	const unsigned long cmd = mlg_ioctl_from_bsd(req);
++	int r;
++
++	if (dfd < 0)
++		return -1;
++	do {
++		r = mlg_ioctl_noreply(dfd, cmd, arg);
++	} while (r == -1 && (errno == EINTR || errno == EAGAIN));
++	return r;
++}
++
+ static int drm_ioctl_fd(int fd, unsigned long req, void *arg)
+ {
+ 	const int dfd = drm_file_driver_fd(fd);
+@@ -332,6 +360,14 @@
+ 	return drmIoctl(fd, req, data) ? -errno : 0;
+ }
+ 
++int drmCommandWriteReadNoreply(int fd, unsigned long index, void *data, unsigned long size)
++{
++	unsigned long req = DRM_IOC(DRM_IOC_READ | DRM_IOC_WRITE, DRM_IOCTL_BASE,
++				    DRM_COMMAND_BASE + index, size);
++
++	return drmIoctlNoreply(fd, req, data) ? -errno : 0;
++}
++
+ /* ---- version, caps ---- */
+ 
+ drmVersionPtr drmGetVersion(int fd)
+diff -r a/libmlg_drm/src/mlg_drm.c b/libmlg_drm/src/mlg_drm.c
+--- a/libmlg_drm/src/mlg_drm.c	2026-12-20 09:22:44.429905000 -0500
++++ b/libmlg_drm/src/mlg_drm.c	2026-12-20 09:22:58.032688341 -0500
+@@ -327,7 +327,7 @@
+ 	return cmd;
+ }
+ 
+-int mlg_ioctl(int fd, unsigned long request, void *arg)
++static int mlg_ioctl_impl(int fd, unsigned long request, void *arg, bool noreply)
+ {
+ 	struct mlg_lx_span local[32], *spans = local;
+ 	uint8_t frame_local[2048], reply_local[2048];
+@@ -367,7 +367,8 @@
+ 		r = -MLG_LX_ENOMEM;
+ 		goto out;
+ 	}
+-	if (mlg_lx_reply_bytes(out_bytes) > sizeof(reply_local) &&
++	if ((!noreply || !t.ioctl_noreply) &&
++	    mlg_lx_reply_bytes(out_bytes) > sizeof(reply_local) &&
+ 	    !(reply = malloc(mlg_lx_reply_bytes(out_bytes)))) {
+ 		r = -MLG_LX_ENOMEM;
+ 		goto out;
+@@ -378,14 +379,18 @@
+ 		r = (int)len;
+ 		goto out;
+ 	}
+-	/* Anything that can sleep goes to a worker of the driver's process;
+-	 * the driver runs only the rest on the call itself (and refuses a
+-	 * sleeping one there). */
+-	async = mlg_lx_cmd_sleeps(dev, cmd, frame, (size_t)len);
+-	r = t.ioctl(t.ctx, fd, cmd, frame, (size_t)len, reply, mlg_lx_reply_bytes(out_bytes),
+-		    &reply_bytes, &result, async);
+-	if (!r && mlg_lx_apply_reply(frame, (size_t)len, reply, reply_bytes, NULL))
+-		r = -MLG_LX_EINVAL;
++	if (noreply && t.ioctl_noreply) {
++		r = t.ioctl_noreply(t.ctx, fd, cmd, frame, (size_t)len);
++	} else {
++		/* Anything that can sleep goes to a worker of the driver's process;
++		 * the driver runs only the rest on the call itself (and refuses a
++		 * sleeping one there). */
++		async = mlg_lx_cmd_sleeps(dev, cmd, frame, (size_t)len);
++		r = t.ioctl(t.ctx, fd, cmd, frame, (size_t)len, reply,
++			    mlg_lx_reply_bytes(out_bytes), &reply_bytes, &result, async);
++		if (!r && !noreply && mlg_lx_apply_reply(frame, (size_t)len, reply, reply_bytes, NULL))
++			r = -MLG_LX_EINVAL;
++	}
+ out:
+ 	if (spans != local)
+ 		free(spans);
+@@ -403,6 +408,16 @@
+ 	return (int)result;
+ }
+ 
++int mlg_ioctl(int fd, unsigned long request, void *arg)
++{
++	return mlg_ioctl_impl(fd, request, arg, false);
++}
++
++int mlg_ioctl_noreply(int fd, unsigned long request, void *arg)
++{
++	return mlg_ioctl_impl(fd, request, arg, true);
++}
++
+ /* ---- a device that is gone ---- */
+ 
+ /* Once the transport says the device is gone for this process, every
+diff -r a/linuxu/src/amdgpu-rt/lx_files.c b/linuxu/src/amdgpu-rt/lx_files.c
+--- a/linuxu/src/amdgpu-rt/lx_files.c	2026-12-20 09:22:44.434074000 -0500
++++ b/linuxu/src/amdgpu-rt/lx_files.c	2026-12-20 09:23:26.477083590 -0500
+@@ -36,14 +36,28 @@
+  * up, below TASK_SIZE_MAX). */
+ #define LX_PENDING_VA		MLG_LX_VA_LIMIT
+ 
++#define LX_INLINE_ARENA_PAGES	16u
++
+ /* One page of call arguments mapped in the process. Shared by every call
+  * whose segments touch it while any of them runs. */
+ struct lx_page {
+ 	struct vm_area_struct *vma;
+ 	unsigned int refs;
+ 	void *buf;
++	bool persistent;
+ };
+ 
++/* Persistent scratch pages reused by serialized inline rt_lx_ioctl() calls.
++ * Async calls always allocate their own per-call pages so they never race
++ * with inline scratch buffers. */
++struct lx_inline_arena {
++	struct lx_page pages[LX_INLINE_ARENA_PAGES];
++	struct vm_area_struct *vmas[LX_INLINE_ARENA_PAGES];
++	void *bufs[LX_INLINE_ARENA_PAGES];
++	uint64_t va[LX_INLINE_ARENA_PAGES];
++	struct lx_page *page_ptrs[LX_INLINE_ARENA_PAGES];
++};
++
+ struct lx_range {
+ 	uint32_t bar;
+ 	uint64_t addr, bytes;
+@@ -94,6 +108,8 @@
+ 	pthread_mutex_t lock;		/* state, async list, maps */
+ 	pthread_cond_t changed;
+ 	pthread_mutex_t arena;		/* lx_page reference counts */
++	pthread_mutex_t inline_lock;	/* serializes inline_arena across inline ioctls */
++	struct lx_inline_arena inline_arena;
+ 	bool dying;
+ 	unsigned int calls;		/* calls inside the process */
+ 	struct lx_async *async;
+@@ -146,8 +162,10 @@
+ 	pthread_cond_init(&c->work, NULL);
+ 	c->queued_tail = &c->queued;
+ 	pthread_mutex_init(&c->arena, NULL);
++	pthread_mutex_init(&c->inline_lock, NULL);
+ 	c->proc = linuxu_process_create(pid, comm && comm[0] ? comm : "lx-client");
+ 	if (!c->proc) {
++		pthread_mutex_destroy(&c->inline_lock);
+ 		pthread_mutex_destroy(&c->arena);
+ 		pthread_cond_destroy(&c->work);
+ 		pthread_cond_destroy(&c->changed);
+@@ -373,8 +391,13 @@
+ 	struct lx_page *page = vma->vm_private_data;
+ 
+ 	if (page) {
+-		kfree(page->buf);
+-		kfree(page);
++		if (!page->persistent) {
++			kfree(page->buf);
++			kfree(page);
++		} else {
++			page->vma = NULL;
++			page->refs = 0;
++		}
+ 		vma->vm_private_data = NULL;
+ 	}
+ }
+@@ -387,6 +410,7 @@
+ 	uint64_t *va;		/* sorted page addresses */
+ 	struct lx_page **page;
+ 	uint32_t count;
++	bool from_arena;
+ };
+ 
+ static void pages_release(struct rt_lx_client *c, struct lx_call_pages *p)
+@@ -402,22 +426,61 @@
+ 		mmap_write_lock(mm);
+ 		linuxu_mm_remove_vma(mm, page->vma);
+ 		mmap_write_unlock(mm);
+-		vm_area_free(page->vma);
+-		kfree(page->buf);
+-		kfree(page);
++		if (page->persistent) {
++			page->vma = NULL;
++		} else {
++			vm_area_free(page->vma);
++			kfree(page->buf);
++			kfree(page);
++		}
+ 	}
+ 	pthread_mutex_unlock(&c->arena);
+-	kfree(p->va);
+-	kfree(p->page);
++	if (!p->from_arena) {
++		kfree(p->va);
++		kfree(p->page);
++	}
+ 	p->va = NULL;
+ 	p->page = NULL;
+ 	p->count = 0;
++	p->from_arena = false;
+ }
+ 
++static struct lx_page *inline_arena_take_slot(struct rt_lx_client *c, struct mm_struct *mm,
++					      struct vm_area_struct **vma_out)
++{
++	for (uint32_t s = 0; s < LX_INLINE_ARENA_PAGES; ++s) {
++		struct lx_page *page = &c->inline_arena.pages[s];
++
++		if (page->refs != 0)
++			continue;
++		if (!c->inline_arena.bufs[s]) {
++			c->inline_arena.bufs[s] = kzalloc(PAGE_SIZE, GFP_KERNEL);
++			if (!c->inline_arena.bufs[s])
++				return NULL;
++		} else {
++			memset(c->inline_arena.bufs[s], 0, PAGE_SIZE);
++		}
++		if (!c->inline_arena.vmas[s]) {
++			c->inline_arena.vmas[s] = vm_area_alloc(mm);
++			if (!c->inline_arena.vmas[s])
++				return NULL;
++		} else {
++			memset(c->inline_arena.vmas[s], 0, sizeof(*c->inline_arena.vmas[s]));
++			c->inline_arena.vmas[s]->vm_mm = mm;
++		}
++		page->buf = c->inline_arena.bufs[s];
++		page->vma = c->inline_arena.vmas[s];
++		page->persistent = true;
++		*vma_out = c->inline_arena.vmas[s];
++		return page;
++	}
++	return NULL;
++}
++
+ /* Map (or share) every page the segments touch. -EFAULT when a page
+  * belongs to something else in the address space (a committed mmap). */
+ static int pages_acquire(struct rt_lx_client *c, const struct mlg_lx_segment *segs,
+-			 uint32_t nsegs, struct lx_call_pages *p)
++			 uint32_t nsegs, struct lx_call_pages *p, bool use_arena)
+ {
+ 	struct mm_struct *mm = linuxu_process_mm(c->proc);
+ 	uint64_t total = 0;
+@@ -435,14 +498,21 @@
+ 		return -E2BIG;
+ 	if (!total)
+ 		return 0;
+-	p->va = kcalloc(total, sizeof(*p->va), GFP_KERNEL);
+-	p->page = kcalloc(total, sizeof(*p->page), GFP_KERNEL);
+-	if (!p->va || !p->page) {
+-		kfree(p->va);
+-		kfree(p->page);
+-		p->va = NULL;
+-		p->page = NULL;
+-		return -ENOMEM;
++	if (use_arena && total <= LX_INLINE_ARENA_PAGES) {
++		p->va = c->inline_arena.va;
++		p->page = c->inline_arena.page_ptrs;
++		memset(p->page, 0, (size_t)total * sizeof(*p->page));
++		p->from_arena = true;
++	} else {
++		p->va = kcalloc(total, sizeof(*p->va), GFP_KERNEL);
++		p->page = kcalloc(total, sizeof(*p->page), GFP_KERNEL);
++		if (!p->va || !p->page) {
++			kfree(p->va);
++			kfree(p->page);
++			p->va = NULL;
++			p->page = NULL;
++			return -ENOMEM;
++		}
+ 	}
+ 	/* Segments are sorted and disjoint, so their pages come in order;
+ 	 * only neighbours can repeat a page. */
+@@ -457,8 +527,8 @@
+ 	p->count = n;
+ 	pthread_mutex_lock(&c->arena);
+ 	for (uint32_t i = 0; i < n && !r; ++i) {
+-		struct vm_area_struct *vma;
+-		struct lx_page *page;
++		struct vm_area_struct *vma = NULL;
++		struct lx_page *page = NULL;
+ 
+ 		mmap_write_lock(mm);
+ 		vma = linuxu_find_vma_locked(mm, p->va[i]);
+@@ -473,18 +543,24 @@
+ 			mmap_write_unlock(mm);
+ 			continue;
+ 		}
+-		page = kzalloc(sizeof(*page), GFP_KERNEL);
+-		vma = vm_area_alloc(mm);
+-		if (page)
+-			page->buf = kzalloc(PAGE_SIZE, GFP_KERNEL);
+-		if (!page || !vma || !page->buf) {
++		vma = NULL;
++		if (p->from_arena)
++			page = inline_arena_take_slot(c, mm, &vma);
++		if (!page) {
++			page = kzalloc(sizeof(*page), GFP_KERNEL);
++			vma = vm_area_alloc(mm);
+ 			if (page)
+-				kfree(page->buf);
+-			kfree(page);
+-			vm_area_free(vma);
+-			mmap_write_unlock(mm);
+-			r = -ENOMEM;
+-			continue;
++				page->buf = kzalloc(PAGE_SIZE, GFP_KERNEL);
++			if (!page || !vma || !page->buf) {
++				if (page)
++					kfree(page->buf);
++				kfree(page);
++				vm_area_free(vma);
++				mmap_write_unlock(mm);
++				r = -ENOMEM;
++				continue;
++			}
++			page->persistent = false;
+ 		}
+ 		vma->vm_start = p->va[i];
+ 		vma->vm_end = p->va[i] + PAGE_SIZE;
+@@ -497,9 +573,14 @@
+ 		r = linuxu_mm_insert_vma(mm, vma);
+ 		mmap_write_unlock(mm);
+ 		if (r) {
+-			vm_area_free(vma);
+-			kfree(page->buf);
+-			kfree(page);
++			if (page->persistent) {
++				page->vma = NULL;
++				page->refs = 0;
++			} else {
++				vm_area_free(vma);
++				kfree(page->buf);
++				kfree(page);
++			}
+ 			r = r == -EEXIST ? -EFAULT : r;
+ 			continue;
+ 		}
+@@ -557,7 +638,7 @@
+  * sleep is refused with -EDEADLK and does not run. */
+ static int run_ioctl(struct rt_lx_client *c, int fd, uint32_t cmd, const void *frame,
+ 		     size_t frame_bytes, uint64_t out_bytes, void *rep, size_t *reply_bytes,
+-		     int64_t *result, bool nosleep)
++		     int64_t *result, bool nosleep, bool use_arena)
+ {
+ 	const struct mlg_lx_frame *head = frame;
+ 	const struct mlg_lx_segment *segs =
+@@ -572,7 +653,7 @@
+ 	bool refused = false;
+ 	uint64_t t0 = rt_lx_time_ns(), t1;
+ 
+-	r = pages_acquire(c, segs, head->nsegs, &pages);
++	r = pages_acquire(c, segs, head->nsegs, &pages, use_arena);
+ 	if (r)
+ 		return r;
+ 	t1 = rt_lx_time_ns();
+@@ -663,6 +744,7 @@
+ 		    const void *frame, size_t frame_bytes, void *rep,
+ 		    size_t rep_cap, size_t *reply_bytes, int64_t *result, bool nosleep)
+ {
++	uint8_t stack_copy[4096];
+ 	uint64_t out_bytes = 0, t0 = rt_lx_time_ns(), t1;
+ 	void *copy;
+ 	int r;
+@@ -676,7 +758,7 @@
+ 		return -ENOSPC;
+ 	/* The frame may live in memory the client can still write (a mapped
+ 	 * input descriptor): work from a private copy, checked again. */
+-	copy = kvmalloc(frame_bytes, GFP_KERNEL);
++	copy = frame_bytes <= sizeof(stack_copy) ? stack_copy : kvmalloc(frame_bytes, GFP_KERNEL);
+ 	if (!copy)
+ 		return -ENOMEM;
+ 	memcpy(copy, frame, frame_bytes);
+@@ -688,12 +770,15 @@
+ 	t1 = rt_lx_time_ns();
+ 	rt_lx_timing_add(cmd, RT_LX_HOP_FRAME, t1 - t0);
+ 	if (!r) {
++		pthread_mutex_lock(&c->inline_lock);
+ 		r = run_ioctl(c, fd, cmd, copy, frame_bytes, out_bytes, rep, reply_bytes, result,
+-			      nosleep);
++			      nosleep, true);
++		pthread_mutex_unlock(&c->inline_lock);
+ 		t1 = rt_lx_time_ns();
+ 		call_end(c);
+ 	}
+-	kvfree(copy);
++	if (copy != stack_copy)
++		kvfree(copy);
+ 	rt_lx_timing_add(cmd, RT_LX_HOP_FINISH, rt_lx_time_ns() - t1);
+ 	return r;
+ }
+@@ -736,7 +821,7 @@
+ 	}
+ 	if (!a->status)
+ 		a->status = run_ioctl(c, a->fd, a->cmd, a->frame, a->frame_bytes, out_bytes,
+-				      a->rep, &a->reply_bytes, &a->result, false);
++				      a->rep, &a->reply_bytes, &a->result, false, false);
+ 	if (a->status) {
+ 		/* The call did not run: report the transport error as its result. */
+ 		struct mlg_lx_reply rh = {
+@@ -1560,9 +1645,20 @@
+ 		pthread_mutex_lock(&c->lock);
+ 	}
+ 	pthread_mutex_unlock(&c->lock);
++	for (uint32_t i = 0; i < LX_INLINE_ARENA_PAGES; ++i) {
++		if (c->inline_arena.vmas[i]) {
++			vm_area_free(c->inline_arena.vmas[i]);
++			c->inline_arena.vmas[i] = NULL;
++		}
++		if (c->inline_arena.bufs[i]) {
++			kfree(c->inline_arena.bufs[i]);
++			c->inline_arena.bufs[i] = NULL;
++		}
++	}
+ 	/* exit_mm, then exit_files: the files' release callbacks run. */
+ 	linuxu_process_exit(c->proc);
+ 	mmu_notifier_synchronize();
++	pthread_mutex_destroy(&c->inline_lock);
+ 	pthread_mutex_destroy(&c->arena);
+ 	pthread_cond_destroy(&c->work);
+ 	pthread_cond_destroy(&c->changed);

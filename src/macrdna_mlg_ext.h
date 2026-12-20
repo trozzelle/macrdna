@@ -32,6 +32,15 @@ int   macrdna_mlg_munmap(void *addr, size_t length);
 /* Like mlg_ioctl(), plus SYNC_IOC_FILE_INFO emulation on driver sync_file fds. */
 int   macrdna_mlg_ioctl(int fd, uint32_t linux_cmd, void *arg);
 
+/* Returns 0 when healthy, or the sticky negative Linux wire errno latched on
+ * the client transport (for example after a fire-and-forget CS failure). */
+int macrdna_mlg_latched_error(void);
+
+/* Submit a pre-encoded mlg_lx_frame via MACRDNA_FLAG_NOREPLY, honoring
+ * MACRDNA_NOREPLY_CS=0 and falling back to replying async when a CS wait chunk
+ * carries DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT. Returns 0 or negative Linux errno. */
+int macrdna_mlg_ioctl_noreply(int fd, uint32_t cmd, const void *frame, size_t frame_bytes);
+
 /* Arm a background watch on the driver sync_file descriptor driver_sync_fd, so that
  * poll()/select()/kqueue() on the peer of wake_write_fd (the read end of a pipe or
  * socketpair) wakes when the GPU fence signals.

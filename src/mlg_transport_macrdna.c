@@ -23,6 +23,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -34,7 +35,7 @@
 
 #include <linux/types.h>
 #include <linux/ioctl.h>
-#include <drm/drm.h>
+#include "mlg_uapi.h"
 #include <linux/sync_file.h>
 
 struct fixed_map_rec {
@@ -50,6 +51,16 @@ static char                  g_mlg_bar_ctx;
 
 static pthread_mutex_t      g_fixed_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct fixed_map_rec *g_fixed_maps = NULL;
+static atomic_int g_latched_err = 0;
+
+static void latch_client_err(int err)
+{
+	if (err == 0)
+		return;
+	int expected = 0;
+	(void)atomic_compare_exchange_strong_explicit(&g_latched_err, &expected, err,
+	                                              memory_order_acq_rel, memory_order_acquire);
+}
 
 static int wire_err_to_host_errno(int32_t err)
 {
@@ -81,6 +92,8 @@ static struct macrdna_client *ensure_client(int *err_out)
 
 	int32_t rc = macrdna_client_open(NULL, &g_client);
 	struct macrdna_client *cli = g_client;
+	if (rc == 0 && cli)
+		atomic_store_explicit(&g_latched_err, 0, memory_order_release);
 	pthread_mutex_unlock(&g_lock);
 	if (rc != 0 || !cli) {
 		if (err_out)
@@ -326,10 +339,17 @@ static int macrdna_ioctl(void *ctx, int fd, uint32_t cmd, const void *frame, siz
 	};
 
 	int32_t r = macrdna_client_call_ex(cli, &rpc, &rep);
-	if (r != 0)
+	if (r != 0) {
+		if (macrdna_client_is_gone(cli) || r == -MACRDNA_LX_ENODEV ||
+		    r == -MACRDNA_LX_ECONNRESET || r == -MACRDNA_LX_EPROTO ||
+		    r == -MACRDNA_LX_ESHUTDOWN)
+			latch_client_err(r);
 		return r;
-	if (rep.status != 0)
+	}
+	if (rep.status != 0) {
+		latch_client_err(rep.status);
 		return rep.status;
+	}
 	if (rep.payload_len < sizeof(resp))
 		return -MACRDNA_LX_EIO;
 
@@ -337,6 +357,145 @@ static int macrdna_ioctl(void *ctx, int fd, uint32_t cmd, const void *frame, siz
 		*reply_bytes = rep.payload_len - sizeof(resp);
 	if (result)
 		*result = resp.result;
+	return 0;
+}
+
+static bool frame_read_in(const uint8_t *frame, size_t frame_len, const struct mlg_lx_frame *head,
+                          uint64_t va, size_t size, void *dst)
+{
+	const struct mlg_lx_segment *segs = (const struct mlg_lx_segment *)(frame + sizeof(*head));
+
+	for (uint32_t i = 0; i < head->nsegs; i++) {
+		const struct mlg_lx_segment *seg = &segs[i];
+		if (!(seg->dir & MLG_LX_SEG_IN))
+			continue;
+		if (va < seg->va || va - seg->va > seg->size || size > seg->size - (va - seg->va))
+			continue;
+		size_t off = (size_t)seg->data_offset + (size_t)(va - seg->va);
+		if (off > frame_len || size > frame_len - off)
+			return false;
+		memcpy(dst, frame + off, size);
+		return true;
+	}
+	return false;
+}
+
+static bool cs_frame_has_wait_for_submit(uint32_t cmd, const void *frame_ptr, size_t frame_bytes)
+{
+	if ((cmd & ~0xC0000000u) != ((uint32_t)DRM_IOCTL_AMDGPU_CS & ~0xC0000000u))
+		return false;
+	if (!frame_ptr || frame_bytes < sizeof(struct mlg_lx_frame))
+		return true;
+
+	const uint8_t *frame = (const uint8_t *)frame_ptr;
+	struct mlg_lx_frame head;
+	memcpy(&head, frame, sizeof(head));
+	if (head.magic != MLG_LX_FRAME_MAGIC || head.version != MLG_LX_VERSION ||
+	    head.header_bytes != sizeof(head) || head.total_bytes != frame_bytes ||
+	    head.nsegs > MLG_LX_MAX_SEGMENTS ||
+	    sizeof(head) + (size_t)head.nsegs * sizeof(struct mlg_lx_segment) > frame_bytes)
+		return true;
+
+	union drm_amdgpu_cs cs;
+	if (!frame_read_in(frame, frame_bytes, &head, head.arg, sizeof(cs), &cs))
+		return true;
+	if (cs.in.num_chunks == 0)
+		return false;
+	if (cs.in.num_chunks > MLG_LX_MAX_SEGMENTS)
+		return true;
+
+	for (uint32_t i = 0; i < cs.in.num_chunks; i++) {
+		uint64_t chunk_ptr = 0;
+		if (!frame_read_in(frame, frame_bytes, &head,
+		                   cs.in.chunks + (uint64_t)i * sizeof(uint64_t), sizeof(chunk_ptr),
+		                   &chunk_ptr))
+			return true;
+
+		struct drm_amdgpu_cs_chunk chunk;
+		if (!frame_read_in(frame, frame_bytes, &head, chunk_ptr, sizeof(chunk), &chunk))
+			return true;
+
+		if (chunk.chunk_id == AMDGPU_CHUNK_ID_SYNCOBJ_TIMELINE_WAIT) {
+			uint64_t chunk_bytes = (uint64_t)chunk.length_dw * 4ULL;
+			size_t ent_sz = sizeof(struct drm_amdgpu_cs_chunk_syncobj);
+			if (chunk_bytes % ent_sz != 0 || chunk_bytes > MLG_LX_MAX_SEGMENT_BYTES)
+				return true;
+			uint64_t nent = chunk_bytes / ent_sz;
+			for (uint64_t j = 0; j < nent; j++) {
+				struct drm_amdgpu_cs_chunk_syncobj ent;
+				if (!frame_read_in(frame, frame_bytes, &head,
+				                   chunk.chunk_data + j * (uint64_t)ent_sz, ent_sz,
+				                   &ent))
+					return true;
+				if ((ent.flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT) != 0)
+					return true;
+			}
+		}
+	}
+	return false;
+}
+
+static bool noreply_cs_enabled(void)
+{
+	const char *env = getenv("MACRDNA_NOREPLY_CS");
+	return !env || strcmp(env, "0") != 0;
+}
+
+static int macrdna_ioctl_noreply(void *ctx, int fd, uint32_t cmd, const void *frame,
+                                 size_t frame_bytes)
+{
+	if (!frame || frame_bytes < sizeof(struct mlg_lx_frame))
+		return -MACRDNA_LX_EINVAL;
+	if (frame_bytes > MACRDNA_MAX_PAYLOAD_BYTES)
+		return -MACRDNA_LX_E2BIG;
+
+	int latched = macrdna_mlg_latched_error();
+	if (latched != 0)
+		return latched;
+
+	if (!noreply_cs_enabled() || cs_frame_has_wait_for_submit(cmd, frame, frame_bytes)) {
+		uint64_t out_bytes = 0;
+		int chk = mlg_lx_frame_check(frame, frame_bytes, cmd, &out_bytes);
+		if (chk != 0)
+			return chk;
+		uint64_t rcap = mlg_lx_reply_bytes(out_bytes);
+		if (rcap > MACRDNA_MAX_PAYLOAD_BYTES)
+			return -MACRDNA_LX_E2BIG;
+		uint8_t rlocal[512];
+		uint8_t *rbuf = (rcap <= sizeof(rlocal)) ? rlocal : (uint8_t *)malloc((size_t)rcap);
+		if (!rbuf)
+			return -MACRDNA_LX_ENOMEM;
+		size_t reply_bytes = 0;
+		int64_t result = 0;
+		int r = macrdna_ioctl(ctx, fd, cmd, frame, frame_bytes, rbuf, (size_t)rcap,
+		                      &reply_bytes, &result, 1);
+		if (rbuf != rlocal)
+			free(rbuf);
+		if (r != 0)
+			return r;
+		return (result < 0) ? (int)result : 0;
+	}
+
+	int err = 0;
+	struct macrdna_client *cli = ensure_client(&err);
+	if (!cli)
+		return err;
+
+	struct macrdna_lx_ioctl_req req = {.fd = fd, .cmd = cmd};
+	struct macrdna_rpc_req rpc = {
+		.op = MACRDNA_OP_LX_IOCTL,
+		.flags = MACRDNA_FLAG_NOREPLY,
+		.part0 = &req,
+		.part0_len = sizeof(req),
+		.part1 = frame,
+		.part1_len = (uint32_t)frame_bytes,
+	};
+
+	int32_t r = macrdna_client_call_ex(cli, &rpc, NULL);
+	if (r != 0) {
+		latch_client_err(r);
+		return r;
+	}
 	return 0;
 }
 
@@ -436,8 +595,9 @@ int mlg_default_transport(struct mlg_transport *out)
 	out->mmap     = macrdna_mmap;
 	out->munmap   = macrdna_munmap;
 	out->identity = macrdna_identity;
-	out->scanout  = macrdna_scanout;
-	out->gone     = macrdna_gone;
+	out->scanout = macrdna_scanout;
+	out->gone = macrdna_gone;
+	out->ioctl_noreply = macrdna_ioctl_noreply;
 	return 0;
 }
 
@@ -741,6 +901,19 @@ int macrdna_mlg_ioctl(int fd, uint32_t linux_cmd, void *arg)
 	if (linux_cmd == (uint32_t)SYNC_IOC_FILE_INFO)
 		return emulate_sync_file_info(fd, (struct sync_file_info *)arg);
 	return mlg_ioctl(fd, linux_cmd, arg);
+}
+
+int macrdna_mlg_latched_error(void)
+{
+	return atomic_load_explicit(&g_latched_err, memory_order_acquire);
+}
+
+int macrdna_mlg_ioctl_noreply(int fd, uint32_t cmd, const void *frame, size_t frame_bytes)
+{
+	int r = macrdna_ioctl_noreply(NULL, fd, cmd, frame, frame_bytes);
+	if (r < 0)
+		errno = wire_err_to_host_errno(r);
+	return r;
 }
 
 /* ------------------------------------------------------------------------- */
