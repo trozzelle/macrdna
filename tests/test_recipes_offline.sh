@@ -2197,6 +2197,29 @@ try:
         raise AssertionError("expected RuntimeError on truncated client rows")
     except RuntimeError as exc:
         assert "client" in str(exc).lower(), exc
+
+    diag_no_clients_hdr = (
+        "[macrdnad] diagnostics: version=0.1.0 build=abc1234 uptime_ms=5000\n"
+        "[macrdnad]   dart: used=1024 KiB ceiling=2097152 KiB pool=3145728 KiB peak=2048 KiB allocs=10 frees=2\n"
+        "[macrdnad]   bar0_traps: reads=4 writes=8 irq_ticks=100 irq_handled=5 vm_faults=0\n"
+    )
+    try:
+        c.parse_diag(diag_no_clients_hdr)
+        raise AssertionError("expected RuntimeError on missing clients header")
+    except RuntimeError as exc:
+        assert "clients" in str(exc).lower(), exc
+
+    diag_bad_bar0_tail = (
+        "[macrdnad] diagnostics: version=0.1.0 build=abc1234 uptime_ms=5000\n"
+        "[macrdnad]   dart: used=1024 KiB ceiling=2097152 KiB pool=3145728 KiB peak=2048 KiB allocs=10 frees=2\n"
+        "[macrdnad]   bar0_traps: reads=4 writes=8 irq_ticks=100 irq_handled=5 vm_faults=\n"
+        "[macrdnad]   clients: total=0 active=0\n"
+    )
+    try:
+        c.parse_diag(diag_bad_bar0_tail)
+        raise AssertionError("expected RuntimeError on truncated vm_faults token")
+    except RuntimeError as exc:
+        assert "bar0_traps" in str(exc).lower(), exc
     print("SHM_AND_DIAG_OK")
 finally:
     subprocess.run([helper, "unlink", str(pid)], check=False)

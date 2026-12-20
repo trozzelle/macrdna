@@ -36,8 +36,8 @@ DART_RE = re.compile(
     r"pool=(\d+)\s+KiB\s+peak=(\d+)\s+KiB\s+allocs=(\d+)\s+frees=(\d+)"
 )
 BAR0_RE = re.compile(
-    r"\[macrdnad\]\s+bar0_traps:\s+reads=(\d+)\s+writes=(\d+)\s+"
-    r"irq_ticks=(\d+)\s+irq_handled=(\d+)(?:\s+vm_faults=(\d+))?"
+    r"\[macrdnad\][ \t]+bar0_traps:[ \t]+reads=(\d+)[ \t]+writes=(\d+)[ \t]+"
+    r"irq_ticks=(\d+)[ \t]+irq_handled=(\d+)(?:[ \t]+vm_faults=(\d+))?[ \t]*(?:\r?\n|$)"
 )
 CLIENTS_HDR_RE = re.compile(r"\[macrdnad\]\s+clients:\s+total=(\d+)\s+active=(\d+)")
 CLIENT_RE = re.compile(
@@ -257,13 +257,14 @@ def parse_diag(text):
         for pid, comm, gpu, ioctls, cs, age_ms in CLIENT_RE.findall(block)
     ]
     cm = CLIENTS_HDR_RE.search(block)
-    if cm is not None:
-        expected_active = int(cm.group(2))
-        if len(clients) != expected_active:
-            raise RuntimeError(
-                f"daemon diagnostics client row count mismatch "
-                f"(active={expected_active}, parsed={len(clients)})"
-            )
+    if cm is None:
+        raise RuntimeError("daemon diagnostics clients line is missing")
+    expected_active = int(cm.group(2))
+    if len(clients) != expected_active:
+        raise RuntimeError(
+            f"daemon diagnostics client row count mismatch "
+            f"(active={expected_active}, parsed={len(clients)})"
+        )
     return {
         "version": hm.group(1),
         "build": hm.group(2),
