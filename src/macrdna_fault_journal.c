@@ -127,13 +127,50 @@ uint32_t macrdna_fault_journal_get_pasid(const struct macrdna_fault_journal *j)
 	return atomic_load_explicit(&j->pasid, memory_order_acquire);
 }
 
+static uint64_t interval_size(struct active_interval iv)
+{
+	uint64_t span = iv.last - iv.start;
+	return (span == UINT64_MAX) ? UINT64_MAX : (span + 1ULL);
+}
+
+static size_t build_active_intervals_locked(const struct macrdna_fault_journal *j,
+					    struct active_interval *active,
+					    size_t cap);
+
 void macrdna_fault_journal_record_va(struct macrdna_fault_journal *j,
 				     uint64_t va, uint64_t size, bool is_map)
 {
-	if (!j)
+	if (!j || (is_map && size == 0ULL))
 		return;
 	uint64_t now = monotonic_ns();
 	pthread_mutex_lock(&j->lock);
+	if (!is_map && size == 0ULL && j->va_count > 0u) {
+		struct active_interval active[MACRDNA_FAULT_VA_RING_CAP * 2u + 4u];
+		size_t n_active = build_active_intervals_locked(
+			j, active, sizeof(active) / sizeof(active[0]));
+		for (size_t i = 0; i < n_active; i++) {
+			if (active[i].start == va) {
+				size = interval_size(active[i]);
+				break;
+			}
+		}
+		if (size == 0ULL) {
+			for (uint32_t k = 0; k < j->va_count; k++) {
+				uint32_t idx = (j->va_head + MACRDNA_FAULT_VA_RING_CAP - 1u - k) %
+					       MACRDNA_FAULT_VA_RING_CAP;
+				const struct macrdna_fault_event *prev = &j->va_events[idx];
+				if (prev->va == va && prev->size > 0ULL) {
+					if (prev->is_map)
+						size = prev->size;
+					break;
+				}
+			}
+		}
+	}
+	if (size == 0ULL) {
+		pthread_mutex_unlock(&j->lock);
+		return;
+	}
 	struct macrdna_fault_event *ev = &j->va_events[j->va_head];
 	ev->va = va;
 	ev->size = size;
@@ -269,6 +306,20 @@ static void apply_va_event_active(struct active_interval *active,
 	*n_active_io = n_active;
 }
 
+static size_t build_active_intervals_locked(const struct macrdna_fault_journal *j,
+					    struct active_interval *active,
+					    size_t cap)
+{
+	size_t n_active = 0u;
+	uint32_t oldest = (j->va_head + MACRDNA_FAULT_VA_RING_CAP - j->va_count) %
+			  MACRDNA_FAULT_VA_RING_CAP;
+	for (uint32_t k = 0; k < j->va_count; k++) {
+		uint32_t idx = (oldest + k) % MACRDNA_FAULT_VA_RING_CAP;
+		apply_va_event_active(active, &n_active, cap, &j->va_events[idx]);
+	}
+	return n_active;
+}
+
 enum macrdna_va_verdict macrdna_fault_journal_lookup(struct macrdna_fault_journal *j,
 						     uint64_t addr,
 						     char *summary_out,
@@ -305,46 +356,51 @@ enum macrdna_va_verdict macrdna_fault_journal_lookup(struct macrdna_fault_journa
 		break;
 	}
 
-	/* 2. If not covered, check proximity to any remaining active mapped interval. */
-	if (!covered && j->va_count > 0u) {
+	/*
+	 * 2. Reconstruct active mapped intervals to report clipped sub-intervals
+	 * for MAPPED (after partial unmaps) or check 64 KiB proximity when unmapped.
+	 */
+	if (j->va_count > 0u && (!covered || verdict == MACRDNA_VA_MAPPED)) {
 		struct active_interval active[MACRDNA_FAULT_VA_RING_CAP * 2u + 4u];
-		size_t n_active = 0u;
-		const size_t active_cap = sizeof(active) / sizeof(active[0]);
-		uint32_t oldest = (j->va_head + MACRDNA_FAULT_VA_RING_CAP - j->va_count) %
-				  MACRDNA_FAULT_VA_RING_CAP;
-		for (uint32_t k = 0; k < j->va_count; k++) {
-			uint32_t idx = (oldest + k) % MACRDNA_FAULT_VA_RING_CAP;
-			apply_va_event_active(active, &n_active, active_cap, &j->va_events[idx]);
-		}
+		size_t n_active = build_active_intervals_locked(
+			j, active, sizeof(active) / sizeof(active[0]));
 
-		bool have_near = false;
-		uint64_t best_dist = 0ULL;
-		struct active_interval best_iv = { 0ULL, 0ULL };
-		for (size_t i = 0; i < n_active; i++) {
-			uint64_t s = active[i].start;
-			uint64_t l = active[i].last;
-			uint64_t dist;
-			if (addr < s) {
-				dist = s - addr;
-			} else if (addr > l) {
-				dist = (addr - l) - 1ULL;
-			} else {
-				continue;
+		if (verdict == MACRDNA_VA_MAPPED) {
+			for (size_t i = 0; i < n_active; i++) {
+				if (active[i].start <= addr && addr <= active[i].last) {
+					range_va = active[i].start;
+					range_size = interval_size(active[i]);
+					break;
+				}
 			}
-			if (!have_near || dist < best_dist) {
-				have_near = true;
-				best_dist = dist;
-				best_iv = active[i];
+		} else {
+			bool have_near = false;
+			uint64_t best_dist = 0ULL;
+			struct active_interval best_iv = { 0ULL, 0ULL };
+			for (size_t i = 0; i < n_active; i++) {
+				uint64_t s = active[i].start;
+				uint64_t l = active[i].last;
+				uint64_t dist;
+				if (addr < s) {
+					dist = s - addr;
+				} else if (addr > l) {
+					dist = (addr - l) - 1ULL;
+				} else {
+					continue;
+				}
+				if (!have_near || dist < best_dist) {
+					have_near = true;
+					best_dist = dist;
+					best_iv = active[i];
+				}
 			}
-		}
 
-		if (have_near && best_dist <= MACRDNA_FAULT_NEAR_BYTES) {
-			verdict = MACRDNA_VA_NEAR_MAPPING;
-			range_va = best_iv.start;
-			range_size = ((best_iv.last - best_iv.start) == UINT64_MAX)
-					     ? UINT64_MAX
-					     : (best_iv.last - best_iv.start + 1ULL);
-			near_dist = best_dist;
+			if (have_near && best_dist <= MACRDNA_FAULT_NEAR_BYTES) {
+				verdict = MACRDNA_VA_NEAR_MAPPING;
+				range_va = best_iv.start;
+				range_size = interval_size(best_iv);
+				near_dist = best_dist;
+			}
 		}
 	}
 
@@ -591,10 +647,11 @@ uint64_t macrdna_fault_decode_cs_reply_seq(const struct macrdna_fault_cs_info *c
 	struct lx_reply_head rh;
 	memcpy(&rh, reply_frame, sizeof(rh));
 	if (rh.magic != LX_REPLY_MAGIC || rh.version != LX_FRAME_VERSION ||
-	    rh.header_bytes != LX_REPLY_HDR_BYTES || rh.total_bytes > reply_len)
+	    rh.header_bytes != LX_REPLY_HDR_BYTES ||
+	    rh.total_bytes < LX_REPLY_HDR_BYTES || rh.total_bytes > reply_len)
 		return 0ULL;
-	if (cs_info->reply_offset > reply_len ||
-	    CS_OUT_BYTES > reply_len - cs_info->reply_offset)
+	if (cs_info->reply_offset > rh.total_bytes ||
+	    CS_OUT_BYTES > rh.total_bytes - cs_info->reply_offset)
 		return 0ULL;
 	uint64_t seq = 0ULL;
 	memcpy(&seq, (const uint8_t *)reply_frame + cs_info->reply_offset, sizeof(seq));

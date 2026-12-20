@@ -124,6 +124,13 @@ struct macrdna_amdgpu_memory_info {
 	struct macrdna_amdgpu_heap_info gtt;
 };
 
+struct macrdna_fd_journal {
+	struct macrdna_fd_journal    *next;
+	int                           fd;
+	uint32_t                      pasid;
+	struct macrdna_fault_journal *journal;
+};
+
 struct macrdna_conn {
 	struct macrdna_conn       *next;
 	int                       initial_fd;
@@ -133,8 +140,7 @@ struct macrdna_conn {
 	struct rt_lx_client      *lx;
 	struct macrdna_hsa_client *hsa;
 	pthread_mutex_t           lx_lock;
-	struct macrdna_fault_journal *fault_journal;
-	atomic_uint               pasid;
+	struct macrdna_fd_journal *fd_journals; /* protected by g_conns_lock */
 	uint64_t                  connected_ns;
 	atomic_uint_fast64_t      ioctl_count;
 	atomic_uint_fast64_t      cs_count;
@@ -274,7 +280,51 @@ static struct rt_lx_client *ensure_lx_client(struct macrdna_conn *conn, int *err
 /* Async completion callbacks (run on rt_lx worker threads)                  */
 /* ------------------------------------------------------------------------- */
 
+static void fd_journal_free_list(struct macrdna_fd_journal *head)
+{
+	while (head) {
+		struct macrdna_fd_journal *next = head->next;
+		macrdna_fault_journal_destroy(head->journal);
+		free(head);
+		head = next;
+	}
+}
+
+static void conn_remove_fd_journal_locked(struct macrdna_conn *conn, int fd,
+					  struct macrdna_fd_journal **detached_io)
+{
+	for (struct macrdna_fd_journal **link = &conn->fd_journals; *link;) {
+		struct macrdna_fd_journal *e = *link;
+		if (e->fd == fd) {
+			*link = e->next;
+			e->next = *detached_io;
+			*detached_io = e;
+		} else {
+			link = &e->next;
+		}
+	}
+}
+
+static void conns_evict_pasid_locked(uint32_t pasid, struct macrdna_fd_journal **detached_io)
+{
+	if (pasid == 0u)
+		return;
+	for (struct macrdna_conn *c = g_conns; c; c = c->next) {
+		for (struct macrdna_fd_journal **link = &c->fd_journals; *link;) {
+			struct macrdna_fd_journal *e = *link;
+			if (e->pasid == pasid) {
+				*link = e->next;
+				e->next = *detached_io;
+				*detached_io = e;
+			} else {
+				link = &e->next;
+			}
+		}
+	}
+}
+
 static void record_ioctl_fault_events(struct macrdna_conn *conn,
+				      int fd,
 				      const struct macrdna_fault_gem_va_info *va_info,
 				      bool has_va_info,
 				      const struct macrdna_fault_cs_info *cs_info,
@@ -282,20 +332,38 @@ static void record_ioctl_fault_events(struct macrdna_conn *conn,
 				      const void *reply_frame,
 				      size_t reply_len)
 {
-	if (!conn || !conn->fault_journal)
+	if (!conn || fd < 0 || (!has_va_info && !has_cs_info))
 		return;
-	if (has_va_info) {
-		bool is_map = false;
-		if (macrdna_fault_va_op_is_map(va_info->operation, &is_map))
-			macrdna_fault_journal_record_va(conn->fault_journal,
-							va_info->va_address,
+
+	bool record_va = false;
+	bool is_map = false;
+	if (has_va_info)
+		record_va = macrdna_fault_va_op_is_map(va_info->operation, &is_map);
+
+	uint64_t seq = 0ULL;
+	if (has_cs_info)
+		seq = macrdna_fault_decode_cs_reply_seq(cs_info, reply_frame, reply_len);
+
+	if (!record_va && !has_cs_info)
+		return;
+
+	pthread_mutex_lock(&g_conns_lock);
+	struct macrdna_fault_journal *j = NULL;
+	for (struct macrdna_fd_journal *e = conn->fd_journals; e; e = e->next) {
+		if (e->fd == fd) {
+			j = e->journal;
+			break;
+		}
+	}
+	if (j) {
+		if (record_va)
+			macrdna_fault_journal_record_va(j, va_info->va_address,
 							va_info->map_size, is_map);
+		if (has_cs_info)
+			macrdna_fault_journal_record_cs(j, cs_info->ctx_id,
+							cs_info->ip_type, seq);
 	}
-	if (has_cs_info) {
-		uint64_t seq = macrdna_fault_decode_cs_reply_seq(cs_info, reply_frame, reply_len);
-		macrdna_fault_journal_record_cs(conn->fault_journal,
-						cs_info->ctx_id, cs_info->ip_type, seq);
-	}
+	pthread_mutex_unlock(&g_conns_lock);
 }
 
 static void on_gmc12_vm_fault(uint64_t addr, uint32_t pasid, uint32_t vmid,
@@ -304,9 +372,11 @@ static void on_gmc12_vm_fault(uint64_t addr, uint32_t pasid, uint32_t vmid,
 {
 	atomic_fetch_add_explicit(&g_vm_fault_count, 1, memory_order_relaxed);
 
-	struct macrdna_conn *match = NULL;
+	struct macrdna_conn *match_conn = NULL;
+	struct macrdna_fd_journal *match_entry = NULL;
 	unsigned int match_count = 0u;
 	pid_t match_pid = 0;
+	int match_fd = -1;
 	char match_comm[32];
 	char summary[512];
 	match_comm[0] = '\0';
@@ -319,25 +389,29 @@ static void on_gmc12_vm_fault(uint64_t addr, uint32_t pasid, uint32_t vmid,
 				continue;
 			if (!atomic_load_explicit(&c->has_gpu_session, memory_order_acquire))
 				continue;
-			if (atomic_load_explicit(&c->pasid, memory_order_acquire) == pasid) {
-				match_count++;
-				match = c;
+			for (struct macrdna_fd_journal *e = c->fd_journals; e; e = e->next) {
+				if (e->pasid == pasid) {
+					match_count++;
+					match_conn = c;
+					match_entry = e;
+				}
 			}
 		}
-		if (match_count == 1u && match != NULL) {
-			match_pid = match->peer_pid;
-			snprintf(match_comm, sizeof(match_comm), "%s", match->peer_comm);
-			(void)macrdna_fault_journal_lookup(match->fault_journal, addr,
+		if (match_count == 1u && match_conn != NULL && match_entry != NULL) {
+			match_pid = match_conn->peer_pid;
+			match_fd = match_entry->fd;
+			snprintf(match_comm, sizeof(match_comm), "%s", match_conn->peer_comm);
+			(void)macrdna_fault_journal_lookup(match_entry->journal, addr,
 							   summary, sizeof(summary));
-			latch_conn_err(match, -MACRDNA_LX_ECANCELED);
+			latch_conn_err(match_conn, -MACRDNA_LX_ECANCELED);
 		}
 	}
 	pthread_mutex_unlock(&g_conns_lock);
 
 	if (pasid != 0u && match_count == 1u) {
 		fprintf(stderr,
-			"[macrdnad] VM_FAULT pasid=%u pid=%d (%s) addr=0x%llx vmid=%u client_id=%u ring=%u write=%d status=0x%x %s\n",
-			pasid, (int)match_pid, match_comm,
+			"[macrdnad] VM_FAULT pasid=%u pid=%d (%s) fd=%d addr=0x%llx vmid=%u client_id=%u ring=%u write=%d status=0x%x %s\n",
+			pasid, (int)match_pid, match_comm, match_fd,
 			(unsigned long long)addr, vmid, client_id, ring_id,
 			write_fault ? 1 : 0, status, summary);
 	} else {
@@ -356,6 +430,8 @@ struct async_op_ctx {
 	uint16_t             op;
 	uint32_t             req_id;
 	uint32_t             open_dev;
+	int                  close_fd;
+	int                  ioctl_fd;
 	uint64_t             mmap_offset;
 	uint64_t             mmap_length;
 	struct macrdnad_gaming_info_target gaming_info; /* AMDGPU_INFO result to clamp; query 0 when none */
@@ -377,15 +453,53 @@ static void on_lx_open_done(void *vctx, uint64_t token, int64_t result,
 		(void)macrdna_peer_reply_simple(ctx->peer, ctx->op, ctx->req_id, (int32_t)result, NULL, 0);
 	} else {
 		struct macrdna_lx_open_resp resp = { .fd = (int32_t)result, .reserved = 0 };
-		if (ctx->open_dev == MLG_LX_DEV_RENDER && ctx->conn) {
+		if ((ctx->open_dev == MLG_LX_DEV_RENDER || ctx->open_dev == MLG_LX_DEV_PRIMARY) &&
+		    ctx->conn && resp.fd >= 0) {
 			uint32_t pasid = rt_lx_client_pasid(ctx->lx, resp.fd);
-			if (pasid != 0u) {
-				atomic_store_explicit(&ctx->conn->pasid, pasid, memory_order_release);
-				macrdna_fault_journal_set_pasid(ctx->conn->fault_journal, pasid);
+			struct macrdna_fd_journal *entry =
+				(struct macrdna_fd_journal *)calloc(1, sizeof(*entry));
+			struct macrdna_fault_journal *j =
+				entry ? macrdna_fault_journal_create() : NULL;
+			if (entry && j) {
+				macrdna_fault_journal_set_pasid(j, pasid);
+				entry->fd = resp.fd;
+				entry->pasid = pasid;
+				entry->journal = j;
+				struct macrdna_fd_journal *evicted = NULL;
+				pthread_mutex_lock(&g_conns_lock);
+				if (pasid != 0u)
+					conns_evict_pasid_locked(pasid, &evicted);
+				conn_remove_fd_journal_locked(ctx->conn, resp.fd, &evicted);
+				entry->next = ctx->conn->fd_journals;
+				ctx->conn->fd_journals = entry;
+				pthread_mutex_unlock(&g_conns_lock);
+				fd_journal_free_list(evicted);
+			} else {
+				macrdna_fault_journal_destroy(j);
+				free(entry);
 			}
 		}
 		(void)macrdna_peer_reply_simple(ctx->peer, ctx->op, ctx->req_id, 0, &resp, sizeof(resp));
 	}
+	free(ctx);
+}
+
+static void on_lx_close_done(void *vctx, uint64_t token, int64_t result,
+			     const void *rbuf, size_t reply_bytes)
+{
+	struct async_op_ctx *ctx = (struct async_op_ctx *)vctx;
+	(void)token;
+	(void)rbuf;
+	(void)reply_bytes;
+
+	if (ctx->conn && ctx->close_fd >= 0) {
+		struct macrdna_fd_journal *detached = NULL;
+		pthread_mutex_lock(&g_conns_lock);
+		conn_remove_fd_journal_locked(ctx->conn, ctx->close_fd, &detached);
+		pthread_mutex_unlock(&g_conns_lock);
+		fd_journal_free_list(detached);
+	}
+	(void)macrdna_peer_reply_simple(ctx->peer, ctx->op, ctx->req_id, (int32_t)result, NULL, 0);
 	free(ctx);
 }
 
@@ -435,8 +549,9 @@ static void on_lx_ioctl_done(void *vctx, uint64_t token, int64_t result,
 	}
 
 	if (result == 0) {
-		record_ioctl_fault_events(ctx->conn, &ctx->va_info, ctx->has_va_info,
-					  &ctx->cs_info, ctx->has_cs_info, out_ptr, out_len);
+		record_ioctl_fault_events(ctx->conn, ctx->ioctl_fd, &ctx->va_info,
+					  ctx->has_va_info, &ctx->cs_info, ctx->has_cs_info,
+					  out_ptr, out_len);
 	}
 
 	if (result == 0 && ctx->gaming_info.query != 0 && out_ptr && out_len > 0) {
@@ -883,15 +998,17 @@ static void handle_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 			(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, -MACRDNA_LX_ENOMEM, NULL, 0);
 			return;
 		}
+		ctx->conn = conn;
 		ctx->peer = peer;
 		ctx->lx = lx;
 		ctx->op = hdr->op;
 		ctx->req_id = hdr->req_id;
+		ctx->close_fd = req.fd;
 		uint64_t in[MLG_LX_OP_CLOSE_ARGS] = {
 			MLG_LX_OP_CLOSE, (uint64_t)(int64_t)req.fd
 		};
 		uint64_t token = 0;
-		int r = rt_lx_op_async(lx, in, MLG_LX_OP_CLOSE_ARGS, on_lx_simple_done, ctx, &token);
+		int r = rt_lx_op_async(lx, in, MLG_LX_OP_CLOSE_ARGS, on_lx_close_done, ctx, &token);
 		if (r != 0) {
 			free(ctx);
 			(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, r, NULL, 0);
@@ -988,7 +1105,7 @@ static void handle_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 			}
 
 			if (r == 0 && result == 0) {
-				record_ioctl_fault_events(conn, &va_info, has_va_info,
+				record_ioctl_fault_events(conn, req.fd, &va_info, has_va_info,
 							  &cs_info, has_cs_info,
 							  rbuf, last_reply_bytes);
 			}
@@ -1034,7 +1151,7 @@ static void handle_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 						req.cmd, frame, frame_bytes, &va_info);
 					bool has_cs_info = macrdna_fault_decode_cs(
 						req.cmd, frame, frame_bytes, &cs_info);
-					record_ioctl_fault_events(conn, &va_info, has_va_info,
+					record_ioctl_fault_events(conn, req.fd, &va_info, has_va_info,
 								  &cs_info, has_cs_info,
 								  rbuf, reply_bytes);
 				}
@@ -1079,6 +1196,7 @@ static void handle_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 		ctx->lx = lx;
 		ctx->op = hdr->op;
 		ctx->req_id = hdr->req_id;
+		ctx->ioctl_fd = req.fd;
 		(void)macrdnad_gaming_find_info_target(req.cmd, frame, frame_bytes, &ctx->gaming_info);
 		ctx->has_va_info = macrdna_fault_decode_gem_va(req.cmd, frame, frame_bytes, &ctx->va_info);
 		ctx->has_cs_info = macrdna_fault_decode_cs(req.cmd, frame, frame_bytes, &ctx->cs_info);
@@ -1434,8 +1552,8 @@ static void *conn_thread_main(void *arg)
 		pthread_cond_broadcast(&g_conns_cv);
 	pthread_mutex_unlock(&g_conns_lock);
 
-	macrdna_fault_journal_destroy(conn->fault_journal);
-	conn->fault_journal = NULL;
+	fd_journal_free_list(conn->fd_journals);
+	conn->fd_journals = NULL;
 	pthread_mutex_destroy(&conn->lx_lock);
 	free(conn);
 	return NULL;
@@ -1527,10 +1645,27 @@ static void dump_daemon_diagnostics(void)
 		uint64_t cs = (uint64_t)atomic_load_explicit(&c->cs_count,
 							     memory_order_relaxed);
 		bool gpu = atomic_load_explicit(&c->has_gpu_session, memory_order_acquire);
-		uint32_t c_pasid = atomic_load_explicit(&c->pasid, memory_order_acquire);
+		char pasids_buf[64];
+		size_t ppos = 0u;
+		pasids_buf[0] = '\0';
+		for (struct macrdna_fd_journal *e = c->fd_journals; e; e = e->next) {
+			if (e->pasid == 0u)
+				continue;
+			int w = snprintf(pasids_buf + ppos, sizeof(pasids_buf) - ppos,
+					 "%s%u", ppos ? "," : "", e->pasid);
+			if (w <= 0)
+				break;
+			ppos += (size_t)w;
+			if (ppos >= sizeof(pasids_buf)) {
+				ppos = sizeof(pasids_buf) - 1u;
+				break;
+			}
+		}
+		if (!pasids_buf[0])
+			snprintf(pasids_buf, sizeof(pasids_buf), "none");
 		fprintf(stderr,
-			"[macrdnad]   client pid=%d (%s) gpu=%d pasid=%u ioctls=%llu cs=%llu age_ms=%llu\n",
-			(int)c->peer_pid, c->peer_comm, gpu ? 1 : 0, c_pasid,
+			"[macrdnad]   client pid=%d (%s) gpu=%d pasids=%s ioctls=%llu cs=%llu age_ms=%llu\n",
+			(int)c->peer_pid, c->peer_comm, gpu ? 1 : 0, pasids_buf,
 			(unsigned long long)ioctls,
 			(unsigned long long)cs,
 			(unsigned long long)age_ms);
@@ -1876,13 +2011,13 @@ int main(int argc, char **argv)
 	if (macrdna_gpu_host_open(&hcfg, &host, NULL) != 0)
 		goto err_lock;
 	g_pdev = macrdna_gpu_host_pdev(host);
-	rt_gmc12_set_fault_notify(on_gmc12_vm_fault);
 	g_display = macrdnad_display_create(macrdnad_display_rt_ops(), g_pdev, hcfg.enable_display);
 	if (!g_display) {
 		fprintf(stderr, "[macrdnad] Failed to initialize display dispatcher\n");
 		macrdna_gpu_host_close(host);
 		goto err_lock;
 	}
+	rt_gmc12_set_fault_notify(on_gmc12_vm_fault);
 	macrdnad_display_set_surface_budget(g_display, display_surface_budget);
 	if (hcfg.enable_display)
 		fprintf(stderr, "[macrdnad] Display Core (DCN) and LX_SCANOUT enabled\n");
@@ -2007,14 +2142,7 @@ int main(int argc, char **argv)
 		if (!conn->peer_comm[0])
 			snprintf(conn->peer_comm, sizeof(conn->peer_comm), "pid-%d", (int)conn->peer_pid);
 
-		conn->fault_journal = macrdna_fault_journal_create();
-		if (!conn->fault_journal) {
-			close(cfd);
-			free(conn);
-			continue;
-		}
 		pthread_mutex_init(&conn->lx_lock, NULL);
-		atomic_init(&conn->pasid, 0u);
 		conn->connected_ns = monotonic_ns();
 		atomic_init(&conn->ioctl_count, 0);
 		atomic_init(&conn->cs_count, 0);
@@ -2028,7 +2156,6 @@ int main(int argc, char **argv)
 			fprintf(stderr,
 				"[macrdnad] Rejecting connection from %s (pid %d): max connections (%u) reached\n",
 				conn->peer_comm, (int)conn->peer_pid, MACRDNAD_MAX_CONNS);
-			macrdna_fault_journal_destroy(conn->fault_journal);
 			pthread_mutex_destroy(&conn->lx_lock);
 			close(cfd);
 			free(conn);
@@ -2052,7 +2179,6 @@ int main(int argc, char **argv)
 			}
 			g_conn_count--;
 			pthread_mutex_unlock(&g_conns_lock);
-			macrdna_fault_journal_destroy(conn->fault_journal);
 			pthread_mutex_destroy(&conn->lx_lock);
 			close(cfd);
 			free(conn);

@@ -99,13 +99,29 @@ static void test_verdict_classification(void)
 	CHECK(macrdna_fault_journal_lookup(j, 0x1000000ULL - 4096ULL, summary, sizeof(summary)) ==
 	      MACRDNA_VA_UNMAPPED);
 
-	/* Partial unmap splitting a range in three */
+	/* Partial unmap splitting a range in three; summary reports clipped sub-intervals */
 	macrdna_fault_journal_record_va(j, 0x2000000ULL, 0x30000ULL, true);
 	macrdna_fault_journal_record_va(j, 0x2010000ULL, 0x10000ULL, false);
-	CHECK(macrdna_fault_journal_lookup(j, 0x2005000ULL, NULL, 0u) == MACRDNA_VA_MAPPED);
+	CHECK(macrdna_fault_journal_lookup(j, 0x2005000ULL, summary, sizeof(summary)) ==
+	      MACRDNA_VA_MAPPED);
+	CHECK(strstr(summary, "range=[0x2000000,0x2010000)") != NULL);
 	CHECK(macrdna_fault_journal_lookup(j, 0x2015000ULL, NULL, 0u) ==
 	      MACRDNA_VA_RECENTLY_UNMAPPED);
-	CHECK(macrdna_fault_journal_lookup(j, 0x2025000ULL, NULL, 0u) == MACRDNA_VA_MAPPED);
+	CHECK(macrdna_fault_journal_lookup(j, 0x2025000ULL, summary, sizeof(summary)) ==
+	      MACRDNA_VA_MAPPED);
+	CHECK(strstr(summary, "range=[0x2020000,0x2030000)") != NULL);
+
+	/* AMDGPU_VA_OP_UNMAP with map_size == 0 resolves size from active mapping at va */
+	macrdna_fault_journal_record_va(j, 0x4000000ULL, 0x8000ULL, true);
+	macrdna_fault_journal_record_va(j, 0x4000000ULL, 0ULL, false);
+	CHECK(macrdna_fault_journal_lookup(j, 0x4004000ULL, summary, sizeof(summary)) ==
+	      MACRDNA_VA_RECENTLY_UNMAPPED);
+	CHECK(strstr(summary, "range=[0x4000000,0x4008000)") != NULL);
+	/* Zero-size MAP or UNMAP of unknown VA must be ignored without corrupting state */
+	macrdna_fault_journal_record_va(j, 0x4100000ULL, 0ULL, true);
+	macrdna_fault_journal_record_va(j, 0x4200000ULL, 0ULL, false);
+	CHECK(macrdna_fault_journal_lookup(j, 0x4100000ULL, NULL, 0u) == MACRDNA_VA_UNMAPPED);
+	CHECK(macrdna_fault_journal_lookup(j, 0x4200000ULL, NULL, 0u) == MACRDNA_VA_UNMAPPED);
 
 	/* Partial unmap of upper half must shrink active range edge for NEAR_MAPPING */
 	macrdna_fault_journal_record_va(j, 0x3000000ULL, 0x40000ULL, true);
@@ -357,6 +373,15 @@ static void test_mlgx_cs_decoder(void)
 	memcpy(rep + sizeof(rh), &cs_out, sizeof(cs_out));
 	CHECK(macrdna_fault_decode_cs_reply_seq(&cs_info, rep, rh.total_bytes) == 0x123456789ULL);
 	CHECK(macrdna_fault_decode_cs_reply_seq(&cs_info, rep, sizeof(rh)) == 0ULL);
+
+	/* reply_len > rh.total_bytes with reply_offset past rh.total_bytes must be rejected */
+	struct mlg_lx_reply short_rh = rh;
+	short_rh.total_bytes = sizeof(rh);
+	memcpy(rep, &short_rh, sizeof(short_rh));
+	CHECK(macrdna_fault_decode_cs_reply_seq(&cs_info, rep, sizeof(rh) + sizeof(cs)) == 0ULL);
+	short_rh.total_bytes = sizeof(rh) - 4u;
+	memcpy(rep, &short_rh, sizeof(short_rh));
+	CHECK(macrdna_fault_decode_cs_reply_seq(&cs_info, rep, sizeof(rh) + sizeof(cs)) == 0ULL);
 
 	/* Malformed CS frame (truncated) */
 	CHECK(!macrdna_fault_decode_cs(DRM_IOCTL_AMDGPU_CS, frame, total - 1, &cs_info));
