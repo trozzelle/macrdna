@@ -1191,6 +1191,14 @@ void macrdna_bridge_get_stats(struct macrdna_bridge_stats *out)
 	out->bar0_trap_writes  = atomic_load(&g_bar0_trap_writes);
 }
 
+void macrdna_bridge_get_bar0_traps(uint64_t *reads_out, uint64_t *writes_out)
+{
+	if (reads_out)
+		*reads_out = (uint64_t)atomic_load_explicit(&g_bar0_trap_reads, memory_order_relaxed);
+	if (writes_out)
+		*writes_out = (uint64_t)atomic_load_explicit(&g_bar0_trap_writes, memory_order_relaxed);
+}
+
 void macrdna_bridge_get_identity(struct macrdna_pci_identity *out)
 {
 	if (!out)

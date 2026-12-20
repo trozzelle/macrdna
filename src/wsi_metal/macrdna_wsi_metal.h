@@ -21,6 +21,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "macrdna_wsi_shm.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -123,6 +125,11 @@ int macrdna_wsi_metal_query_layer_extent(const void *ca_metal_layer,
  * Metal cannot alias a slab. Setting MACRDNA_WSI_ALLOW_STAGED=1 in the
  * environment permits a staged copy fallback instead (all_zero_copy then
  * reports false).
+ *
+ * Unless MACRDNA_WSI_STATS_SHM=0 is set while no presenter is active, a
+ * per-process POSIX shared-memory telemetry ring (struct macrdna_wsi_shm_stats)
+ * is exported at MACRDNA_WSI_SHM_FMT and unlinked when the last presenter is
+ * destroyed.
  */
 int macrdna_wsi_metal_create(const void *ca_metal_layer,
 			     const struct macrdna_wsi_image_desc *images,
