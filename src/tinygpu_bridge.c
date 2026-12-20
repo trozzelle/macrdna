@@ -885,7 +885,8 @@ static void *irq_poller_main(void *arg)
 static void log_pcie_link_status(void)
 {
 	uint16_t pci_status = 0;
-	if (dext_pci_config_read16(0x06, &pci_status) != 0 || !(pci_status & 0x0010u))
+	if (dext_pci_config_read16(0x06, &pci_status) != 0 ||
+	    pci_status == 0xFFFFu || !(pci_status & 0x0010u))
 		return;
 	uint8_t cap = 0;
 	if (dext_pci_config_read8(0x34, &cap) != 0)
@@ -893,15 +894,18 @@ static void log_pcie_link_status(void)
 	cap &= 0xFCu;
 	for (unsigned int hops = 0; cap >= 0x40u && hops < 48u; hops++) {
 		uint16_t hdr = 0;
-		if (dext_pci_config_read16(cap, &hdr) != 0)
+		if (dext_pci_config_read16(cap, &hdr) != 0 || hdr == 0xFFFFu)
 			return;
 		uint8_t id = (uint8_t)(hdr & 0xFFu);
 		uint8_t next = (uint8_t)((hdr >> 8) & 0xFCu);
 		if (id == 0x10u) {
+			if (cap > 0xECu)
+				return;
 			uint32_t lcap = 0;
 			uint16_t lsts = 0;
 			if (dext_pci_config_read32((uint64_t)cap + 0x0Cu, &lcap) == 0 &&
-			    dext_pci_config_read16((uint64_t)cap + 0x12u, &lsts) == 0) {
+			    dext_pci_config_read16((uint64_t)cap + 0x12u, &lsts) == 0 &&
+			    lsts != 0xFFFFu) {
 				unsigned int max_spd = lcap & 0x0Fu;
 				unsigned int max_wid = (lcap >> 4) & 0x3Fu;
 				unsigned int cur_spd = lsts & 0x0Fu;
@@ -1087,13 +1091,26 @@ int macrdna_bridge_open(const struct macrdna_bridge_config *cfg)
 	size_t slab_count = (cfg && cfg->slab_count) ? cfg->slab_count : 4;
 	size_t max_slabs  = (cfg && cfg->max_slab_count) ? cfg->max_slab_count : slab_count;
 	size_t slab_size  = (cfg && cfg->slab_size_bytes) ? cfg->slab_size_bytes : (64ULL << 20);
-	g_irq_poll_us     = (cfg && cfg->irq_poll_us) ? cfg->irq_poll_us : 200;
-	const char *env_irq = getenv("MACRDNA_IRQ_POLL_US");
-	if (env_irq && env_irq[0] != '\0') {
-		char *end = NULL;
-		unsigned long v = strtoul(env_irq, &end, 0);
-		if (end != env_irq && *end == '\0' && v >= 1ul && v <= 5000ul)
-			g_irq_poll_us = (unsigned int)v;
+	if (cfg && cfg->irq_poll_us) {
+		g_irq_poll_us = cfg->irq_poll_us;
+	} else {
+		g_irq_poll_us = 200;
+		const char *env_irq = getenv("MACRDNA_IRQ_POLL_US");
+		if (env_irq && env_irq[0] != '\0') {
+			char *end = NULL;
+			errno = 0;
+			unsigned long v = 0;
+			if (env_irq[0] >= '0' && env_irq[0] <= '9')
+				v = strtoul(env_irq, &end, 10);
+			if (errno == 0 && end && end != env_irq && *end == '\0' &&
+			    v >= 1ul && v <= 5000ul) {
+				g_irq_poll_us = (unsigned int)v;
+			} else {
+				fprintf(stderr,
+					"[macrdna] Warning: ignoring invalid MACRDNA_IRQ_POLL_US='%s' (expected 1..5000)\n",
+					env_irq);
+			}
+		}
 	}
 
 	if (spawn_and_connect_tinygpu() != 0) {

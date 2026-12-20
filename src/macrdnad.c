@@ -1470,6 +1470,22 @@ int main(int argc, char **argv)
 	const char *env_disp = getenv("MACRDNA_DISPLAY");
 	if (env_disp && (strcmp(env_disp, "1") == 0 || strcmp(env_disp, "true") == 0))
 		hcfg.enable_display = true;
+	const char *env_irq = getenv("MACRDNA_IRQ_POLL_US");
+	if (env_irq && env_irq[0] != '\0') {
+		char *end = NULL;
+		errno = 0;
+		unsigned long v = 0;
+		if (env_irq[0] >= '0' && env_irq[0] <= '9')
+			v = strtoul(env_irq, &end, 10);
+		if (errno == 0 && end && end != env_irq && *end == '\0' &&
+		    v >= 1ul && v <= 5000ul) {
+			hcfg.bridge.irq_poll_us = (unsigned int)v;
+		} else {
+			fprintf(stderr,
+				"[macrdnad] Warning: ignoring invalid MACRDNA_IRQ_POLL_US='%s' (expected 1..5000)\n",
+				env_irq);
+		}
+	}
 
 	for (int i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--socket") == 0 && i + 1 < argc) {

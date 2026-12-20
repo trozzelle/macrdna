@@ -14,7 +14,7 @@ import uuid
 import bench_satisfactory as sat
 
 BASE = (
-    Path(os.environ["MACRDNA_BENCH_BASE"]).expanduser()
+    Path(os.environ["MACRDNA_BENCH_BASE"]).expanduser().resolve()
     if os.environ.get("MACRDNA_BENCH_BASE")
     else (Path.home() / "Library/Application Support/macrdna/bench")
 )
@@ -270,7 +270,10 @@ def _wine_path_to_host(win_path, source_drive):
     if drive_letter == "z":
         return Path("/") / rest
     if drive_letter == "c":
-        return Path(source_drive) / rest
+        cand = Path(source_drive) / rest
+        if not cand.resolve().is_relative_to(Path(source_drive).resolve()):
+            return None
+        return cand
     return None
 
 
@@ -282,7 +285,7 @@ def resolve_steam_game_dir(source_drive, game_subdir, exe_rel):
     if (default_game / exe_rel).is_file():
         return default_game
     vdf = steamapps / "libraryfolders.vdf"
-    if vdf.is_file():
+    if vdf.is_file() and not vdf.is_symlink():
         text = vdf.read_text(encoding="utf-8", errors="replace")
         for match in re.finditer(r'"path"\s+"([^"]+)"', text):
             lib_host = _wine_path_to_host(match.group(1), source_drive)
@@ -314,7 +317,7 @@ def prepare(root, args, wine):
     seeds = {"seed.sav": matches[0], "seed.ini": source / sat.SAVED / sat.SETTINGS}
     if not (game / exe).is_file() or root.is_relative_to(game.resolve()):
         raise ValueError(f"invalid game source: {game}")
-    if any(p.is_symlink() for p in game.rglob("*")):
+    if game.is_symlink() or any(p.is_symlink() for p in game.rglob("*")):
         raise RuntimeError(
             "game directory contains symbolic links; refusing an unisolated clone"
         )

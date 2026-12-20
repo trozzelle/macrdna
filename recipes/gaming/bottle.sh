@@ -754,6 +754,16 @@ EOF
     mv -f "$tmp_state" "$STATE"
     PENDING_BACKUP=""
   else
+    local missing_keys=() k
+    for k in "${CONF_KEYS[@]}"; do
+      if ! grep -Fq "conf${TAB}${k}${TAB}" "$STATE"; then
+        missing_keys+=("$k")
+      fi
+    done
+    if (( ${#missing_keys[@]} > 0 )); then
+      edit_tool snapshot conf "$BOTTLE/cxbottle.conf" "${missing_keys[@]}" >> "$STATE" \
+        || die "could not snapshot newly managed settings"
+    fi
     backup_dlls "$STATE"
   fi
 

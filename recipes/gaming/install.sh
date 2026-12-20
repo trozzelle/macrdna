@@ -506,8 +506,19 @@ if (( is_crossover )); then
   cx_graphics_backend="${CX_GRAPHICS_BACKEND:-wined3d}"
   export CX_GRAPHICS_BACKEND="$cx_graphics_backend"
   [[ -z "$cx_libvulkan" ]] || export CX_LIBVULKAN="$cx_libvulkan"
-  cx_env_str="$(cx_env_quote "CX_GRAPHICS_BACKEND=$cx_graphics_backend")"
-  [[ -z "$cx_libvulkan" ]] || cx_env_str="$cx_env_str $(cx_env_quote "CX_LIBVULKAN=$cx_libvulkan")"
+  # CrossOver's wine strips host environment variables when spawning Windows
+  # processes, so forward any active Vulkan ICD / socket / HUD variables through --env.
+  cx_settings=("CX_GRAPHICS_BACKEND=$cx_graphics_backend")
+  [[ -z "$cx_libvulkan" ]] || cx_settings+=("CX_LIBVULKAN=$cx_libvulkan")
+  [[ -z "${VK_DRIVER_FILES:-}" ]] || cx_settings+=("VK_DRIVER_FILES=$VK_DRIVER_FILES")
+  [[ -z "${VK_ICD_FILENAMES:-}" ]] || cx_settings+=("VK_ICD_FILENAMES=$VK_ICD_FILENAMES")
+  [[ -z "${SDL_VULKAN_LIBRARY:-}" ]] || cx_settings+=("SDL_VULKAN_LIBRARY=$SDL_VULKAN_LIBRARY")
+  [[ -z "${MACRDNA_SOCKET:-}" ]] || cx_settings+=("MACRDNA_SOCKET=$MACRDNA_SOCKET")
+  [[ -z "${DXVK_HUD:-}" ]] || cx_settings+=("DXVK_HUD=$DXVK_HUD")
+  cx_env_str=""
+  for cx_setting in "${cx_settings[@]}"; do
+    cx_env_str="${cx_env_str:+$cx_env_str }$(cx_env_quote "$cx_setting")"
+  done
   cx_env_str="$cx_env_str${CX_ENV:+ $CX_ENV}"
   cx_args=()
   [[ -z "$cx_bottle" ]] || cx_args+=(--bottle "$cx_bottle")

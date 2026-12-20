@@ -2316,6 +2316,7 @@ with tempfile.TemporaryDirectory() as d:
     assert not f._supports_arm64_cxbottle(bin_dir / "wine")
     (bin_dir / "wineserver-arm64").write_text("#!/bin/sh\n")
     assert f._supports_arm64_cxbottle(bin_dir / "wine")
+    assert f._wine_path_to_host(r"C:\..\..\etc", drive) is None
     print("FIXTURE_EXTRAS_OK")
 ' "$BENCH_SRC" 2>&1)"
 if [[ "$out" == *"FIXTURE_EXTRAS_OK"* ]]; then
@@ -2336,6 +2337,25 @@ if [[ "$out_on" == *'"WINEMSYNC" = "1"'* && "$out_off" == *'remove WINEMSYNC'* ]
   ok "bottle.sh defaults WINEMSYNC=1 and supports --no-msync"
 else
   bad "bottle.sh defaults WINEMSYNC=1 and supports --no-msync" "on=$out_on off=$out_off"
+fi
+# Live repeat-enable migration (pre-existing state missing WINEMSYNC) and disable restore
+out_en="$(CX_LIBVULKAN="$MOCK/lib/libvulkan_radeon.dylib" bash "$BS" --prefix "$BP" enable "$msync_bottle" --force 2>&1)"
+# Simulate pre-WINEMSYNC state file by stripping conf WINEMSYNC line and re-enabling
+grep -v "conf	WINEMSYNC	" "$msync_bottle/.macrdna-gaming.state" > "$msync_bottle/.macrdna-gaming.state.new"
+mv "$msync_bottle/.macrdna-gaming.state.new" "$msync_bottle/.macrdna-gaming.state"
+perl -pi -e 's/^"WINEMSYNC" = "1"\n//' "$msync_bottle/cxbottle.conf"
+CX_LIBVULKAN="$MOCK/lib/libvulkan_radeon.dylib" bash "$BS" --prefix "$BP" enable "$msync_bottle" --force >/dev/null 2>&1
+out_dis="$(bash "$BS" --prefix "$BP" disable "$msync_bottle" --force 2>&1)"
+if ! grep -Fq '"WINEMSYNC"' "$msync_bottle/cxbottle.conf"; then
+  ok "bottle.sh repeat-enable snapshots newly added WINEMSYNC and disable restores cxbottle.conf"
+else
+  bad "bottle.sh repeat-enable snapshots newly added WINEMSYNC and disable restores cxbottle.conf" "en=$out_en dis=$out_dis"
+fi
+out_base="$(MACRDNA_BENCH_BASE="./rel-bench-dir" python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import bench_fixture as f; assert f.BASE.is_absolute(); print("BENCH_BASE_OK")' "$BENCH_SRC" 2>&1)"
+if [[ "$out_base" == *"BENCH_BASE_OK"* ]]; then
+  ok "bench_fixture resolves relative MACRDNA_BENCH_BASE to an absolute path"
+else
+  bad "bench_fixture resolves relative MACRDNA_BENCH_BASE to an absolute path" "$out_base"
 fi
 
 # --- Summary ----------------------------------------------------------------------
