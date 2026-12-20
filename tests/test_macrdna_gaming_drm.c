@@ -700,6 +700,8 @@ static struct {
 	int  eagain_budget, eagain_sent;/* ... with EAGAIN (every async slot taken) */
 	int  eio_budget, eio_sent;      /* ... with EIO (the driver fails the call) */
 	int  opens_without_cloexec, unexpected_calls;
+	int  info_calls, last_info_async;
+	uint32_t last_info_query;
 	bool gone;                      /* every call fails with ENODEV, as when the daemon is down */
 } mock = {
 	.lock    = PTHREAD_MUTEX_INITIALIZER,
@@ -756,6 +758,9 @@ static void mock_reset_stats(void)
 	mock.eintr_budget = mock.eintr_sent = 0;
 	mock.eagain_budget = mock.eagain_sent = 0;
 	mock.eio_budget = mock.eio_sent = 0;
+	mock.info_calls = 0;
+	mock.last_info_async = -1;
+	mock.last_info_query = 0;
 	mock.gone = false;
 	pthread_mutex_unlock(&mock.lock);
 }
@@ -1094,6 +1099,14 @@ static int mock_ioctl(void *ctx, int fd, uint32_t cmd, const void *vframe, size_
 		terr = mock_syncobj_wait(&head, frame, dev, async, &a, &res);
 		memcpy(argbuf, &a, sizeof(a));
 		argsz = sizeof(a);
+		break;
+	}
+	case DRM_IOCTL_AMDGPU_INFO: {
+		struct drm_amdgpu_info a;
+		CHECK(frame_in(frame, head.arg, sizeof(a), &a));
+		mock.info_calls++;
+		mock.last_info_async = async;
+		mock.last_info_query = a.query;
 		break;
 	}
 	default:
@@ -1460,6 +1473,134 @@ static void test_sync_file_info_emulation(void)
 	printf("[PASS] sync_file_info_emulation\n");
 }
 
+static void encode_amdgpu_info_frame(uint32_t query, void *out_buf, size_t out_sz,
+				     uint8_t *frame_buf, size_t frame_cap, size_t *frame_len)
+{
+	struct drm_amdgpu_info req;
+	memset(&req, 0, sizeof(req));
+	req.return_pointer = (uint64_t)(uintptr_t)out_buf;
+	req.return_size = (uint32_t)out_sz;
+	req.query = query;
+
+	struct mlg_lx_span spans[8];
+	uint32_t nspans = 0;
+	uint64_t timeout_va = 0;
+	CHECK(mlg_lx_describe(MLG_LX_DEV_RENDER, DRM_IOCTL_AMDGPU_INFO,
+			      (uint64_t)(uintptr_t)&req, spans, 8, &nspans, &timeout_va) == 0);
+	uint64_t out_bytes = 0;
+	long len = mlg_lx_encode(DRM_IOCTL_AMDGPU_INFO, (uint64_t)(uintptr_t)&req,
+				 spans, nspans, timeout_va, 0, frame_buf, frame_cap, &out_bytes);
+	CHECK(len > 0);
+	*frame_len = (size_t)len;
+}
+
+static void test_amdgpu_info_sleeps_classification(void)
+{
+	static const uint32_t nosleep_queries[] = {
+		AMDGPU_INFO_ACCEL_WORKING,
+		AMDGPU_INFO_TIMESTAMP,
+		AMDGPU_INFO_NUM_BYTES_MOVED,
+		AMDGPU_INFO_VRAM_USAGE,
+		AMDGPU_INFO_GTT_USAGE,
+		AMDGPU_INFO_GDS_CONFIG,
+		AMDGPU_INFO_VRAM_GTT,
+		AMDGPU_INFO_VIS_VRAM_USAGE,
+		AMDGPU_INFO_NUM_EVICTIONS,
+		AMDGPU_INFO_MEMORY,
+		AMDGPU_INFO_NUM_VRAM_CPU_PAGE_FAULTS,
+		AMDGPU_INFO_VRAM_LOST_COUNTER,
+		AMDGPU_INFO_MAX_IBS,
+		AMDGPU_INFO_GPUVM_FAULT,
+	};
+	static const uint32_t sleep_queries[] = {
+		AMDGPU_INFO_DEV_INFO,
+		AMDGPU_INFO_SENSOR,
+		AMDGPU_INFO_READ_MMR_REG,
+		AMDGPU_INFO_FW_VERSION,
+		AMDGPU_INFO_VBIOS,
+		AMDGPU_INFO_HW_IP_INFO,
+		AMDGPU_INFO_VIDEO_CAPS,
+		AMDGPU_INFO_UQ_FW_AREAS,
+		0xdeadbeefu,
+	};
+	uint8_t out_buf[256];
+	uint8_t frame[512];
+	size_t flen = 0;
+
+	for (size_t i = 0; i < sizeof(nosleep_queries) / sizeof(nosleep_queries[0]); i++) {
+		encode_amdgpu_info_frame(nosleep_queries[i], out_buf, sizeof(out_buf),
+					 frame, sizeof(frame), &flen);
+		CHECK(mlg_lx_cmd_sleeps(MLG_LX_DEV_RENDER, DRM_IOCTL_AMDGPU_INFO, frame, flen) == 0);
+	}
+	for (size_t i = 0; i < sizeof(sleep_queries) / sizeof(sleep_queries[0]); i++) {
+		encode_amdgpu_info_frame(sleep_queries[i], out_buf, sizeof(out_buf),
+					 frame, sizeof(frame), &flen);
+		CHECK(mlg_lx_cmd_sleeps(MLG_LX_DEV_RENDER, DRM_IOCTL_AMDGPU_INFO, frame, flen) == 1);
+	}
+
+	/* Fail-closed checks: non-render devices, truncated frames, NULL frame, arg overflow */
+	encode_amdgpu_info_frame(AMDGPU_INFO_MEMORY, out_buf, sizeof(out_buf),
+				 frame, sizeof(frame), &flen);
+	CHECK(mlg_lx_cmd_sleeps(MLG_LX_DEV_PRIMARY, DRM_IOCTL_AMDGPU_INFO, frame, flen) == 1);
+	CHECK(mlg_lx_cmd_sleeps(MLG_LX_DEV_KFD, DRM_IOCTL_AMDGPU_INFO, frame, flen) == 1);
+	CHECK(mlg_lx_cmd_sleeps(MLG_LX_DEV_RENDER, DRM_IOCTL_AMDGPU_INFO, NULL, flen) == 1);
+	CHECK(mlg_lx_cmd_sleeps(MLG_LX_DEV_RENDER, DRM_IOCTL_AMDGPU_INFO, frame,
+				sizeof(struct mlg_lx_frame) - 1) == 1);
+
+	struct mlg_lx_frame bad_head;
+	memcpy(&bad_head, frame, sizeof(bad_head));
+	bad_head.arg = UINT64_MAX - 4ULL;
+	memcpy(frame, &bad_head, sizeof(bad_head));
+	CHECK(mlg_lx_cmd_sleeps(MLG_LX_DEV_RENDER, DRM_IOCTL_AMDGPU_INFO, frame, flen) == 1);
+
+	printf("[PASS] amdgpu_info_sleeps_classification\n");
+}
+
+static void test_amdgpu_info_client_routing_nosleep_vs_async(void)
+{
+	sync_watch_test_begin();
+	int fd = mlg_open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
+	CHECK(fd >= 0);
+
+	static const uint32_t nosleep_queries[] = {
+		AMDGPU_INFO_MEMORY,
+		AMDGPU_INFO_VRAM_GTT,
+		AMDGPU_INFO_VRAM_USAGE,
+		AMDGPU_INFO_VIS_VRAM_USAGE,
+		AMDGPU_INFO_GTT_USAGE,
+		AMDGPU_INFO_TIMESTAMP,
+		AMDGPU_INFO_GPUVM_FAULT,
+	};
+	static const uint32_t sleep_queries[] = {
+		AMDGPU_INFO_SENSOR,
+		AMDGPU_INFO_DEV_INFO,
+		AMDGPU_INFO_READ_MMR_REG,
+	};
+	uint8_t out_buf[256];
+
+	for (size_t i = 0; i < sizeof(nosleep_queries) / sizeof(nosleep_queries[0]); i++) {
+		struct drm_amdgpu_info req;
+		memset(&req, 0, sizeof(req));
+		req.return_pointer = (uint64_t)(uintptr_t)out_buf;
+		req.return_size = sizeof(out_buf);
+		req.query = nosleep_queries[i];
+		CHECK(mlg_ioctl(fd, DRM_IOCTL_AMDGPU_INFO, &req) == 0);
+		CHECK(mock_read(&mock.last_info_async) == 0);
+	}
+	for (size_t i = 0; i < sizeof(sleep_queries) / sizeof(sleep_queries[0]); i++) {
+		struct drm_amdgpu_info req;
+		memset(&req, 0, sizeof(req));
+		req.return_pointer = (uint64_t)(uintptr_t)out_buf;
+		req.return_size = sizeof(out_buf);
+		req.query = sleep_queries[i];
+		CHECK(mlg_ioctl(fd, DRM_IOCTL_AMDGPU_INFO, &req) == 0);
+		CHECK(mock_read(&mock.last_info_async) != 0);
+	}
+
+	CHECK(mlg_close(fd) == 0);
+	printf("[PASS] amdgpu_info_client_routing_nosleep_vs_async\n");
+}
+
 typedef void (*test_fn)(void);
 
 int main(void)
@@ -1490,6 +1631,8 @@ int main(void)
 		test_sync_watch_driver_gone_ends_watches,
 		test_sync_watch_many_watches_share_one_wait,
 		test_sync_file_info_emulation,
+		test_amdgpu_info_sleeps_classification,
+		test_amdgpu_info_client_routing_nosleep_vs_async,
 	};
 	const size_t count = sizeof(tests) / sizeof(tests[0]);
 	for (size_t i = 0; i < count; i++)
