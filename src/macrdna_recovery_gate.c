@@ -21,9 +21,9 @@ void macrdna_recovery_gate_init(bool allow_full_reset)
 {
 	atomic_store_explicit(&g_allow_full_reset, allow_full_reset, memory_order_release);
 	atomic_store_explicit(&g_bar_clients, 0u, memory_order_release);
-	atomic_store_explicit(&g_wedged, false, memory_order_release);
 	pthread_mutex_lock(&g_snap_lock);
 	memset(&g_snap, 0, sizeof(g_snap));
+	atomic_store_explicit(&g_wedged, false, memory_order_release);
 	pthread_mutex_unlock(&g_snap_lock);
 }
 
@@ -74,8 +74,8 @@ void macrdna_recovery_record_state(uint64_t generation, uint64_t queue_resets,
 	g_snap.flags = flags;
 	g_snap.last_result = last_result;
 	g_snap.wedged = wedged;
-	pthread_mutex_unlock(&g_snap_lock);
 	atomic_store_explicit(&g_wedged, wedged, memory_order_release);
+	pthread_mutex_unlock(&g_snap_lock);
 }
 
 bool macrdna_recovery_is_wedged(void)

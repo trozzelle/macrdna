@@ -1049,9 +1049,13 @@ static void handle_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 		if (hdr->op >= MACRDNA_OP_HSA_INFO && hdr->op < MACRDNA_OP_IMPORT_IOSURF) {
 			macrdnad_hsa_handle(peer, &g_dart_slabs, &conn->hsa, (int)conn->peer_pid,
 					   conn->peer_comm, hdr, payload);
-			if (conn->hsa != NULL)
+			if (conn->hsa != NULL) {
 				atomic_store_explicit(&conn->has_gpu_session, true,
 						      memory_order_release);
+				if (hdr->op == MACRDNA_OP_HSA_BAR_ENABLE ||
+				    hdr->op == MACRDNA_OP_HSA_BO_MAP_CPU)
+					conn_mark_bar_mapped(conn);
+			}
 			return;
 		}
 		if (!(hdr->flags & MACRDNA_FLAG_NOREPLY))
