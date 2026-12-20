@@ -19,6 +19,7 @@
 #include "mlg_transport.h"
 #include <rt/lx_abi.h>
 
+#include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -60,6 +61,51 @@ static int                  *g_open_dev_fds = NULL;
 static size_t               g_open_dev_fd_count = 0;
 static size_t               g_open_dev_fd_cap = 0;
 static atomic_int           g_latched_err = 0;
+
+/* Bound concurrent daemon async calls per client to MLG_LX_MAX_ASYNC, matching
+ * mlg_transport_iokit.c's slot gate so high-thread-count apps (e.g. DXVK with
+ * 36 compiler threads) queue cleanly instead of receiving -EAGAIN. */
+static pthread_mutex_t      g_slots_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t       g_slots_free = PTHREAD_COND_INITIALIZER;
+static unsigned int         g_slots_used = 0;
+
+static void async_slot_take(void)
+{
+	pthread_mutex_lock(&g_slots_lock);
+	while (g_slots_used >= MLG_LX_MAX_ASYNC)
+		pthread_cond_wait(&g_slots_free, &g_slots_lock);
+	g_slots_used++;
+	pthread_mutex_unlock(&g_slots_lock);
+}
+
+static void async_slot_put(void)
+{
+	pthread_mutex_lock(&g_slots_lock);
+	assert(g_slots_used > 0);
+	g_slots_used--;
+	pthread_cond_signal(&g_slots_free);
+	pthread_mutex_unlock(&g_slots_lock);
+}
+
+static int32_t client_call_async_slot(struct macrdna_client *cli, uint32_t op,
+				      const void *req, uint32_t req_len,
+				      void *resp, uint32_t resp_cap)
+{
+	async_slot_take();
+	int32_t r = macrdna_client_call(cli, op, req, req_len, resp, resp_cap);
+	async_slot_put();
+	return r;
+}
+
+static int32_t client_call_ex_async_slot(struct macrdna_client *cli,
+					 const struct macrdna_rpc_req *rpc,
+					 struct macrdna_rpc_reply *rep)
+{
+	async_slot_take();
+	int32_t r = macrdna_client_call_ex(cli, rpc, rep);
+	async_slot_put();
+	return r;
+}
 
 static void latch_client_err(const struct client_session *sess, int err)
 {
@@ -237,7 +283,7 @@ static int macrdna_mmap_with_cli(struct macrdna_client *cli, void *fixed_target,
 	};
 	struct macrdna_rpc_reply rep = {0};
 
-	int32_t r = macrdna_client_call_ex(cli, &rpc, &rep);
+	int32_t r = client_call_ex_async_slot(cli, &rpc, &rep);
 	if (r != 0)
 		return r;
 	if (rep.status != 0) {
@@ -267,7 +313,7 @@ static int macrdna_mmap_with_cli(struct macrdna_client *cli, void *fixed_target,
 	if (resp.backing == MACRDNA_RANGE_BAR) {
 		free(rep.part0);
 		struct macrdna_lx_munmap_req un = { .handle = resp.handle };
-		(void)macrdna_client_call(cli, MACRDNA_OP_LX_MUNMAP, &un, sizeof(un), NULL, 0);
+		(void)client_call_async_slot(cli, MACRDNA_OP_LX_MUNMAP, &un, sizeof(un), NULL, 0);
 		return -MACRDNA_LX_EOPNOTSUPP;
 	}
 #endif
@@ -337,7 +383,7 @@ static int macrdna_mmap_with_cli(struct macrdna_client *cli, void *fixed_target,
 
 	if (mapped == MAP_FAILED) {
 		struct macrdna_lx_munmap_req un = { .handle = resp.handle };
-		(void)macrdna_client_call(cli, MACRDNA_OP_LX_MUNMAP, &un, sizeof(un), NULL, 0);
+		(void)client_call_async_slot(cli, MACRDNA_OP_LX_MUNMAP, &un, sizeof(un), NULL, 0);
 		return -MACRDNA_LX_ENOMEM;
 	}
 
@@ -348,14 +394,14 @@ static int macrdna_mmap_with_cli(struct macrdna_client *cli, void *fixed_target,
 	r = macrdna_client_call(cli, MACRDNA_OP_LX_MMAP_COMMIT, &commit, sizeof(commit), NULL, 0);
 	if (r != 0) {
 		macrdna_bar_trap_unregister(resp.handle, &g_mlg_bar_ctx, NULL, NULL);
+		struct macrdna_lx_munmap_req un = { .handle = resp.handle };
+		(void)client_call_async_slot(cli, MACRDNA_OP_LX_MUNMAP, &un, sizeof(un), NULL, 0);
 		if (fixed_target != NULL) {
 			(void)mmap(mapped, (size_t)length, PROT_NONE,
 				   MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
 		} else {
 			munmap(mapped, (size_t)length);
 		}
-		struct macrdna_lx_munmap_req un = { .handle = resp.handle };
-		(void)macrdna_client_call(cli, MACRDNA_OP_LX_MUNMAP, &un, sizeof(un), NULL, 0);
 		return r;
 	}
 
@@ -392,8 +438,8 @@ static int macrdna_open(void *ctx, uint32_t dev, uint32_t linux_flags)
 
 	struct macrdna_lx_open_req req = { .dev = dev, .linux_flags = linux_flags };
 	struct macrdna_lx_open_resp resp = {0};
-	int32_t r = macrdna_client_call(sess->cli, MACRDNA_OP_LX_OPEN,
-				       &req, sizeof(req), &resp, sizeof(resp));
+	int32_t r = client_call_async_slot(sess->cli, MACRDNA_OP_LX_OPEN,
+					   &req, sizeof(req), &resp, sizeof(resp));
 	if (r < 0) {
 		release_client(sess);
 		return r;
@@ -406,8 +452,8 @@ static int macrdna_open(void *ctx, uint32_t dev, uint32_t linux_flags)
 		pthread_mutex_unlock(&g_lock);
 		if (!added) {
 			struct macrdna_lx_close_req creq = { .fd = resp.fd, .reserved = 0 };
-			(void)macrdna_client_call(sess->cli, MACRDNA_OP_LX_CLOSE,
-						 &creq, sizeof(creq), NULL, 0);
+			(void)client_call_async_slot(sess->cli, MACRDNA_OP_LX_CLOSE,
+						     &creq, sizeof(creq), NULL, 0);
 			release_client(sess);
 			return -MACRDNA_LX_ENOMEM;
 		}
@@ -424,7 +470,7 @@ static int macrdna_close(void *ctx, int fd)
 	int r = -MACRDNA_LX_ENODEV;
 	if (sess && !macrdna_client_is_gone(sess->cli)) {
 		struct macrdna_lx_close_req req = { .fd = fd, .reserved = 0 };
-		r = macrdna_client_call(sess->cli, MACRDNA_OP_LX_CLOSE, &req, sizeof(req), NULL, 0);
+		r = client_call_async_slot(sess->cli, MACRDNA_OP_LX_CLOSE, &req, sizeof(req), NULL, 0);
 	}
 	release_client(sess);
 
@@ -472,7 +518,11 @@ static int macrdna_ioctl(void *ctx, int fd, uint32_t cmd, const void *frame, siz
 		.part1_cap = (uint32_t)rbuf_cap,
 	};
 
-	int32_t r = macrdna_client_call_ex(sess->cli, &rpc, &rep);
+	/* Only sleeping (async != 0) ioctls consume daemon c->slots; non-sleeping
+	 * ioctls (e.g. DRM_IOCTL_SYNCOBJ_SIGNAL) run inline via rt_lx_ioctl_nosleep
+	 * and must bypass the slot gate so saturated waiters cannot deadlock a signaler. */
+	int32_t r = async ? client_call_ex_async_slot(sess->cli, &rpc, &rep)
+			  : macrdna_client_call_ex(sess->cli, &rpc, &rep);
 	if (r != 0) {
 		if (macrdna_client_is_gone(sess->cli) || r == -MACRDNA_LX_ENODEV ||
 		    r == -MACRDNA_LX_ECONNRESET || r == -MACRDNA_LX_EPROTO ||
@@ -653,17 +703,27 @@ static int macrdna_munmap(void *ctx, uint64_t handle, void *addr, uint64_t lengt
 {
 	(void)ctx;
 	macrdna_bar_trap_unregister(handle, &g_mlg_bar_ctx, NULL, NULL);
-	if (addr && length > 0)
-		munmap(addr, (size_t)length);
 
 	int err = 0;
+	int r = 0;
+	bool keep_va_reserved = false;
 	struct client_session *sess = acquire_client(&err);
-	if (!sess)
-		return err;
+	if (!sess) {
+		r = err;
+	} else {
+		struct macrdna_lx_munmap_req req = { .handle = handle };
+		r = client_call_async_slot(sess->cli, MACRDNA_OP_LX_MUNMAP, &req, sizeof(req), NULL, 0);
+		if (r != 0 && !macrdna_client_is_gone(sess->cli))
+			keep_va_reserved = true;
+		release_client(sess);
+	}
 
-	struct macrdna_lx_munmap_req req = { .handle = handle };
-	int r = macrdna_client_call(sess->cli, MACRDNA_OP_LX_MUNMAP, &req, sizeof(req), NULL, 0);
-	release_client(sess);
+	/* Release the client VA only after the daemon has removed the VMA from
+	 * linuxu_mm (or after the daemon connection is gone); unmapping earlier
+	 * lets a concurrent mmap() reuse the VA and collide with the stale VMA
+	 * on MACRDNA_OP_LX_MMAP_COMMIT (-EBUSY). */
+	if (!keep_va_reserved && addr && length > 0)
+		munmap(addr, (size_t)length);
 	return r;
 }
 
@@ -783,8 +843,8 @@ static void release_fixed_maps_in_range(uintptr_t start, uintptr_t end)
 			macrdna_bar_trap_unregister(cur->handle, &g_mlg_bar_ctx, NULL, NULL);
 			if (sess) {
 				struct macrdna_lx_munmap_req req = { .handle = cur->handle };
-				(void)macrdna_client_call(sess->cli, MACRDNA_OP_LX_MUNMAP,
-							 &req, sizeof(req), NULL, 0);
+				(void)client_call_async_slot(sess->cli, MACRDNA_OP_LX_MUNMAP,
+							     &req, sizeof(req), NULL, 0);
 			}
 			free(cur);
 		}
@@ -863,16 +923,16 @@ void *macrdna_mlg_mmap(void *addr, size_t length, int prot, int flags, int fd, o
 	if (!rec) {
 		if (fixed_target != NULL) {
 			macrdna_bar_trap_unregister(handle, &g_mlg_bar_ctx, NULL, NULL);
-			(void)mmap(mapped, (size_t)span, PROT_NONE,
-				   MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
 			int cerr = 0;
 			struct client_session *sess = acquire_client(&cerr);
 			if (sess) {
 				struct macrdna_lx_munmap_req un = { .handle = handle };
-				(void)macrdna_client_call(sess->cli, MACRDNA_OP_LX_MUNMAP,
-							 &un, sizeof(un), NULL, 0);
+				(void)client_call_async_slot(sess->cli, MACRDNA_OP_LX_MUNMAP,
+							     &un, sizeof(un), NULL, 0);
 				release_client(sess);
 			}
+			(void)mmap(mapped, (size_t)span, PROT_NONE,
+				   MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
 		} else {
 			(void)macrdna_munmap(NULL, handle, mapped, span);
 		}
@@ -896,12 +956,22 @@ int macrdna_mlg_munmap(void *addr, size_t length)
 		return -1;
 	}
 	const size_t ps = MACRDNA_CLIENT_PAGE_SIZE;
-	if (length > SIZE_MAX - (ps - 1u)) {
+	uintptr_t ustart = (uintptr_t)addr;
+	/* Tracked device mappings are always 16 KiB aligned. Round length up to
+	 * MACRDNA_CLIENT_PAGE_SIZE only when addr is 16 KiB aligned (preserving
+	 * whole-client-page unmap semantics); for non-16 KiB host-page addresses
+	 * under 4 KiB-page runtimes (Rosetta 2), round only to the host page size
+	 * so adjacent leading-padding trims do not falsely overlap a tracked BO. */
+	size_t gran = ps;
+	if ((ustart & (ps - 1u)) != 0u) {
+		long hps = sysconf(_SC_PAGESIZE);
+		gran = (hps > 0 && ((size_t)hps & ((size_t)hps - 1u)) == 0u) ? (size_t)hps : 4096u;
+	}
+	if (length > SIZE_MAX - (gran - 1u)) {
 		errno = EINVAL;
 		return -1;
 	}
-	const uint64_t span = (uint64_t)((length + (ps - 1u)) & ~(ps - 1u));
-	uintptr_t ustart = (uintptr_t)addr;
+	const uint64_t span = (uint64_t)((length + (gran - 1u)) & ~(gran - 1u));
 	if (span > UINTPTR_MAX - ustart) {
 		errno = EINVAL;
 		return -1;
@@ -910,6 +980,18 @@ int macrdna_mlg_munmap(void *addr, size_t length)
 
 	struct fixed_map_rec *detached = NULL;
 	pthread_mutex_lock(&g_fixed_lock);
+	for (struct fixed_map_rec *cur = g_fixed_maps; cur; cur = cur->next) {
+		uintptr_t cstart = (uintptr_t)cur->addr;
+		uintptr_t cend = cstart + (uintptr_t)cur->span;
+		if (cstart < uend && cend > ustart && (cstart < ustart || cend > uend)) {
+			/* Reject partial sub-range unmaps of a tracked daemon VMA before
+			 * mutating either side so we never punch a client VA hole while
+			 * leaving the daemon VMA installed. */
+			pthread_mutex_unlock(&g_fixed_lock);
+			errno = EINVAL;
+			return -1;
+		}
+	}
 	struct fixed_map_rec **link = &g_fixed_maps;
 	while (*link) {
 		struct fixed_map_rec *cur = *link;
@@ -927,28 +1009,40 @@ int macrdna_mlg_munmap(void *addr, size_t length)
 
 	if (detached) {
 		int err = 0;
+		bool keep_va_reserved = false;
 		struct client_session *sess = acquire_client(&err);
+		uintptr_t unmap_start = ustart;
+		uintptr_t unmap_end = ustart + (uintptr_t)length;
 		while (detached) {
 			struct fixed_map_rec *cur = detached;
 			detached = cur->next;
+			uintptr_t cstart = (uintptr_t)cur->addr;
+			uintptr_t cend = cstart + (uintptr_t)cur->span;
+			if (cstart < unmap_start)
+				unmap_start = cstart;
+			if (cend > unmap_end)
+				unmap_end = cend;
 			macrdna_bar_trap_unregister(cur->handle, &g_mlg_bar_ctx, NULL, NULL);
 			if (sess) {
 				struct macrdna_lx_munmap_req req = { .handle = cur->handle };
-				int32_t r = macrdna_client_call(sess->cli, MACRDNA_OP_LX_MUNMAP,
-							       &req, sizeof(req), NULL, 0);
+				int32_t r = client_call_async_slot(sess->cli, MACRDNA_OP_LX_MUNMAP,
+								   &req, sizeof(req), NULL, 0);
+				if (r != 0 && !macrdna_client_is_gone(sess->cli))
+					keep_va_reserved = true;
 				if (!err)
 					err = r;
 			}
-			/* A record spans whole client pages. munmap(addr, length) below stops short of its
-			 * end when length is not a multiple of a smaller host page (Rosetta 2), so unmap
-			 * the record itself. */
-			(void)munmap(cur->addr, (size_t)cur->span);
 			free(cur);
 		}
 		release_client(sess);
-		int ur = munmap(addr, length);
-		if (ur != 0)
-			return ur;
+		/* Unmap once after every daemon VMA is gone, extending through the full span
+		 * of detached whole-client-page records (e.g. under Rosetta 2) without
+		 * double-unmapping a range that another thread could already have re-mmapped. */
+		if (!keep_va_reserved) {
+			int ur = munmap((void *)unmap_start, (size_t)(unmap_end - unmap_start));
+			if (ur != 0)
+				return ur;
+		}
 		if (err != 0) {
 			errno = wire_err_to_host_errno(err);
 			return -1;
@@ -1092,8 +1186,8 @@ struct sync_watch {
 
 /* All armed watches share one render-node descriptor and one thread, started
  * with the first watch, that waits on every syncobj at once. The driver admits
- * MLG_LX_MAX_ASYNC (16) blocking calls per client, so a thread per watch would
- * take the application's slots; this takes one, however many watches are armed.
+ * MLG_LX_MAX_ASYNC blocking calls per client, so a thread per watch would take
+ * the application's slots; this takes one, however many watches are armed.
  * Only the watcher removes a watch; registrations append. */
 static struct {
 	pthread_mutex_t    lock;

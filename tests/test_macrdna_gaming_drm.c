@@ -676,7 +676,7 @@ static void test_amdgpu_info_malformed_input_is_ignored(void)
 
 #define MOCK_DEVS     16
 #define MOCK_OBJS     256
-#define MOCK_FENCES   128
+#define MOCK_FENCES   256
 #define MOCK_DEV_FD0  40
 #define MOCK_SYNC_FD0 1000
 #define LX_ETIME      62 /* Linux errno numbers the library maps to this platform's */
@@ -1396,7 +1396,7 @@ static void test_sync_watch_driver_gone_ends_watches(void)
 
 static void test_sync_watch_many_watches_share_one_wait(void)
 {
-	enum { WATCHES = 24 }; /* more than MLG_LX_MAX_ASYNC (16) */
+	enum { WATCHES = MLG_LX_MAX_ASYNC + 8 }; /* more than MLG_LX_MAX_ASYNC */
 	_Static_assert(WATCHES > MLG_LX_MAX_ASYNC, "more watches than the driver's async slots");
 	sync_watch_test_begin();
 	int rd[WATCHES], wr[WATCHES], fence[WATCHES];
