@@ -88,27 +88,37 @@
  }
  
  static uint32_t
-@@ -1784,6 +1801,9 @@
+@@ -1784,6 +1801,10 @@
        ac_drm_cs_chunk_fence_info_to_data(radv_amdgpu_winsys_bo(ctx->fence_bo)->bo_handle, offset, &chunk_data[i]);
     }
  
 +#ifdef __APPLE__
-+   bool has_wait_for_submit = false;
++   const char *noreply_env = getenv("MACRDNA_NOREPLY_CS");
++   const bool use_noreply = (!noreply_env || strcmp(noreply_env, "0") != 0);
 +#endif
     if (sem_info->cs_emit_wait &&
         (sem_info->wait.timeline_syncobj_count || sem_info->wait.syncobj_count || *queue_syncobj_wait)) {
        uint32_t queue_wait_syncobj = *queue_syncobj_wait ? queue_syncobj : 0;
-@@ -1791,6 +1811,9 @@
+@@ -1791,6 +1812,18 @@
        if (ctx->ws->info.has_timeline_syncobj) {
           wait_syncobj = radv_amdgpu_cs_alloc_timeline_syncobj_chunk(
              &sem_info->wait, queue_wait_syncobj, &chunks[num_chunks], AMDGPU_CHUNK_ID_SYNCOBJ_TIMELINE_WAIT);
 +#ifdef __APPLE__
-+         has_wait_for_submit = sem_info->wait.timeline_syncobj_count > 0;
++         /* vk_queue_submit() already verified VK_SYNC_WAIT_PENDING on all wait
++          * semaphores (binary and timeline) before driver_submit(), so their
++          * fences are already present in drm_syncobj. Clearing WAIT_FOR_SUBMIT
++          * lets inline-FIFO NOREPLY_CS pipeline submissions safely without sleeping. */
++         if (use_noreply && wait_syncobj) {
++            struct drm_amdgpu_cs_chunk_syncobj *waits = wait_syncobj;
++            const uint32_t nwaits = (chunks[num_chunks].length_dw * 4u) / sizeof(*waits);
++            for (uint32_t w = 0; w < nwaits; w++)
++               waits[w].flags &= ~DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT;
++         }
 +#endif
        } else {
           wait_syncobj = radv_amdgpu_cs_alloc_syncobj_chunk(&sem_info->wait, queue_wait_syncobj, &chunks[num_chunks],
                                                             AMDGPU_CHUNK_ID_SYNCOBJ_IN);
-@@ -1831,21 +1854,69 @@
+@@ -1831,21 +1864,67 @@
     chunks[num_chunks].chunk_data = (uintptr_t)&bo_list_in;
     num_chunks++;
  
@@ -130,8 +140,6 @@
 -      /* Wait 1 ms and try again. */
 -      if (r == -ENOMEM)
 -         os_time_sleep(1000);
-+   const char *noreply_env = getenv("MACRDNA_NOREPLY_CS");
-+   bool use_noreply = (!noreply_env || strcmp(noreply_env, "0") != 0) && !has_wait_for_submit;
 +   if (use_noreply) {
 +      union drm_amdgpu_cs cs;
 +      uint64_t chunk_stack[32];
