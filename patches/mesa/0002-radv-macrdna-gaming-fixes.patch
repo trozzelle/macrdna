@@ -50,18 +50,19 @@
        .multiDraw = true,
 --- a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_cs.c	2026-12-20 09:44:08.885261000 -0500
 +++ b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_cs.c	2026-12-20 09:44:24.041496707 -0500
-@@ -10,6 +10,10 @@
+@@ -10,6 +10,11 @@
  #include <pthread.h>
  #include <stdlib.h>
  #include "drm-uapi/amdgpu_drm.h"
 +#ifdef __APPLE__
 +#include <xf86drm.h>
++#include "util/u_debug.h"
 +#include "macrdna_mlg_ext.h"
 +#endif
  
  #include "tools/radv_debug.h"
  #include "util/detect_os.h"
-@@ -1583,6 +1587,18 @@
+@@ -1583,6 +1588,18 @@
  {
     struct radv_amdgpu_ctx *ctx = (struct radv_amdgpu_ctx *)rwctx;
  
@@ -80,7 +81,7 @@
     if (ctx->last_submission[ip_type][ring_index].fence.fence) {
        uint32_t expired;
        int ret = ac_drm_cs_query_fence_status(
-@@ -1596,6 +1612,7 @@
+@@ -1596,6 +1613,7 @@
     }
  
     return true;
@@ -88,26 +89,30 @@
  }
  
  static uint32_t
-@@ -1784,6 +1801,10 @@
+@@ -1784,6 +1802,12 @@
        ac_drm_cs_chunk_fence_info_to_data(radv_amdgpu_winsys_bo(ctx->fence_bo)->bo_handle, offset, &chunk_data[i]);
     }
  
 +#ifdef __APPLE__
 +   const char *noreply_env = getenv("MACRDNA_NOREPLY_CS");
-+   const bool use_noreply = (!noreply_env || strcmp(noreply_env, "0") != 0);
++   const bool submit_thread_enabled = debug_get_bool_option("MESA_VK_ENABLE_SUBMIT_THREAD", true);
++   const bool use_noreply = (!noreply_env || strcmp(noreply_env, "0") != 0) &&
++                            (submit_thread_enabled || sem_info->wait.timeline_syncobj_count == 0);
 +#endif
     if (sem_info->cs_emit_wait &&
         (sem_info->wait.timeline_syncobj_count || sem_info->wait.syncobj_count || *queue_syncobj_wait)) {
        uint32_t queue_wait_syncobj = *queue_syncobj_wait ? queue_syncobj : 0;
-@@ -1791,6 +1812,18 @@
+@@ -1791,6 +1815,20 @@
        if (ctx->ws->info.has_timeline_syncobj) {
           wait_syncobj = radv_amdgpu_cs_alloc_timeline_syncobj_chunk(
              &sem_info->wait, queue_wait_syncobj, &chunks[num_chunks], AMDGPU_CHUNK_ID_SYNCOBJ_TIMELINE_WAIT);
 +#ifdef __APPLE__
-+         /* vk_queue_submit() already verified VK_SYNC_WAIT_PENDING on all wait
-+          * semaphores (binary and timeline) before driver_submit(), so their
-+          * fences are already present in drm_syncobj. Clearing WAIT_FOR_SUBMIT
-+          * lets inline-FIFO NOREPLY_CS pipeline submissions safely without sleeping. */
++         /* Under default submit-thread mode, vk_queue_submit() already verified
++          * VK_SYNC_WAIT_PENDING on all wait semaphores before driver_submit(),
++          * and RADV's internal shader_upload_sem timeline wait is ordered ahead
++          * on the same FIFO client socket by radv_shader_dma_submit(). Clearing
++          * WAIT_FOR_SUBMIT lets inline-FIFO NOREPLY_CS pipeline submissions
++          * safely without sleeping. */
 +         if (use_noreply && wait_syncobj) {
 +            struct drm_amdgpu_cs_chunk_syncobj *waits = wait_syncobj;
 +            const uint32_t nwaits = (chunks[num_chunks].length_dw * 4u) / sizeof(*waits);
@@ -118,7 +123,7 @@
        } else {
           wait_syncobj = radv_amdgpu_cs_alloc_syncobj_chunk(&sem_info->wait, queue_wait_syncobj, &chunks[num_chunks],
                                                             AMDGPU_CHUNK_ID_SYNCOBJ_IN);
-@@ -1831,21 +1864,67 @@
+@@ -1831,21 +1869,67 @@
     chunks[num_chunks].chunk_data = (uintptr_t)&bo_list_in;
     num_chunks++;
  
