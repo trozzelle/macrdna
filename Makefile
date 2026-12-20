@@ -511,7 +511,7 @@ $(LIBDRM_MLG)/lib/libdrm_mlg.dylib: $(MLG_DRM_OBJ_DIR)/libmlg_drm.dylib $(LIBDRM
 	@mkdir -p $(LIBDRM_MLG)/lib/pkgconfig $(LIBDRM_MLG)/include/libdrm
 	cp $(MLG_DRM_OBJ_DIR)/libmlg_drm.dylib $(LIBDRM_MLG)/lib/
 	$(CC) $(MACOS_MIN_FLAG) $(MACOS_HEADERPAD_FLAG) -dynamiclib -install_name @rpath/libdrm_mlg.dylib $(LIBDRM_MLG_OBJS) \
-		-L$(LIBDRM_MLG)/lib -Wl,-reexport-lmlg_drm -Wl,-rpath,@loader_path -framework CoreGraphics \
+		-L$(LIBDRM_MLG)/lib -lmlg_drm -Wl,-rpath,@loader_path -framework CoreGraphics \
 		-o $@
 	cp $(MLG_BUILD_DIR)/libmlg_drm/libdrm/include/xf86drm.h $(LIBDRM_MLG)/include/
 	cp $(MLG_BUILD_DIR)/libmlg_drm/libdrm/include/xf86drmMode.h $(LIBDRM_MLG)/include/
@@ -520,9 +520,9 @@ $(LIBDRM_MLG)/lib/libdrm_mlg.dylib: $(MLG_DRM_OBJ_DIR)/libmlg_drm.dylib $(LIBDRM
 	cp $(MLG_BUILD_DIR)/libmlg_drm/include/mlg_drm.h $(LIBDRM_MLG)/include/
 	cp src/macrdna_mlg_ext.h $(LIBDRM_MLG)/include/
 	@root=$$(cd $(LIBDRM_MLG) && pwd); \
-	printf 'prefix=%s\nlibdir=$${prefix}/lib\nincludedir=$${prefix}/include\n\nName: libdrm\nDescription: libdrm for macrdna (libmlg_drm over macrdnad)\nVersion: $(LIBDRM_MLG_VERSION)\nLibs: -L$${libdir} -ldrm_mlg\nCflags: -I$${includedir} -I$${includedir}/libdrm\n' "$$root" \
+	printf 'prefix=%s\nlibdir=$${prefix}/lib\nincludedir=$${prefix}/include\n\nName: libdrm\nDescription: libdrm for macrdna (libmlg_drm over macrdnad)\nVersion: $(LIBDRM_MLG_VERSION)\nLibs: -L$${libdir} -ldrm_mlg -lmlg_drm\nCflags: -I$${includedir} -I$${includedir}/libdrm\n' "$$root" \
 		> $(LIBDRM_MLG)/lib/pkgconfig/libdrm.pc; \
-	printf 'prefix=%s\nlibdir=$${prefix}/lib\nincludedir=$${prefix}/include\n\nName: libdrm_amdgpu\nDescription: libdrm_amdgpu for macrdna (libmlg_drm over macrdnad)\nVersion: $(LIBDRM_MLG_VERSION)\nRequires: libdrm\nLibs: -L$${libdir} -ldrm_mlg\nCflags: -I$${includedir} -I$${includedir}/libdrm\n' "$$root" \
+	printf 'prefix=%s\nlibdir=$${prefix}/lib\nincludedir=$${prefix}/include\n\nName: libdrm_amdgpu\nDescription: libdrm_amdgpu for macrdna (libmlg_drm over macrdnad)\nVersion: $(LIBDRM_MLG_VERSION)\nRequires: libdrm\nLibs: -L$${libdir} -ldrm_mlg -lmlg_drm\nCflags: -I$${includedir} -I$${includedir}/libdrm\n' "$$root" \
 		> $(LIBDRM_MLG)/lib/pkgconfig/libdrm_amdgpu.pc
 	@echo "Built $@ + pkg-config ($(LIBDRM_MLG))"
 
