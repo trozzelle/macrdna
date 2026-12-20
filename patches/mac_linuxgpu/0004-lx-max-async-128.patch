@@ -1,0 +1,12 @@
+--- a/linuxu/headers/rt/lx_abi.h
++++ b/linuxu/headers/rt/lx_abi.h
+@@ -274,7 +274,7 @@
+ /* Async calls in flight per client (LX_IOCTL_ASYNC and LX_CALL_ASYNC);
+  * beyond it a call is -EAGAIN. A call counts until its completion is sent
+  * with its result inline, or until LX_RESULT fetches it. The client library
+  * keeps its own calls within it. */
+-#define MLG_LX_MAX_ASYNC	16u
++#define MLG_LX_MAX_ASYNC	128u
+ 
+ /* The Linux errno values the transport itself reports, spelled out so a
+  * client build does not pick up its own platform's numbers. */

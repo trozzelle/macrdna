@@ -684,22 +684,22 @@ MLG_CLIENT_ASAN_CFLAGS := $(ASAN_CFLAGS) $(MLG_CLIENT_TEST_FLAGS)
 GAMING_DRM_ASAN_SRCS := tests/test_macrdna_gaming_drm.c \
 	src/macrdnad_gaming.c src/macrdna_slab_pool.c $(MLG_CLIENT_TEST_SRCS)
 
-$(ASAN_DIR)/test_macrdna_gaming_drm: $(GAMING_DRM_ASAN_SRCS) src/macrdnad_gaming.h src/macrdna_slab_pool.h $(MLG_CLIENT_TEST_HDRS) | $(MLG_LINUX_READY)
+$(ASAN_DIR)/test_macrdna_gaming_drm: $(GAMING_DRM_ASAN_SRCS) src/macrdnad_gaming.h src/macrdna_slab_pool.h $(MLG_CLIENT_TEST_HDRS) | $(MLG_LINUX_READY) $(if $(MLG_PATCHES),$(MLG_STAGE_READY),)
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(MLG_CLIENT_ASAN_CFLAGS) $(GAMING_DRM_ASAN_SRCS) -lpthread -o $@
 
-$(ASAN_DIR)/test_macrdna_fault_journal: tests/test_macrdna_fault_journal.c src/macrdna_fault_journal.c src/macrdna_fault_journal.h $(MLG_CLIENT_TEST_HDRS) | $(MLG_LINUX_READY)
+$(ASAN_DIR)/test_macrdna_fault_journal: tests/test_macrdna_fault_journal.c src/macrdna_fault_journal.c src/macrdna_fault_journal.h $(MLG_CLIENT_TEST_HDRS) | $(MLG_LINUX_READY) $(if $(MLG_PATCHES),$(MLG_STAGE_READY),)
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(MLG_CLIENT_ASAN_CFLAGS) tests/test_macrdna_fault_journal.c src/macrdna_fault_journal.c -lpthread -o $@
 
 # Client mmap suite: 16 KiB lengths and addresses through libmlg_drm and the macrdna transport, against a
 # mock macrdnad on a private socket.
-$(ASAN_DIR)/test_macrdna_client_mmap: tests/test_macrdna_client_mmap.c $(MLG_CLIENT_TEST_SRCS) $(MLG_CLIENT_TEST_HDRS) | $(MLG_LINUX_READY)
+$(ASAN_DIR)/test_macrdna_client_mmap: tests/test_macrdna_client_mmap.c $(MLG_CLIENT_TEST_SRCS) $(MLG_CLIENT_TEST_HDRS) | $(MLG_LINUX_READY) $(if $(MLG_PATCHES),$(MLG_STAGE_READY),)
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(MLG_CLIENT_ASAN_CFLAGS) tests/test_macrdna_client_mmap.c $(MLG_CLIENT_TEST_SRCS) -lpthread -o $@
 
 # Fire-and-forget CS pipelining & error-latching suite over socketpair/Unix socket.
-$(ASAN_DIR)/test_macrdna_cs_batch: tests/test_macrdna_cs_batch.c $(MLG_CLIENT_TEST_SRCS) $(MLG_CLIENT_TEST_HDRS) | $(MLG_LINUX_READY)
+$(ASAN_DIR)/test_macrdna_cs_batch: tests/test_macrdna_cs_batch.c $(MLG_CLIENT_TEST_SRCS) $(MLG_CLIENT_TEST_HDRS) | $(MLG_LINUX_READY) $(if $(MLG_PATCHES),$(MLG_STAGE_READY),)
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(MLG_CLIENT_ASAN_CFLAGS) tests/test_macrdna_cs_batch.c $(MLG_CLIENT_TEST_SRCS) -lpthread -o $@
 

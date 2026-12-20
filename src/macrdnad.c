@@ -519,25 +519,32 @@ static void on_lx_ioctl_done(void *vctx, uint64_t token, int64_t result,
 			     const void *rbuf, size_t reply_bytes)
 {
 	struct async_op_ctx *ctx = (struct async_op_ctx *)vctx;
+	uint8_t stack_buf[4096];
 	uint8_t *kept_buf = NULL;
 	const void *out_ptr = rbuf;
 	size_t out_len = reply_bytes;
 
 	if (!rbuf && reply_bytes > 0) {
-		kept_buf = (uint8_t *)malloc(reply_bytes);
-		if (!kept_buf) {
+		uint8_t *dst = NULL;
+		if (reply_bytes <= sizeof(stack_buf)) {
+			dst = stack_buf;
+		} else {
+			kept_buf = (uint8_t *)malloc(reply_bytes);
+			dst = kept_buf;
+		}
+		if (!dst) {
 			(void)macrdna_peer_reply_simple(ctx->peer, ctx->op, ctx->req_id, -MACRDNA_LX_ENOMEM, NULL, 0);
 			free(ctx);
 			return;
 		}
-		int r = rt_lx_result(ctx->lx, token, kept_buf, reply_bytes, &out_len, &result);
+		int r = rt_lx_result(ctx->lx, token, dst, reply_bytes, &out_len, &result);
 		if (r != 0) {
 			free(kept_buf);
 			(void)macrdna_peer_reply_simple(ctx->peer, ctx->op, ctx->req_id, r, NULL, 0);
 			free(ctx);
 			return;
 		}
-		out_ptr = kept_buf;
+		out_ptr = dst;
 	}
 
 	if (out_len > MACRDNA_MAX_PAYLOAD_BYTES - sizeof(struct macrdna_lx_ioctl_resp)) {
@@ -555,8 +562,9 @@ static void on_lx_ioctl_done(void *vctx, uint64_t token, int64_t result,
 	}
 
 	if (result == 0 && ctx->gaming_info.query != 0 && out_ptr && out_len > 0) {
-		/* The transport owns rbuf: clamp a private copy. */
-		if (!kept_buf) {
+		/* The transport owns rbuf: clamp a private writable copy. */
+		uint8_t *clamp_buf = (out_ptr == stack_buf) ? stack_buf : kept_buf;
+		if (!clamp_buf) {
 			kept_buf = (uint8_t *)malloc(out_len);
 			if (!kept_buf) {
 				(void)macrdna_peer_reply_simple(ctx->peer, ctx->op, ctx->req_id,
@@ -565,11 +573,12 @@ static void on_lx_ioctl_done(void *vctx, uint64_t token, int64_t result,
 				return;
 			}
 			memcpy(kept_buf, out_ptr, out_len);
+			clamp_buf = kept_buf;
 			out_ptr = kept_buf;
 		}
 		struct macrdna_bridge_stats bst;
 		macrdna_bridge_get_stats(&bst);
-		(void)macrdnad_gaming_clamp_info_reply(&ctx->gaming_info, kept_buf, out_len,
+		(void)macrdnad_gaming_clamp_info_reply(&ctx->gaming_info, clamp_buf, out_len,
 						       g_dart_ceiling_bytes, bst.dart_used_bytes);
 	}
 
