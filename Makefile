@@ -30,9 +30,13 @@ BUILD_ID_FLAG := -DMACRDNA_VERSION=\"$(MACRDNA_VERSION)\" -DMACRDNA_VERSION_STRI
 MACRDNA_VERSION_STAMP := build/version.stamp
 
 MLG_DIR ?= third_party/mac_linuxgpu
+MLG_PATCHES := $(sort $(wildcard patches/mac_linuxgpu/*.patch))
+MLG_STAGE_DIR := build/mac_linuxgpu-src
+MLG_BUILD_DIR := $(if $(MLG_PATCHES),$(MLG_STAGE_DIR),$(MLG_DIR))
 LINUX_DIR := $(MLG_DIR)/third_party/linux
-MLG_LIB := $(MLG_DIR)/build-macrdna/libmacamgdu-macrdna.a
+MLG_LIB := $(MLG_BUILD_DIR)/build-macrdna/libmacamgdu-macrdna.a
 MLG_LINUX_READY := $(MLG_DIR)/build-macrdna/.mlg-linux-ready
+MLG_STAGE_READY := $(MLG_STAGE_DIR)/.patch-stamp
 MLG_INC := $(MLG_DIR)/linuxu/headers
 HSA_INC := $(MLG_DIR)/hsa/third_party/hsa/include
 HSA_PUB := $(MLG_DIR)/hsa/include
@@ -175,8 +179,11 @@ $(MLG_FETCHED_SRCS): | $(MLG_DIR)/Makefile
 $(MLG_LINUX_UAPI_SRCS): | $(MLG_LINUX_READY)
 	@test -f $@
 
-$(MLG_LIB): $(MLG_DIR)/Makefile mk/macrdna_lib.mk | $(MLG_LINUX_READY)
-	$(MAKE) -C $(MLG_DIR) -f $(abspath mk/macrdna_lib.mk) CC="$(CC)" MACOS_MIN_VERSION=$(MACOS_MIN_VERSION) $(if $(filter -j%,$(MAKEFLAGS))$(findstring --jobserver,$(MAKEFLAGS)),,-j $$(sysctl -n hw.ncpu)) lib-macrdna
+$(MLG_STAGE_READY): $(MLG_LINUX_READY) $(MLG_PATCHES) scripts/stage-mac-linuxgpu.sh FORCE
+	@bash scripts/stage-mac-linuxgpu.sh "$(MLG_DIR)" "$(MLG_STAGE_DIR)" patches/mac_linuxgpu
+
+$(MLG_LIB): $(MLG_DIR)/Makefile mk/macrdna_lib.mk $(if $(MLG_PATCHES),$(MLG_STAGE_READY),) | $(MLG_LINUX_READY)
+	$(MAKE) -C $(MLG_BUILD_DIR) -f $(abspath mk/macrdna_lib.mk) CC="$(CC)" MACOS_MIN_VERSION=$(MACOS_MIN_VERSION) $(if $(filter -j%,$(MAKEFLAGS))$(findstring --jobserver,$(MAKEFLAGS)),,-j $$(sysctl -n hw.ncpu)) lib-macrdna
 
 $(MACRDNA_VERSION_STAMP): FORCE
 	@mkdir -p $(dir $@)

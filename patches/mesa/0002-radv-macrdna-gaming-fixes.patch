@@ -15,6 +15,15 @@
      * If you submit multiple session contexts in the same IB sequence the
 --- a/src/amd/vulkan/radv_physical_device.c
 +++ b/src/amd/vulkan/radv_physical_device.c
+@@ -47,7 +47,7 @@
+ #include <llvm-c/TargetMachine.h>
+ #endif
+ 
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__APPLE__)
+ #define RADV_SUPPORT_CALIBRATED_TIMESTAMPS 0
+ #else
+ #define RADV_SUPPORT_CALIBRATED_TIMESTAMPS 1
 @@ -894,7 +894,11 @@ radv_physical_device_get_supported_extensions(const struct radv_physical_device
        .EXT_legacy_vertex_attributes = !pdev->use_llvm,
        .EXT_line_rasterization = true,
