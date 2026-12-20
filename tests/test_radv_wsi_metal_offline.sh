@@ -41,13 +41,16 @@ if grep -q 'libmacrdna_wsi_metal' <<<"$rad_deps"; then
 fi
 
 # 1b. Verify macrdna_mirror core is statically linked in every slice of libvulkan_radeon.dylib
-#     and patch 0004-radv-macrdna-vram-mirror-core.patch is present.
+#     and patches 0004 and 0005 are present.
 MIRROR_PATCH="$ROOT/patches/mesa/0004-radv-macrdna-vram-mirror-core.patch"
+EDB_MIRROR_PATCH="$ROOT/patches/mesa/0005-radv-macrdna-edb-mirror.patch"
 [[ -f "$MIRROR_PATCH" ]] || { echo "FAIL: missing $MIRROR_PATCH" >&2; exit 1; }
+[[ -f "$EDB_MIRROR_PATCH" ]] || { echo "FAIL: missing $EDB_MIRROR_PATCH" >&2; exit 1; }
 for slice_arch in $(lipo -archs "$RAD_LIB"); do
   rad_syms="$(nm -arch "$slice_arch" -U "$RAD_LIB")"
   for sym in _macrdna_mirror_bo_create _macrdna_mirror_bo_destroy \
-             _macrdna_mirror_mark_dirty _macrdna_mirror_collect_writer_spans; do
+             _macrdna_mirror_mark_dirty _macrdna_mirror_collect_writer_spans \
+             _macrdna_mirror_scan_diff_spans; do
     grep -qE "[[:space:]]${sym}\$" <<<"$rad_syms" ||
       { echo "FAIL: missing symbol $sym ($slice_arch) in $RAD_LIB" >&2; exit 1; }
   done

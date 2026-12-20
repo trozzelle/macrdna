@@ -375,7 +375,7 @@ verify_slice() {
   u=$(nm -arch "$slice_arch" -mu "$lib" | grep 'dynamically looked up' | grep -v ' weak ' || true)
   [[ -z "$u" ]] || { echo "$u" >&2; die "libvulkan_radeon.dylib ($slice_arch) has unresolved symbols"; }
   f=$(otool -arch "$slice_arch" -L "$lib" | sed -n '3,$p' | sed -E 's/^[[:space:]]+//; s/ \(compatibility version .*$//' | \
-    grep -v -e '^/usr/lib/' -e '^/System/' -e '^@rpath/libvulkan_radeon' -e '^@rpath/libdrm_mlg.dylib' || true)
+    grep -v -e '^/usr/lib/' -e '^/System/' -e '^@rpath/libvulkan_radeon' -e '^@rpath/libdrm_mlg.dylib' -e '^@rpath/libmlg_drm.dylib' || true)
   [[ -z "$f" ]] || { echo "$f" >&2; die "libvulkan_radeon.dylib ($slice_arch) links foreign libraries"; }
 }
 verify_slice arm64
