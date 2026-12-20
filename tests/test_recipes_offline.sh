@@ -2159,14 +2159,44 @@ try:
     diag_sample = (
         "[macrdnad] diagnostics: version=0.1.0 build=abc1234 uptime_ms=5000\n"
         "[macrdnad]   dart: used=1024 KiB ceiling=2097152 KiB pool=3145728 KiB peak=2048 KiB allocs=10 frees=2\n"
-        "[macrdnad]   bar0_traps: reads=4 writes=8 irq_ticks=100 irq_handled=5\n"
-        "[macrdnad]   clients: total=1 active=1\n"
-        f"[macrdnad]   client pid={pid} (FactoryGame) gpu=1 ioctls=42 cs=9 age_ms=1200\n"
+        "[macrdnad]   bar0_traps: reads=4 writes=8 irq_ticks=100 irq_handled=5 vm_faults=3\n"
+        "[macrdnad]   clients: total=3 active=3\n"
+        f"[macrdnad]   client pid={pid} (FactoryGame) gpu=1 pasids=11,12 ioctls=42 cs=9 age_ms=1200\n"
+        "[macrdnad]   client pid=99 (explorer.exe) gpu=1 pasids=none ioctls=5 cs=0 age_ms=2000\n"
+        "[macrdnad]   client pid=100 (helper) gpu=0 pasids= ioctls=1 cs=0 age_ms=50\n"
     )
     parsed = c.parse_diag(diag_sample)
     assert parsed["build"] == "abc1234"
     assert parsed["dart"]["allocs"] == 10 and parsed["bar0_traps"]["writes"] == 8
-    assert parsed["clients"] == [(pid, "FactoryGame", True, 42, 9, 1200)]
+    assert parsed["bar0_traps"]["vm_faults"] == 3, parsed["bar0_traps"]
+    assert parsed["clients"] == [
+        (pid, "FactoryGame", True, 42, 9, 1200),
+        (99, "explorer.exe", True, 5, 0, 2000),
+        (100, "helper", False, 1, 0, 50),
+    ]
+    diag_legacy = (
+        "[macrdnad] diagnostics: version=0.1.0 build=abc1234 uptime_ms=5000\n"
+        "[macrdnad]   dart: used=1024 KiB ceiling=2097152 KiB pool=3145728 KiB peak=2048 KiB allocs=10 frees=2\n"
+        "[macrdnad]   bar0_traps: reads=4 writes=8 irq_ticks=100 irq_handled=5\n"
+        "[macrdnad]   clients: total=1 active=1\n"
+        f"[macrdnad]   client pid={pid} (FactoryGame) gpu=1 ioctls=42 cs=9 age_ms=1200\n"
+    )
+    parsed_legacy = c.parse_diag(diag_legacy)
+    assert parsed_legacy["bar0_traps"]["vm_faults"] == 0, parsed_legacy["bar0_traps"]
+    assert parsed_legacy["clients"] == [(pid, "FactoryGame", True, 42, 9, 1200)]
+
+    diag_truncated = (
+        "[macrdnad] diagnostics: version=0.1.0 build=abc1234 uptime_ms=5000\n"
+        "[macrdnad]   dart: used=1024 KiB ceiling=2097152 KiB pool=3145728 KiB peak=2048 KiB allocs=10 frees=2\n"
+        "[macrdnad]   bar0_traps: reads=4 writes=8 irq_ticks=100 irq_handled=5 vm_faults=0\n"
+        "[macrdnad]   clients: total=2 active=2\n"
+        f"[macrdnad]   client pid={pid} (FactoryGame) gpu=1 pasids=11 ioctls=42 cs=9 age_ms=1200\n"
+    )
+    try:
+        c.parse_diag(diag_truncated)
+        raise AssertionError("expected RuntimeError on truncated client rows")
+    except RuntimeError as exc:
+        assert "client" in str(exc).lower(), exc
     print("SHM_AND_DIAG_OK")
 finally:
     subprocess.run([helper, "unlink", str(pid)], check=False)

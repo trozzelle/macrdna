@@ -37,11 +37,12 @@ DART_RE = re.compile(
 )
 BAR0_RE = re.compile(
     r"\[macrdnad\]\s+bar0_traps:\s+reads=(\d+)\s+writes=(\d+)\s+"
-    r"irq_ticks=(\d+)\s+irq_handled=(\d+)"
+    r"irq_ticks=(\d+)\s+irq_handled=(\d+)(?:\s+vm_faults=(\d+))?"
 )
 CLIENTS_HDR_RE = re.compile(r"\[macrdnad\]\s+clients:\s+total=(\d+)\s+active=(\d+)")
 CLIENT_RE = re.compile(
     r"\[macrdnad\]\s+client\s+pid=(-?\d+)\s+\(([^)]*)\)\s+gpu=(\d+)\s+"
+    r"(?:pasids=\S*\s+)?"
     r"ioctls=(\d+)\s+cs=(\d+)\s+age_ms=(\d+)"
 )
 
@@ -250,11 +251,19 @@ def parse_diag(text):
     if not dm or not bm:
         raise RuntimeError("daemon diagnostics dart or bar0_traps line is missing")
     dart_vals = [int(x) for x in dm.groups()]
-    bar0_vals = [int(x) for x in bm.groups()]
+    bar0_reads, bar0_writes, irq_ticks, irq_handled, vm_faults = bm.groups()
     clients = [
         (int(pid), comm, bool(int(gpu)), int(ioctls), int(cs), int(age_ms))
         for pid, comm, gpu, ioctls, cs, age_ms in CLIENT_RE.findall(block)
     ]
+    cm = CLIENTS_HDR_RE.search(block)
+    if cm is not None:
+        expected_active = int(cm.group(2))
+        if len(clients) != expected_active:
+            raise RuntimeError(
+                f"daemon diagnostics client row count mismatch "
+                f"(active={expected_active}, parsed={len(clients)})"
+            )
     return {
         "version": hm.group(1),
         "build": hm.group(2),
@@ -268,10 +277,11 @@ def parse_diag(text):
             "frees": dart_vals[5],
         },
         "bar0_traps": {
-            "reads": bar0_vals[0],
-            "writes": bar0_vals[1],
-            "irq_ticks": bar0_vals[2],
-            "irq_handled": bar0_vals[3],
+            "reads": int(bar0_reads),
+            "writes": int(bar0_writes),
+            "irq_ticks": int(irq_ticks),
+            "irq_handled": int(irq_handled),
+            "vm_faults": int(vm_faults) if vm_faults is not None else 0,
         },
         "clients": clients,
     }
