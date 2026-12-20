@@ -1026,13 +1026,51 @@ else
   echo "    SKIP: build/macrdna not built (run: make macrdna)"
 fi
 
-# 12. Repository hygiene for the installer, packaging, and documentation files
-echo "  [12/12] checking installer, packaging, and docs for stray branding or local paths"
+# 12. scripts/stage-mac-linuxgpu.sh (APFS-clone staging, patch apply, idempotence, revert)
+echo "  [12/13] testing scripts/stage-mac-linuxgpu.sh (patch staging and upstream isolation)"
+STAGE_UPSTREAM="$TMP_ROOT/mlg_upstream"
+STAGE_OUT="$TMP_ROOT/mlg_stage"
+STAGE_PATCHES="$TMP_ROOT/mlg_patches"
+mkdir -p "$STAGE_UPSTREAM/third_party/linux/drivers/gpu/drm/amd" "$STAGE_PATCHES"
+printf 'all:\n\t@true\n' > "$STAGE_UPSTREAM/Makefile"
+printf 'line1\norig\nline3\n' > "$STAGE_UPSTREAM/third_party/linux/drivers/gpu/drm/amd/sample.c"
+cat > "$STAGE_PATCHES/0001-sample.patch" <<'PEOF'
+--- a/third_party/linux/drivers/gpu/drm/amd/sample.c
++++ b/third_party/linux/drivers/gpu/drm/amd/sample.c
+@@ -1,3 +1,3 @@
+ line1
+-orig
++patched
+ line3
+PEOF
+bash "$ROOT/scripts/stage-mac-linuxgpu.sh" "$STAGE_UPSTREAM" "$STAGE_OUT" "$STAGE_PATCHES" >/dev/null
+grep -qx 'patched' "$STAGE_OUT/third_party/linux/drivers/gpu/drm/amd/sample.c" ||
+  fail "stage-mac-linuxgpu.sh did not apply patch to staged tree"
+grep -qx 'orig' "$STAGE_UPSTREAM/third_party/linux/drivers/gpu/drm/amd/sample.c" ||
+  fail "stage-mac-linuxgpu.sh mutated upstream tree"
+[[ -f "$STAGE_OUT/build/setup/bootstrap-.mk" ]] ||
+  fail "stage-mac-linuxgpu.sh missing bootstrap-.mk sentinel"
+STAMP_BEFORE="$(cat "$STAGE_OUT/.patch-stamp")"
+mkdir -p "$STAGE_OUT/build-macrdna"
+printf 'cached\n' > "$STAGE_OUT/build-macrdna/sentinel.o"
+bash "$ROOT/scripts/stage-mac-linuxgpu.sh" "$STAGE_UPSTREAM" "$STAGE_OUT" "$STAGE_PATCHES" >/dev/null
+[[ "$(cat "$STAGE_OUT/.patch-stamp")" == "$STAMP_BEFORE" ]] ||
+  fail "stage-mac-linuxgpu.sh stamp changed on idempotent re-run"
+rm -f "$STAGE_PATCHES/0001-sample.patch"
+bash "$ROOT/scripts/stage-mac-linuxgpu.sh" "$STAGE_UPSTREAM" "$STAGE_OUT" "$STAGE_PATCHES" >/dev/null
+grep -qx 'orig' "$STAGE_OUT/third_party/linux/drivers/gpu/drm/amd/sample.c" ||
+  fail "stage-mac-linuxgpu.sh did not revert removed patch"
+[[ -f "$STAGE_OUT/build-macrdna/sentinel.o" ]] ||
+  fail "stage-mac-linuxgpu.sh did not preserve build-macrdna cache across restage"
+
+# 13. Repository hygiene for the installer, packaging, and documentation files
+echo "  [13/13] checking installer, packaging, and docs for stray branding or local paths"
 LEGACY="cin""der"
 hygiene_files=(
   "$ROOT/install.sh"
   "$ROOT/scripts/install-release.sh" "$ROOT/scripts/sign-release.sh" "$ROOT/scripts/build-pkg.sh"
   "$ROOT/scripts/render-homebrew-formula.sh" "$ROOT/scripts/macrdna-service.sh"
+  "$ROOT/scripts/stage-mac-linuxgpu.sh"
   "$ROOT/packaging/macos/com.macrdna.macrdnad.plist.in" "$ROOT/packaging/macos/entitlements.plist"
   "$ROOT/packaging/macos/pkg/distribution.xml.in" "$ROOT/packaging/macos/pkg/welcome.html.in" "$ROOT/packaging/macos/pkg/conclusion.html.in"
   "$ROOT/packaging/homebrew/macrdna.rb.in"
