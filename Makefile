@@ -355,6 +355,10 @@ build/macrdnad_gaming.o: src/macrdnad_gaming.c src/macrdnad_gaming.h src/macrdna
 	@mkdir -p build
 	$(CC) $(MOD_CFLAGS) $(DEPFLAGS) -c src/macrdnad_gaming.c -o $@
 
+build/macrdna_fault_journal.o: src/macrdna_fault_journal.c src/macrdna_fault_journal.h
+	@mkdir -p build
+	$(CC) $(MOD_CFLAGS) $(DEPFLAGS) -c src/macrdna_fault_journal.c -o $@
+
 build/macrdnad_display.o: src/macrdnad_display.c src/macrdnad_display.h src/macrdna_wire.h
 	@mkdir -p build
 	$(CC) $(MOD_CFLAGS) $(DEPFLAGS) -c src/macrdnad_display.c -o $@
@@ -371,14 +375,14 @@ build/macrdnad_hsa.o: src/macrdnad_hsa.cpp src/macrdnad_hsa.h src/macrdnad_devic
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) $(DEPFLAGS) -c src/macrdnad_hsa.cpp -o $@
 
-build/macrdnad.o: src/macrdnad.c src/macrdna_gpu_host.h src/macrdna_kfd_sysfs.h src/macrdna_recovery_gate.h src/macrdna_slab_pool.h src/macrdna_wire.h src/macrdnad_device.h src/macrdnad_display.h src/macrdnad_gaming.h src/macrdnad_hsa.h src/macrdna_power_config.h src/macrdnad_power.h src/tinygpu_bridge.h $(MACRDNA_VERSION_STAMP) | $(MLG_DIR)/Makefile $(if $(MLG_PATCHES),$(MLG_STAGE_READY),)
+build/macrdnad.o: src/macrdnad.c src/macrdna_fault_journal.h src/macrdna_gpu_host.h src/macrdna_kfd_sysfs.h src/macrdna_recovery_gate.h src/macrdna_slab_pool.h src/macrdna_wire.h src/macrdnad_device.h src/macrdnad_display.h src/macrdnad_gaming.h src/macrdnad_hsa.h src/macrdna_power_config.h src/macrdnad_power.h src/tinygpu_bridge.h $(MACRDNA_VERSION_STAMP) | $(MLG_DIR)/Makefile $(if $(MLG_PATCHES),$(MLG_STAGE_READY),)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(BUILD_ID_FLAG) $(DEPFLAGS) -c src/macrdnad.c -o $@
 
 # Core daemon, probe, and stat binaries
-build/macrdnad: build/macrdnad.o build/macrdna_power_config.o build/macrdnad_power.o build/macrdnad_power_hw.o build/macrdnad_display.o build/macrdnad_display_hw.o build/macrdnad_gaming.o build/macrdnad_device.o build/macrdnad_hsa.o build/macrdna_gpu_host.o build/macrdna_recovery_gate.o build/macrdna_firmware.o build/macrdna_kfd_sysfs.o build/macrdna_wire.o build/macrdna_bar_trap.o build/macrdna_slab_pool.o build/tinygpu_select.o build/tinygpu_bridge.o $(MLG_LIB)
+build/macrdnad: build/macrdnad.o build/macrdna_fault_journal.o build/macrdna_power_config.o build/macrdnad_power.o build/macrdnad_power_hw.o build/macrdnad_display.o build/macrdnad_display_hw.o build/macrdnad_gaming.o build/macrdnad_device.o build/macrdnad_hsa.o build/macrdna_gpu_host.o build/macrdna_recovery_gate.o build/macrdna_firmware.o build/macrdna_kfd_sysfs.o build/macrdna_wire.o build/macrdna_bar_trap.o build/macrdna_slab_pool.o build/tinygpu_select.o build/tinygpu_bridge.o $(MLG_LIB)
 	@mkdir -p build
-	$(CXX) $(MACOS_MIN_FLAG) $(MACOS_HEADERPAD_FLAG) build/macrdnad.o build/macrdna_power_config.o build/macrdnad_power.o build/macrdnad_power_hw.o build/macrdnad_display.o build/macrdnad_display_hw.o build/macrdnad_gaming.o build/macrdnad_device.o build/macrdnad_hsa.o build/macrdna_gpu_host.o build/macrdna_recovery_gate.o build/macrdna_firmware.o build/macrdna_kfd_sysfs.o build/macrdna_wire.o build/macrdna_bar_trap.o build/macrdna_slab_pool.o build/tinygpu_select.o build/tinygpu_bridge.o $(MLG_LIB) $(LDFLAGS) -o $@
+	$(CXX) $(MACOS_MIN_FLAG) $(MACOS_HEADERPAD_FLAG) build/macrdnad.o build/macrdna_fault_journal.o build/macrdna_power_config.o build/macrdnad_power.o build/macrdnad_power_hw.o build/macrdnad_display.o build/macrdnad_display_hw.o build/macrdnad_gaming.o build/macrdnad_device.o build/macrdnad_hsa.o build/macrdna_gpu_host.o build/macrdna_recovery_gate.o build/macrdna_firmware.o build/macrdna_kfd_sysfs.o build/macrdna_wire.o build/macrdna_bar_trap.o build/macrdna_slab_pool.o build/tinygpu_select.o build/tinygpu_bridge.o $(MLG_LIB) $(LDFLAGS) -o $@
 	@echo "Built $@"
 
 build/macrdna-probe: src/macrdna_probe.c src/macrdna_gpu_host.h src/tinygpu_bridge.h build/macrdna_gpu_host.o build/macrdna_recovery_gate.o build/macrdna_firmware.o build/tinygpu_select.o build/tinygpu_bridge.o build/macrdna_slab_pool.o build/macrdna_bar_trap.o $(MLG_LIB)
@@ -684,6 +688,10 @@ $(ASAN_DIR)/test_macrdna_gaming_drm: $(GAMING_DRM_ASAN_SRCS) src/macrdnad_gaming
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(MLG_CLIENT_ASAN_CFLAGS) $(GAMING_DRM_ASAN_SRCS) -lpthread -o $@
 
+$(ASAN_DIR)/test_macrdna_fault_journal: tests/test_macrdna_fault_journal.c src/macrdna_fault_journal.c src/macrdna_fault_journal.h $(MLG_CLIENT_TEST_HDRS) | $(MLG_LINUX_READY)
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(MLG_CLIENT_ASAN_CFLAGS) tests/test_macrdna_fault_journal.c src/macrdna_fault_journal.c -lpthread -o $@
+
 # Client mmap suite: 16 KiB lengths and addresses through libmlg_drm and the macrdna transport, against a
 # mock macrdnad on a private socket.
 $(ASAN_DIR)/test_macrdna_client_mmap: tests/test_macrdna_client_mmap.c $(MLG_CLIENT_TEST_SRCS) $(MLG_CLIENT_TEST_HDRS) | $(MLG_LINUX_READY)
@@ -894,6 +902,7 @@ ASAN_TEST_BINS := \
 	$(ASAN_DIR)/test_tinygpu_bridge_select \
 	$(ASAN_DIR)/test_macrdna_power \
 	$(ASAN_DIR)/test_macrdna_gaming_drm \
+	$(ASAN_DIR)/test_macrdna_fault_journal \
 	$(ASAN_DIR)/test_macrdna_client_mmap \
 	$(ASAN_DIR)/test_macrdna_cs_batch \
 	$(ASAN_DIR)/test_macrdna_display_wire \
