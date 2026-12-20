@@ -174,10 +174,9 @@ char g_stats_name[32];
 
 void stats_note_presented(void)
 {
-	const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-
 	pthread_mutex_lock(&g_stats_publish_mu);
 	if (macrdna_wsi_shm_stats *s = g_stats_shm) {
+		const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 		const uint64_t head = __atomic_load_n(&s->ring_head, __ATOMIC_RELAXED);
 		__atomic_store_n(&s->present_ns[head % MACRDNA_WSI_SHM_RING_LEN], now,
 				 __ATOMIC_RELAXED);

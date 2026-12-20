@@ -545,7 +545,7 @@ build/test_macrdna_hip: src/test_macrdna_hip.c
 	@mkdir -p build
 	$(CC) $(MOD_CFLAGS) src/test_macrdna_hip.c -o $@
 
-$(WSI_METAL_OUT_DIR)/macrdna_wsi_metal.o: $(WSI_METAL_SRC_DIR)/macrdna_wsi_metal.mm $(WSI_METAL_SRC_DIR)/macrdna_wsi_metal.h src/macrdna_metal.h src/macrdna_metal_ring.h
+$(WSI_METAL_OUT_DIR)/macrdna_wsi_metal.o: $(WSI_METAL_SRC_DIR)/macrdna_wsi_metal.mm $(WSI_METAL_SRC_DIR)/macrdna_wsi_metal.h $(WSI_METAL_SRC_DIR)/macrdna_wsi_shm.h src/macrdna_metal.h src/macrdna_metal_ring.h
 	@mkdir -p $(WSI_METAL_OUT_DIR)
 	$(CXX) $(MACOS_MIN_FLAG) -ObjC++ -fno-objc-arc -std=c++20 -Wall -Wextra -Werror -fPIC -O2 -g -Isrc -I$(WSI_METAL_SRC_DIR) -c $(WSI_METAL_SRC_DIR)/macrdna_wsi_metal.mm -o $@
 
@@ -687,7 +687,7 @@ $(ASAN_DIR)/test_macrdna_metal_adapters: tests/test_macrdna_metal_adapters.c $(A
 	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_metal_adapters.c -L$(ASAN_DIR) -lmacrdna_metal \
 		-Wl,-rpath,@executable_path -lpthread -o $@
 
-$(ASAN_DIR)/macrdna_wsi_metal.o: $(WSI_METAL_SRC_DIR)/macrdna_wsi_metal.mm $(WSI_METAL_SRC_DIR)/macrdna_wsi_metal.h src/macrdna_metal.h src/macrdna_metal_ring.h
+$(ASAN_DIR)/macrdna_wsi_metal.o: $(WSI_METAL_SRC_DIR)/macrdna_wsi_metal.mm $(WSI_METAL_SRC_DIR)/macrdna_wsi_metal.h $(WSI_METAL_SRC_DIR)/macrdna_wsi_shm.h src/macrdna_metal.h src/macrdna_metal_ring.h
 	@mkdir -p $(ASAN_DIR)
 	$(CXX) $(ASAN_CXXFLAGS) -ObjC++ -fno-objc-arc -fPIC -I$(WSI_METAL_SRC_DIR) -c $(WSI_METAL_SRC_DIR)/macrdna_wsi_metal.mm -o $@
 
@@ -698,7 +698,7 @@ $(ASAN_WSI_METAL_DYLIB): $(ASAN_DIR)/macrdna_wsi_metal.o $(ASAN_METAL_DYLIB)
 		-L$(ASAN_DIR) -lmacrdna_metal -Wl,-rpath,@loader_path \
 		$(WSI_METAL_FRAMEWORKS) -o $@
 
-$(ASAN_DIR)/test_macrdna_wsi_metal: tests/test_macrdna_wsi_metal.mm $(ASAN_WSI_METAL_DYLIB) $(WSI_METAL_SRC_DIR)/macrdna_wsi_metal.h
+$(ASAN_DIR)/test_macrdna_wsi_metal: tests/test_macrdna_wsi_metal.mm $(ASAN_WSI_METAL_DYLIB) $(WSI_METAL_SRC_DIR)/macrdna_wsi_metal.h $(WSI_METAL_SRC_DIR)/macrdna_wsi_shm.h
 	@mkdir -p $(ASAN_DIR)
 	$(CXX) $(ASAN_CXXFLAGS) -ObjC++ -fno-objc-arc -I$(WSI_METAL_SRC_DIR) tests/test_macrdna_wsi_metal.mm \
 		-L$(ASAN_DIR) -lmacrdna_wsi_metal -Wl,-rpath,@executable_path \
