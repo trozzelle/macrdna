@@ -153,7 +153,7 @@ ASAN_METAL_DYLIB := $(ASAN_DIR)/libmacrdna_metal.dylib
 ASAN_WSI_METAL_DYLIB := $(ASAN_DIR)/libmacrdna_wsi_metal.dylib
 
 .PHONY: FORCE all lib-macrdna macrdna macrdnad macrdna-probe macrdna-stat libmlg-drm libdrm-mlg hsa metal wsi-metal display-agent \
-	libdrm-mlg-x86_64 metal-x86_64 wsi-metal-x86_64 test-wire-abi-cross-arch test-client-x86_64 hip rocm-sysroot radv radv-universal firmware \
+	libdrm-mlg-x86_64 metal-x86_64 wsi-metal-x86_64 test-wire-abi-cross-arch test-client-x86_64 test-mirror-x86_64 hip rocm-sysroot radv radv-universal firmware \
 	install dist test-drm test-kfd-lx test-hsa test-hip test-metal-dual test-macrdna-install test test-asan test-asan-bins coverage fuzz \
 	lint lint-sh lint-py lint-ci lint-docs format format-check clean
 
@@ -289,13 +289,33 @@ build/tinygpu_bridge.o: src/tinygpu_bridge.c src/tinygpu_bridge.h src/tinygpu_se
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(DEPFLAGS) -c src/tinygpu_bridge.c -o $@
 
-build/macrdna_gpu_host.o: src/macrdna_gpu_host.c src/macrdna_gpu_host.h src/macrdna_firmware.h src/tinygpu_bridge.h | $(MLG_DIR)/Makefile
+build/macrdna_recovery_gate.o: src/macrdna_recovery_gate.c src/macrdna_recovery_gate.h
+	@mkdir -p build
+	$(CC) $(MOD_CFLAGS) $(DEPFLAGS) -c src/macrdna_recovery_gate.c -o $@
+
+build/macrdna_gpu_host.o: src/macrdna_gpu_host.c src/macrdna_gpu_host.h src/macrdna_firmware.h src/macrdna_recovery_gate.h src/tinygpu_bridge.h | $(MLG_DIR)/Makefile
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(DEPFLAGS) -c src/macrdna_gpu_host.c -o $@
 
 build/macrdna_power_config.o: src/macrdna_power_config.c src/macrdna_power_config.h src/macrdna_wire.h
 	@mkdir -p build
 	$(CC) $(MOD_CFLAGS) $(DEPFLAGS) -c src/macrdna_power_config.c -o $@
+
+build/macrdna_mirror_arm64.o: src/macrdna_mirror.c src/macrdna_mirror.h
+	@mkdir -p build
+	$(CC) -arch arm64 $(MOD_CFLAGS) -fPIC $(DEPFLAGS) -c src/macrdna_mirror.c -o $@
+
+build/macrdna_mirror_x86_64.o: src/macrdna_mirror.c src/macrdna_mirror.h
+	@mkdir -p build
+	$(CC) -arch x86_64 $(MOD_CFLAGS) -fPIC $(DEPFLAGS) -c src/macrdna_mirror.c -o $@
+
+build/libmacrdna_mirror.a: build/macrdna_mirror_arm64.o build/macrdna_mirror_x86_64.o
+	@mkdir -p build
+	@rm -f build/libmacrdna_mirror_arm64.a build/libmacrdna_mirror_x86_64.a $@
+	ar rcs build/libmacrdna_mirror_arm64.a build/macrdna_mirror_arm64.o
+	ar rcs build/libmacrdna_mirror_x86_64.a build/macrdna_mirror_x86_64.o
+	lipo -create build/libmacrdna_mirror_arm64.a build/libmacrdna_mirror_x86_64.a -output $@
+	@rm -f build/libmacrdna_mirror_arm64.a build/libmacrdna_mirror_x86_64.a
 
 build/macrdnad_power.o: src/macrdnad_power.c src/macrdnad_power.h src/macrdna_power_config.h src/macrdna_wire.h
 	@mkdir -p build
@@ -325,19 +345,19 @@ build/macrdnad_hsa.o: src/macrdnad_hsa.cpp src/macrdnad_hsa.h src/macrdnad_devic
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) $(DEPFLAGS) -c src/macrdnad_hsa.cpp -o $@
 
-build/macrdnad.o: src/macrdnad.c src/macrdna_gpu_host.h src/macrdna_kfd_sysfs.h src/macrdna_slab_pool.h src/macrdna_wire.h src/macrdnad_device.h src/macrdnad_display.h src/macrdnad_gaming.h src/macrdnad_hsa.h src/macrdna_power_config.h src/macrdnad_power.h src/tinygpu_bridge.h $(MACRDNA_VERSION_STAMP) | $(MLG_DIR)/Makefile
+build/macrdnad.o: src/macrdnad.c src/macrdna_gpu_host.h src/macrdna_kfd_sysfs.h src/macrdna_recovery_gate.h src/macrdna_slab_pool.h src/macrdna_wire.h src/macrdnad_device.h src/macrdnad_display.h src/macrdnad_gaming.h src/macrdnad_hsa.h src/macrdna_power_config.h src/macrdnad_power.h src/tinygpu_bridge.h $(MACRDNA_VERSION_STAMP) | $(MLG_DIR)/Makefile
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(BUILD_ID_FLAG) $(DEPFLAGS) -c src/macrdnad.c -o $@
 
 # Core daemon, probe, and stat binaries
-build/macrdnad: build/macrdnad.o build/macrdna_power_config.o build/macrdnad_power.o build/macrdnad_power_hw.o build/macrdnad_display.o build/macrdnad_display_hw.o build/macrdnad_gaming.o build/macrdnad_device.o build/macrdnad_hsa.o build/macrdna_gpu_host.o build/macrdna_firmware.o build/macrdna_kfd_sysfs.o build/macrdna_wire.o build/macrdna_bar_trap.o build/macrdna_slab_pool.o build/tinygpu_select.o build/tinygpu_bridge.o $(MLG_LIB)
+build/macrdnad: build/macrdnad.o build/macrdna_power_config.o build/macrdnad_power.o build/macrdnad_power_hw.o build/macrdnad_display.o build/macrdnad_display_hw.o build/macrdnad_gaming.o build/macrdnad_device.o build/macrdnad_hsa.o build/macrdna_gpu_host.o build/macrdna_recovery_gate.o build/macrdna_firmware.o build/macrdna_kfd_sysfs.o build/macrdna_wire.o build/macrdna_bar_trap.o build/macrdna_slab_pool.o build/tinygpu_select.o build/tinygpu_bridge.o $(MLG_LIB)
 	@mkdir -p build
-	$(CXX) $(MACOS_MIN_FLAG) $(MACOS_HEADERPAD_FLAG) build/macrdnad.o build/macrdna_power_config.o build/macrdnad_power.o build/macrdnad_power_hw.o build/macrdnad_display.o build/macrdnad_display_hw.o build/macrdnad_gaming.o build/macrdnad_device.o build/macrdnad_hsa.o build/macrdna_gpu_host.o build/macrdna_firmware.o build/macrdna_kfd_sysfs.o build/macrdna_wire.o build/macrdna_bar_trap.o build/macrdna_slab_pool.o build/tinygpu_select.o build/tinygpu_bridge.o $(MLG_LIB) $(LDFLAGS) -o $@
+	$(CXX) $(MACOS_MIN_FLAG) $(MACOS_HEADERPAD_FLAG) build/macrdnad.o build/macrdna_power_config.o build/macrdnad_power.o build/macrdnad_power_hw.o build/macrdnad_display.o build/macrdnad_display_hw.o build/macrdnad_gaming.o build/macrdnad_device.o build/macrdnad_hsa.o build/macrdna_gpu_host.o build/macrdna_recovery_gate.o build/macrdna_firmware.o build/macrdna_kfd_sysfs.o build/macrdna_wire.o build/macrdna_bar_trap.o build/macrdna_slab_pool.o build/tinygpu_select.o build/tinygpu_bridge.o $(MLG_LIB) $(LDFLAGS) -o $@
 	@echo "Built $@"
 
-build/macrdna-probe: src/macrdna_probe.c src/macrdna_gpu_host.h src/tinygpu_bridge.h build/macrdna_gpu_host.o build/macrdna_firmware.o build/tinygpu_select.o build/tinygpu_bridge.o build/macrdna_slab_pool.o build/macrdna_bar_trap.o $(MLG_LIB)
+build/macrdna-probe: src/macrdna_probe.c src/macrdna_gpu_host.h src/tinygpu_bridge.h build/macrdna_gpu_host.o build/macrdna_recovery_gate.o build/macrdna_firmware.o build/tinygpu_select.o build/tinygpu_bridge.o build/macrdna_slab_pool.o build/macrdna_bar_trap.o $(MLG_LIB)
 	@mkdir -p build
-	$(CC) $(CFLAGS) $(MACOS_HEADERPAD_FLAG) src/macrdna_probe.c build/macrdna_gpu_host.o build/macrdna_firmware.o build/tinygpu_select.o build/tinygpu_bridge.o build/macrdna_slab_pool.o build/macrdna_bar_trap.o $(MLG_LIB) $(LDFLAGS) -o $@
+	$(CC) $(CFLAGS) $(MACOS_HEADERPAD_FLAG) src/macrdna_probe.c build/macrdna_gpu_host.o build/macrdna_recovery_gate.o build/macrdna_firmware.o build/tinygpu_select.o build/tinygpu_bridge.o build/macrdna_slab_pool.o build/macrdna_bar_trap.o $(MLG_LIB) $(LDFLAGS) -o $@
 	@echo "Built $@"
 
 build/macrdna-stat: src/macrdna_stat.c build/macrdna_wire.o src/macrdna_wire.h
@@ -567,6 +587,20 @@ $(ASAN_DIR)/test_macrdna_slab_pool: tests/test_macrdna_slab_pool.c src/macrdna_s
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_slab_pool.c src/macrdna_slab_pool.c -lpthread -o $@
 
+$(ASAN_DIR)/test_macrdna_mirror: tests/test_macrdna_mirror.c src/macrdna_mirror.c src/macrdna_mirror.h
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_mirror.c src/macrdna_mirror.c -o $@
+
+test-mirror-x86_64: tests/test_macrdna_mirror.c src/macrdna_mirror.c src/macrdna_mirror.h
+	@mkdir -p $(X86_64_TEST_DIR)
+	$(CC) $(X86_64_TEST_CFLAGS) $(STRICT_C_WARN) tests/test_macrdna_mirror.c src/macrdna_mirror.c -o $(X86_64_TEST_DIR)/test_macrdna_mirror
+	@if arch -x86_64 /usr/bin/true >/dev/null 2>&1; then \
+		echo "==> x86_64 test_macrdna_mirror"; \
+		./$(X86_64_TEST_DIR)/test_macrdna_mirror || exit 1; \
+	else \
+		echo "SKIP: Rosetta 2 unavailable; x86_64 test_macrdna_mirror compiled but not run"; \
+	fi
+
 $(ASAN_DIR)/test_macrdna_bar_trap: tests/test_macrdna_bar_trap.c src/macrdna_bar_trap.c src/macrdna_bar_trap.h
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_bar_trap.c src/macrdna_bar_trap.c -lpthread -o $@
@@ -713,6 +747,10 @@ $(ASAN_DIR)/macrdna_slab_pool.o: src/macrdna_slab_pool.c src/macrdna_slab_pool.h
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(ASAN_CFLAGS) -c src/macrdna_slab_pool.c -o $@
 
+$(ASAN_DIR)/test_macrdna_recovery_gate: tests/test_macrdna_recovery_gate.c src/macrdna_recovery_gate.c src/macrdna_recovery_gate.h
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_recovery_gate.c src/macrdna_recovery_gate.c -lpthread -o $@
+
 $(ASAN_DIR)/macrdna_display_agent_blit.o: $(DISPLAY_AGENT_DIR)/macrdna_display_agent.mm $(DISPLAY_AGENT_HDRS)
 	@mkdir -p $(ASAN_DIR)
 	$(CXX) $(ASAN_CXXFLAGS) -ObjC++ -fno-objc-arc -I$(DISPLAY_AGENT_DIR) -DMACRDNA_DISPLAY_AGENT_NO_MAIN -c $< -o $@
@@ -811,7 +849,9 @@ $(ASAN_DIR)/test_macrdna_display_cli: tests/test_macrdna_display_cli.cpp $(ASAN_
 	$(CXX) $(ASAN_CXXFLAGS) tests/test_macrdna_display_cli.cpp $(ASAN_CLI_OBJS) $(ASAN_DIR)/macrdna_wire.o $(ASAN_DIR)/macrdna_power_config.o $(ASAN_DIR)/macrdnad_display.o -lpthread -o $@
 
 ASAN_TEST_BINS := \
+	$(ASAN_DIR)/test_macrdna_mirror \
 	$(ASAN_DIR)/test_macrdna_slab_pool \
+	$(ASAN_DIR)/test_macrdna_recovery_gate \
 	$(ASAN_DIR)/test_macrdna_bar_trap \
 	$(ASAN_DIR)/test_macrdna_firmware \
 	$(ASAN_DIR)/test_macrdna_display_surfaces \
@@ -836,7 +876,7 @@ ASAN_TEST_BINS := \
 
 test-asan-bins: $(ASAN_TEST_BINS)
 
-test-asan: $(ASAN_TEST_BINS) test-wire-abi-cross-arch test-client-x86_64
+test-asan: $(ASAN_TEST_BINS) build/libmacrdna_mirror.a test-wire-abi-cross-arch test-client-x86_64 test-mirror-x86_64
 	@for bin in $(ASAN_TEST_BINS); do \
 		echo "==> $$bin"; \
 		./$$bin || exit 1; \
