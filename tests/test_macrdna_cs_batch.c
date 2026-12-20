@@ -63,12 +63,16 @@ static int dummy_slab_fd(void *ctx, uint32_t slab_id, size_t *size)
 static bool test_is_lx_gpu_op(uint16_t op)
 {
 	switch (op) {
-	case MACRDNA_OP_LX_OPEN:
 	case MACRDNA_OP_LX_CLOSE:
+	case MACRDNA_OP_LX_MUNMAP:
+	case MACRDNA_OP_HSA_BO_FREE:
+	case MACRDNA_OP_HSA_QUEUE_DESTROY:
+	case MACRDNA_OP_HSA_EVENT_DESTROY:
+		return false;
+	case MACRDNA_OP_LX_OPEN:
 	case MACRDNA_OP_LX_IOCTL:
 	case MACRDNA_OP_LX_MMAP:
 	case MACRDNA_OP_LX_MMAP_COMMIT:
-	case MACRDNA_OP_LX_MUNMAP:
 	case MACRDNA_OP_LX_BAR_RW:
 	case MACRDNA_OP_LX_KFD_TOPOLOGY:
 	case MACRDNA_OP_LX_SCANOUT:
@@ -100,6 +104,8 @@ struct sp_server {
 	uint32_t enomem_attempts;
 	uint32_t ioctl_calls;
 	uint32_t dropped_noreply;
+	uint32_t munmap_calls;
+	uint32_t close_calls;
 };
 
 static void sp_latch_err(struct sp_server *srv, int err)
@@ -152,8 +158,13 @@ static void sp_on_request(struct macrdna_peer *peer, const struct macrdna_msg_hd
 	int latched = atomic_load_explicit(&srv->latched_err, memory_order_acquire);
 	if (latched != 0 && test_is_lx_gpu_op(hdr->op)) {
 		if (!(hdr->flags & MACRDNA_FLAG_NOREPLY)) {
-			(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, latched, NULL,
-			                                0);
+			struct macrdna_reply_spec rs = {
+				.op = hdr->op,
+				.req_id = hdr->req_id,
+				.flags = MACRDNA_FLAG_ERR_LATCHED,
+				.status = latched,
+			};
+			(void)macrdna_peer_reply(peer, &rs);
 		} else {
 			srv->dropped_noreply++;
 		}
@@ -162,6 +173,18 @@ static void sp_on_request(struct macrdna_peer *peer, const struct macrdna_msg_hd
 
 	if (hdr->op == MACRDNA_OP_PING) {
 		srv->ping_saw_count = srv->seq_count;
+		(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, 0, NULL, 0);
+		return;
+	}
+
+	if (hdr->op == MACRDNA_OP_LX_MUNMAP) {
+		srv->munmap_calls++;
+		(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, 0, NULL, 0);
+		return;
+	}
+
+	if (hdr->op == MACRDNA_OP_LX_CLOSE) {
+		srv->close_calls++;
 		(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, 0, NULL, 0);
 		return;
 	}
@@ -329,9 +352,33 @@ static void test_socketpair_noreply_failure_latches(void)
 	};
 	CHECK(macrdna_client_call_ex(cli, &rpc, &rep) == 0);
 	CHECK(rep.status == -MACRDNA_LX_ECANCELED);
+	CHECK((rep.flags & MACRDNA_FLAG_ERR_LATCHED) != 0);
 	CHECK(atomic_load(&srv.latched_err) == -MACRDNA_LX_ECANCELED);
 	CHECK(srv.ioctl_calls == 1u);
 	CHECK(srv.dropped_noreply == 1u);
+
+	/* Teardown ops (munmap / close) must still succeed after conn->latched_err is set. */
+	struct macrdna_lx_munmap_req mreq = {.handle = 1u};
+	struct macrdna_rpc_req mrpc = {
+		.op = MACRDNA_OP_LX_MUNMAP,
+		.part0 = &mreq,
+		.part0_len = sizeof(mreq),
+	};
+	struct macrdna_rpc_reply mrep = {0};
+	CHECK(macrdna_client_call_ex(cli, &mrpc, &mrep) == 0);
+	CHECK(mrep.status == 0);
+
+	struct macrdna_lx_close_req creq = {.fd = DAEMON_FD};
+	struct macrdna_rpc_req crpc = {
+		.op = MACRDNA_OP_LX_CLOSE,
+		.part0 = &creq,
+		.part0_len = sizeof(creq),
+	};
+	struct macrdna_rpc_reply crep = {0};
+	CHECK(macrdna_client_call_ex(cli, &crpc, &crep) == 0);
+	CHECK(crep.status == 0);
+	CHECK(srv.munmap_calls == 1u);
+	CHECK(srv.close_calls == 1u);
 
 	sp_stop(&srv, cli);
 	printf("[PASS] socketpair_noreply_failure_latches\n");
@@ -372,6 +419,8 @@ struct mlg_mock_daemon {
 	atomic_uint cs_replying_async_count;
 	atomic_uint wait_replying_count;
 	atomic_int fail_next_cs_err;
+	atomic_int next_ioctl_rep_status;
+	atomic_int next_ioctl_rep_result;
 	atomic_uint enomem_inject;
 };
 
@@ -392,9 +441,15 @@ static void dmn_on_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 
 	int latched = atomic_load_explicit(&g_dmn.latched_err, memory_order_acquire);
 	if (latched != 0 && test_is_lx_gpu_op(hdr->op)) {
-		if (!(hdr->flags & MACRDNA_FLAG_NOREPLY))
-			(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, latched, NULL,
-			                                0);
+		if (!(hdr->flags & MACRDNA_FLAG_NOREPLY)) {
+			struct macrdna_reply_spec rs = {
+				.op = hdr->op,
+				.req_id = hdr->req_id,
+				.flags = MACRDNA_FLAG_ERR_LATCHED,
+				.status = latched,
+			};
+			(void)macrdna_peer_reply(peer, &rs);
+		}
 		return;
 	}
 
@@ -408,6 +463,7 @@ static void dmn_on_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 		return;
 	}
 	case MACRDNA_OP_LX_CLOSE:
+	case MACRDNA_OP_LX_MUNMAP:
 		(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, 0, NULL, 0);
 		return;
 	case MACRDNA_OP_LX_IOCTL: {
@@ -481,8 +537,17 @@ static void dmn_on_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 			if (segs[i].dir & MLG_LX_SEG_OUT)
 				rh.out_segments++;
 		}
+		int rep_status = atomic_exchange(&g_dmn.next_ioctl_rep_status, 0);
+		if (rep_status != 0) {
+			/* Simulate retryable RPC error without MACRDNA_FLAG_ERR_LATCHED. */
+			(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, rep_status, NULL,
+			                                0);
+			free(rbuf);
+			return;
+		}
+		int rep_res = atomic_exchange(&g_dmn.next_ioctl_rep_result, 0);
 		memcpy(rbuf, &rh, sizeof(rh));
-		struct macrdna_lx_ioctl_resp resp = {.result = 0};
+		struct macrdna_lx_ioctl_resp resp = {.result = rep_res};
 		struct macrdna_reply_spec rs = {
 			.op = hdr->op,
 			.req_id = hdr->req_id,
@@ -526,14 +591,36 @@ static void dmn_cleanup(void)
 
 static void dmn_start(void)
 {
+	static bool cleanup_registered = false;
+	atomic_store(&g_dmn.latched_err, 0);
+	atomic_store(&g_dmn.cs_noreply_count, 0u);
+	atomic_store(&g_dmn.cs_replying_async_count, 0u);
+	atomic_store(&g_dmn.wait_replying_count, 0u);
+	atomic_store(&g_dmn.fail_next_cs_err, 0);
+	atomic_store(&g_dmn.next_ioctl_rep_status, 0);
+	atomic_store(&g_dmn.next_ioctl_rep_result, 0);
+	atomic_store(&g_dmn.enomem_inject, 0u);
+
 	snprintf(g_dmn.sock_path, sizeof(g_dmn.sock_path), "/tmp/macrdna_cs_batch_%d.sock",
 	         (int)getpid());
 	(void)unlink(g_dmn.sock_path);
-	CHECK(atexit(dmn_cleanup) == 0);
+	if (!cleanup_registered) {
+		CHECK(atexit(dmn_cleanup) == 0);
+		cleanup_registered = true;
+	}
 	g_dmn.listen_fd = macrdna_wire_listen_unix(g_dmn.sock_path, 4);
 	CHECK(g_dmn.listen_fd >= 0);
 	CHECK(setenv("MACRDNA_SOCKET", g_dmn.sock_path, 1) == 0);
 	CHECK(pthread_create(&g_dmn.thread, NULL, dmn_thread, NULL) == 0);
+}
+
+static void dmn_stop(void)
+{
+	if (g_dmn.listen_fd >= 0) {
+		close(g_dmn.listen_fd);
+		g_dmn.listen_fd = -1;
+	}
+	CHECK(pthread_join(g_dmn.thread, NULL) == 0);
 }
 
 static void test_mlg_client_noreply_and_fallbacks(void)
@@ -621,7 +708,53 @@ static void test_mlg_client_noreply_and_fallbacks(void)
 	CHECK(atomic_load(&g_dmn.cs_replying_async_count) == 2u);
 	CHECK(unsetenv("MACRDNA_NOREPLY_CS") == 0);
 
-	/* 4. Failing NOREPLY CS latches error on daemon and client on next replying op. */
+	/* 4. Retryable -MACRDNA_LX_EAGAIN (both rep.status without FLAG_ERR_LATCHED
+	 * and resp.result) must NOT latch macrdna_mlg_latched_error(). */
+	atomic_store(&g_dmn.next_ioctl_rep_status, -MACRDNA_LX_EAGAIN);
+	errno = 0;
+	CHECK(mlg_ioctl(fd, DRM_IOCTL_SYNCOBJ_WAIT, &wait_req) == -1);
+	CHECK(mlg_last_linux_errno() == MACRDNA_LX_EAGAIN);
+	CHECK(macrdna_mlg_latched_error() == 0);
+
+	atomic_store(&g_dmn.next_ioctl_rep_result, -MACRDNA_LX_EAGAIN);
+	errno = 0;
+	CHECK(mlg_ioctl(fd, DRM_IOCTL_SYNCOBJ_WAIT, &wait_req) == -1);
+	CHECK(mlg_last_linux_errno() == MACRDNA_LX_EAGAIN);
+	CHECK(macrdna_mlg_latched_error() == 0);
+
+	/* 5. Unaligned frame pointer to macrdna_mlg_ioctl_noreply() must run cleanly under UBSan. */
+	union drm_amdgpu_cs cs_unaligned;
+	memset(&cs_unaligned, 0, sizeof(cs_unaligned));
+	cs_unaligned.in.ctx_id = 1;
+	uint8_t unaligned_storage[sizeof(struct mlg_lx_frame) + sizeof(struct mlg_lx_segment) +
+	                          sizeof(cs_unaligned) + 1u];
+	memset(unaligned_storage, 0, sizeof(unaligned_storage));
+	uint8_t *uframe = unaligned_storage + 1u;
+	struct mlg_lx_frame uhead = {
+		.magic = MLG_LX_FRAME_MAGIC,
+		.version = MLG_LX_VERSION,
+		.header_bytes = sizeof(uhead),
+		.total_bytes = sizeof(uhead) + sizeof(struct mlg_lx_segment) + sizeof(cs_unaligned),
+		.cmd = (uint32_t)DRM_IOCTL_AMDGPU_CS,
+		.arg = (uint64_t)(uintptr_t)&cs_unaligned,
+		.nsegs = 1u,
+	};
+	struct mlg_lx_segment useg = {
+		.va = (uint64_t)(uintptr_t)&cs_unaligned,
+		.size = sizeof(cs_unaligned),
+		.dir = MLG_LX_SEG_IN | MLG_LX_SEG_OUT,
+		.data_offset = sizeof(uhead) + sizeof(struct mlg_lx_segment),
+	};
+	memcpy(uframe, &uhead, sizeof(uhead));
+	memcpy(uframe + sizeof(uhead), &useg, sizeof(useg));
+	memcpy(uframe + sizeof(uhead) + sizeof(useg), &cs_unaligned, sizeof(cs_unaligned));
+	CHECK(macrdna_mlg_ioctl_noreply(fd, (uint32_t)DRM_IOCTL_AMDGPU_CS, uframe,
+	                                uhead.total_bytes) == 0);
+	CHECK(mlg_ioctl(fd, DRM_IOCTL_SYNCOBJ_WAIT, &wait_req) == 0);
+	CHECK(atomic_load(&g_dmn.cs_noreply_count) == 3u);
+	CHECK(macrdna_mlg_latched_error() == 0);
+
+	/* 6. Failing NOREPLY CS latches error on daemon and client on next replying op. */
 	atomic_store(&g_dmn.fail_next_cs_err, -MACRDNA_LX_ECANCELED);
 	CHECK(mlg_ioctl_noreply(fd, DRM_IOCTL_AMDGPU_CS, &cs) == 0);
 
@@ -640,10 +773,27 @@ static void test_mlg_client_noreply_and_fallbacks(void)
 	CHECK(macrdna_mlg_ioctl_noreply(fd, (uint32_t)DRM_IOCTL_AMDGPU_CS, dummy_frame,
 	                                sizeof(dummy_frame)) == -MACRDNA_LX_ECANCELED);
 
-	(void)mlg_close(fd);
-	close(g_dmn.listen_fd);
-	g_dmn.listen_fd = -1;
-	(void)pthread_detach(g_dmn.thread);
+	/* Closing the last fd sends exempt MACRDNA_OP_LX_CLOSE and resets g_latched_err. */
+	CHECK(mlg_close(fd) == 0);
+	CHECK(macrdna_mlg_latched_error() == 0);
+	dmn_stop();
+
+	/* 7. Same-process recovery: new mlg_open() after latched error establishes fresh client. */
+	dmn_start();
+	int fd2 = mlg_open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
+	CHECK(fd2 == DAEMON_FD);
+	CHECK(macrdna_mlg_latched_error() == 0);
+	CHECK(mlg_ioctl_noreply(fd2, DRM_IOCTL_AMDGPU_CS, &cs) == 0);
+	CHECK(mlg_ioctl(fd2, DRM_IOCTL_SYNCOBJ_WAIT, &wait_req) == 0);
+	CHECK(atomic_load(&g_dmn.cs_noreply_count) == 1u);
+	/* Force clean disconnect at close so dmn_thread exits before pthread_join. */
+	atomic_store(&g_dmn.fail_next_cs_err, -MACRDNA_LX_ECANCELED);
+	CHECK(mlg_ioctl_noreply(fd2, DRM_IOCTL_AMDGPU_CS, &cs) == 0);
+	CHECK(mlg_ioctl(fd2, DRM_IOCTL_SYNCOBJ_WAIT, &wait_req) == -1);
+	CHECK(mlg_close(fd2) == 0);
+	CHECK(macrdna_mlg_latched_error() == 0);
+	dmn_stop();
+
 	printf("[PASS] mlg_client_noreply_and_fallbacks\n");
 }
 

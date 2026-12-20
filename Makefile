@@ -251,7 +251,7 @@ libdrm-mlg: $(LIBDRM_MLG)/lib/libdrm_mlg.dylib
 hsa: $(HSA_DYLIB)
 metal: $(METAL_DYLIB)
 wsi-metal: $(WSI_METAL_DYLIB)
-libdrm-mlg-x86_64: | $(MLG_LINUX_READY)
+libdrm-mlg-x86_64: | $(MLG_LINUX_READY) $(if $(MLG_PATCHES),$(MLG_STAGE_READY),)
 	@$(MAKE) CC="$(CC) -arch x86_64" CXX="$(CXX) -arch x86_64" \
 		LIBDRM_MLG=build/x86_64/libdrm-mlg MLG_DRM_OBJ_DIR=build/x86_64/libmlg_drm libdrm-mlg
 metal-x86_64:
@@ -506,7 +506,8 @@ $(LIBDRM_MLG)/obj/%.o: $(MLG_BUILD_DIR)/libmlg_drm/libdrm/src/%.c $(LIBDRM_MLG_H
 	@mkdir -p $(dir $@)
 	$(CC) $(LIBDRM_MLG_CFLAGS) $(DEPFLAGS) -c $< -o $@
 
-$(LIBDRM_MLG)/lib/libdrm_mlg.dylib: $(MLG_DRM_OBJ_DIR)/libmlg_drm.dylib $(LIBDRM_MLG_HEADERS) $(LIBDRM_MLG_OBJS)
+$(LIBDRM_MLG)/lib/libdrm_mlg.dylib: $(MLG_DRM_OBJ_DIR)/libmlg_drm.dylib $(LIBDRM_MLG_HEADERS) $(LIBDRM_MLG_OBJS) src/macrdna_mlg_ext.h \
+		$(if $(MLG_PATCHES),$(addprefix $(MLG_STAGE_DIR)/libmlg_drm/libdrm/include/,xf86drm.h xf86drmMode.h libsync.h amdgpu.h) $(MLG_STAGE_DIR)/libmlg_drm/include/mlg_drm.h,)
 	@mkdir -p $(LIBDRM_MLG)/lib/pkgconfig $(LIBDRM_MLG)/include/libdrm
 	cp $(MLG_DRM_OBJ_DIR)/libmlg_drm.dylib $(LIBDRM_MLG)/lib/
 	$(CC) $(MACOS_MIN_FLAG) $(MACOS_HEADERPAD_FLAG) -dynamiclib -install_name @rpath/libdrm_mlg.dylib $(LIBDRM_MLG_OBJS) \

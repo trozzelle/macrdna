@@ -48,8 +48,8 @@
  
        /* VK_EXT_multi_draw */
        .multiDraw = true,
---- a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_cs.c	2026-12-20 09:25:39.993685000 -0500
-+++ b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_cs.c	2026-12-20 09:25:50.858038584 -0500
+--- a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_cs.c	2026-12-20 09:44:08.885261000 -0500
++++ b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_cs.c	2026-12-20 09:44:24.041496707 -0500
 @@ -10,6 +10,10 @@
  #include <pthread.h>
  #include <stdlib.h>
@@ -108,7 +108,7 @@
        } else {
           wait_syncobj = radv_amdgpu_cs_alloc_syncobj_chunk(&sem_info->wait, queue_wait_syncobj, &chunks[num_chunks],
                                                             AMDGPU_CHUNK_ID_SYNCOBJ_IN);
-@@ -1831,21 +1854,62 @@
+@@ -1831,21 +1854,69 @@
     chunks[num_chunks].chunk_data = (uintptr_t)&bo_list_in;
     num_chunks++;
  
@@ -153,12 +153,6 @@
 +      if (chunk_array != chunk_stack)
 +         free(chunk_array);
 +      request->seq_no = 0;
-+      if (macrdna_mlg_latched_error() != 0) {
-+         fprintf(stderr, "radv/amdgpu: Async command submission failed (%i).\n",
-+                 macrdna_mlg_latched_error());
-+         result = VK_ERROR_DEVICE_LOST;
-+         goto error_out;
-+      }
 +   } else
 +#endif
 +   {
@@ -177,8 +171,21 @@
 +            os_time_sleep(1000);
  
 +         r = ac_drm_cs_submit_raw2(ctx->ws->dev, ctx->ctx_handle, 0, num_chunks, chunks, &request->seq_no);
++#ifdef __APPLE__
++      } while (r == -ENOMEM && macrdna_mlg_latched_error() == 0 && os_time_get_nano() < abs_timeout_ns);
++#else
 +      } while (r == -ENOMEM && os_time_get_nano() < abs_timeout_ns);
++#endif
 +   }
++
++#ifdef __APPLE__
++   if (macrdna_mlg_latched_error() != 0) {
++      fprintf(stderr, "radv/amdgpu: Async command submission failed (%i).\n",
++              macrdna_mlg_latched_error());
++      result = VK_ERROR_DEVICE_LOST;
++      goto error_out;
++   }
++#endif
 +
     if (r) {
        if (r == -ENOMEM) {

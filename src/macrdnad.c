@@ -145,15 +145,19 @@ static bool is_lx_gpu_op(uint16_t op)
 {
 	switch (op) {
 	case MACRDNA_OP_LX_OPEN:
-	case MACRDNA_OP_LX_CLOSE:
 	case MACRDNA_OP_LX_IOCTL:
 	case MACRDNA_OP_LX_MMAP:
 	case MACRDNA_OP_LX_MMAP_COMMIT:
-	case MACRDNA_OP_LX_MUNMAP:
 	case MACRDNA_OP_LX_BAR_RW:
 	case MACRDNA_OP_LX_KFD_TOPOLOGY:
 	case MACRDNA_OP_LX_SCANOUT:
 		return true;
+	case MACRDNA_OP_LX_CLOSE:
+	case MACRDNA_OP_LX_MUNMAP:
+	case MACRDNA_OP_HSA_BO_FREE:
+	case MACRDNA_OP_HSA_QUEUE_DESTROY:
+	case MACRDNA_OP_HSA_EVENT_DESTROY:
+		return false;
 	default:
 		return op >= MACRDNA_OP_HSA_INFO && op < MACRDNA_OP_IMPORT_IOSURF;
 	}
@@ -690,9 +694,20 @@ static void handle_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 	struct macrdna_conn *conn = (struct macrdna_conn *)user_ctx;
 	int latched = atomic_load_explicit(&conn->latched_err, memory_order_acquire);
 	if (latched != 0 && is_lx_gpu_op(hdr->op)) {
-		if (!(hdr->flags & MACRDNA_FLAG_NOREPLY))
-			(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, latched, NULL,
-			                                0);
+		if (!(hdr->flags & MACRDNA_FLAG_NOREPLY)) {
+			struct macrdna_reply_spec rs = {
+				.op        = hdr->op,
+				.req_id    = hdr->req_id,
+				.flags     = MACRDNA_FLAG_ERR_LATCHED,
+				.status    = latched,
+				.part0     = NULL,
+				.part0_len = 0,
+				.part1     = NULL,
+				.part1_len = 0,
+				.slab_mask = 0,
+			};
+			(void)macrdna_peer_reply(peer, &rs);
+		}
 		return;
 	}
 
@@ -852,7 +867,8 @@ static void handle_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 				if (r != -MACRDNA_LX_ENOMEM &&
 				    !(r == 0 && result == -MACRDNA_LX_ENOMEM))
 					break;
-				if (atomic_load_explicit(&conn->closed, memory_order_acquire))
+				if (atomic_load_explicit(&conn->closed, memory_order_acquire) ||
+				    atomic_load_explicit(&g_stopping, memory_order_acquire))
 					break;
 				uint64_t now_ns = monotonic_ns();
 				if (now_ns >= deadline_ns)

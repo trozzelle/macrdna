@@ -51,7 +51,8 @@ static char                  g_mlg_bar_ctx;
 
 static pthread_mutex_t      g_fixed_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct fixed_map_rec *g_fixed_maps = NULL;
-static atomic_int g_latched_err = 0;
+static unsigned int         g_open_fds = 0;
+static atomic_int           g_latched_err = 0;
 
 static void latch_client_err(int err)
 {
@@ -294,19 +295,44 @@ static int macrdna_open(void *ctx, uint32_t dev, uint32_t linux_flags)
 	struct macrdna_lx_open_resp resp = {0};
 	int32_t r = macrdna_client_call(cli, MACRDNA_OP_LX_OPEN,
 				       &req, sizeof(req), &resp, sizeof(resp));
-	return (r < 0) ? r : resp.fd;
+	if (r < 0)
+		return r;
+	if (resp.fd >= 0) {
+		pthread_mutex_lock(&g_lock);
+		g_open_fds++;
+		pthread_mutex_unlock(&g_lock);
+	}
+	return resp.fd;
 }
 
 static int macrdna_close(void *ctx, int fd)
 {
 	(void)ctx;
-	int err = 0;
-	struct macrdna_client *cli = ensure_client(&err);
-	if (!cli)
-		return err;
+	pthread_mutex_lock(&g_lock);
+	struct macrdna_client *cli = g_client;
+	pthread_mutex_unlock(&g_lock);
 
-	struct macrdna_lx_close_req req = { .fd = fd, .reserved = 0 };
-	return macrdna_client_call(cli, MACRDNA_OP_LX_CLOSE, &req, sizeof(req), NULL, 0);
+	int r = -MACRDNA_LX_ENODEV;
+	if (cli && !macrdna_client_is_gone(cli)) {
+		struct macrdna_lx_close_req req = { .fd = fd, .reserved = 0 };
+		r = macrdna_client_call(cli, MACRDNA_OP_LX_CLOSE, &req, sizeof(req), NULL, 0);
+	}
+
+	struct macrdna_client *to_close = NULL;
+	pthread_mutex_lock(&g_lock);
+	if (g_open_fds > 0)
+		g_open_fds--;
+	if (g_open_fds == 0 &&
+	    (atomic_load_explicit(&g_latched_err, memory_order_acquire) != 0 ||
+	     (g_client && macrdna_client_is_gone(g_client)))) {
+		to_close = g_client;
+		g_client = NULL;
+		atomic_store_explicit(&g_latched_err, 0, memory_order_release);
+	}
+	pthread_mutex_unlock(&g_lock);
+	if (to_close)
+		macrdna_client_close(to_close);
+	return r;
 }
 
 static int macrdna_ioctl(void *ctx, int fd, uint32_t cmd, const void *frame, size_t frame_bytes,
@@ -347,7 +373,8 @@ static int macrdna_ioctl(void *ctx, int fd, uint32_t cmd, const void *frame, siz
 		return r;
 	}
 	if (rep.status != 0) {
-		latch_client_err(rep.status);
+		if ((rep.flags & MACRDNA_FLAG_ERR_LATCHED) != 0)
+			latch_client_err(rep.status);
 		return rep.status;
 	}
 	if (rep.payload_len < sizeof(resp))
@@ -363,15 +390,14 @@ static int macrdna_ioctl(void *ctx, int fd, uint32_t cmd, const void *frame, siz
 static bool frame_read_in(const uint8_t *frame, size_t frame_len, const struct mlg_lx_frame *head,
                           uint64_t va, size_t size, void *dst)
 {
-	const struct mlg_lx_segment *segs = (const struct mlg_lx_segment *)(frame + sizeof(*head));
-
 	for (uint32_t i = 0; i < head->nsegs; i++) {
-		const struct mlg_lx_segment *seg = &segs[i];
-		if (!(seg->dir & MLG_LX_SEG_IN))
+		struct mlg_lx_segment seg;
+		memcpy(&seg, frame + sizeof(*head) + (size_t)i * sizeof(seg), sizeof(seg));
+		if (!(seg.dir & MLG_LX_SEG_IN))
 			continue;
-		if (va < seg->va || va - seg->va > seg->size || size > seg->size - (va - seg->va))
+		if (va < seg.va || va - seg.va > seg.size || size > seg.size - (va - seg.va))
 			continue;
-		size_t off = (size_t)seg->data_offset + (size_t)(va - seg->va);
+		size_t off = (size_t)seg.data_offset + (size_t)(va - seg.va);
 		if (off > frame_len || size > frame_len - off)
 			return false;
 		memcpy(dst, frame + off, size);
@@ -403,6 +429,8 @@ static bool cs_frame_has_wait_for_submit(uint32_t cmd, const void *frame_ptr, si
 		return false;
 	if (cs.in.num_chunks > MLG_LX_MAX_SEGMENTS)
 		return true;
+	if (cs.in.chunks > UINT64_MAX - (uint64_t)cs.in.num_chunks * sizeof(uint64_t))
+		return true;
 
 	for (uint32_t i = 0; i < cs.in.num_chunks; i++) {
 		uint64_t chunk_ptr = 0;
@@ -419,6 +447,8 @@ static bool cs_frame_has_wait_for_submit(uint32_t cmd, const void *frame_ptr, si
 			uint64_t chunk_bytes = (uint64_t)chunk.length_dw * 4ULL;
 			size_t ent_sz = sizeof(struct drm_amdgpu_cs_chunk_syncobj);
 			if (chunk_bytes % ent_sz != 0 || chunk_bytes > MLG_LX_MAX_SEGMENT_BYTES)
+				return true;
+			if (chunk.chunk_data > UINT64_MAX - chunk_bytes)
 				return true;
 			uint64_t nent = chunk_bytes / ent_sz;
 			for (uint64_t j = 0; j < nent; j++) {
