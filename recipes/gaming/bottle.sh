@@ -25,7 +25,7 @@ BACKUP_NAME=".macrdna-gaming.backup"
 DEFAULT_BOTTLE_PATH="$HOME/Library/Application Support/CrossOver/Bottles"
 
 # The cxbottle.conf [EnvironmentVariables] keys and the user.reg DLL overrides this script manages.
-CONF_KEYS=(CX_GRAPHICS_BACKEND CX_LIBVULKAN VK_ICD_FILENAMES VK_DRIVER_FILES MACRDNA_SOCKET MLG_WSI_OUTPUT MLG_WSI_MODE DXVK_HUD)
+CONF_KEYS=(CX_GRAPHICS_BACKEND CX_LIBVULKAN VK_ICD_FILENAMES VK_DRIVER_FILES MACRDNA_SOCKET WINEMSYNC MLG_WSI_OUTPUT MLG_WSI_MODE DXVK_HUD)
 REG_KEYS=(d3d8 d3d9 d3d10core d3d11 d3d12 d3d12core dxgi)
 
 usage() {
@@ -55,6 +55,7 @@ Options:
                       on the Mac screen through the Metal WSI.
   --mode <mode>       enable: fullscreen or windowed; sets MLG_WSI_MODE
   --hud <spec>        enable: DXVK_HUD value, e.g. fps
+  --no-msync          enable: do not set WINEMSYNC=1 in cxbottle.conf
   --socket <path>     enable: macrdnad socket (default: $MACRDNA_SOCKET, else
                       /tmp/macrdnad.sock)
   --dry-run           enable/disable: print the planned changes and modify nothing
@@ -509,6 +510,7 @@ output=""
 mode=""
 hud=""
 socket=""
+no_msync=0
 dry_run=0
 force=0
 positional=()
@@ -531,6 +533,7 @@ while (( $# )); do
     --hud)
       [[ $# -ge 2 && -n "$2" ]] || usage_error "--hud needs a DXVK_HUD value"
       hud="$2"; shift 2 ;;
+    --no-msync) no_msync=1; shift ;;
     --socket)
       [[ $# -ge 2 && -n "$2" ]] || usage_error "--socket needs a path"
       socket="$2"; shift 2 ;;
@@ -553,7 +556,7 @@ case "$command_name" in
   *) usage_error "unknown command: $command_name" ;;
 esac
 if [[ "$command_name" != enable ]]; then
-  [[ -z "$output$mode$hud$socket" ]] || usage_error "--output, --mode, --hud and --socket only apply to enable"
+  [[ -z "$output$mode$hud$socket" && "$no_msync" -eq 0 ]] || usage_error "--output, --mode, --hud, --no-msync and --socket only apply to enable"
 fi
 case "$command_name" in
   list) [[ -z "$bottle_arg" ]] || usage_error "list takes no bottle" ;;
@@ -683,6 +686,7 @@ CrossOver would fall back to MoltenVK. Run: macrdna app install $APP
   local -a conf_edits
   conf_edits=("CX_GRAPHICS_BACKEND=wined3d" "CX_LIBVULKAN=$libvulkan"
     "VK_ICD_FILENAMES=$icd" "VK_DRIVER_FILES=$icd" "MACRDNA_SOCKET=$socket")
+  if (( no_msync )); then conf_edits+=("-WINEMSYNC"); else conf_edits+=("WINEMSYNC=1"); fi
   if [[ -n "$output" ]]; then conf_edits+=("MLG_WSI_OUTPUT=$output"); else conf_edits+=("-MLG_WSI_OUTPUT"); fi
   if [[ -n "$mode" ]]; then conf_edits+=("MLG_WSI_MODE=$mode"); else conf_edits+=("-MLG_WSI_MODE"); fi
   if [[ -n "$hud" ]]; then conf_edits+=("DXVK_HUD=$hud"); else conf_edits+=("-DXVK_HUD"); fi
@@ -750,6 +754,16 @@ EOF
     mv -f "$tmp_state" "$STATE"
     PENDING_BACKUP=""
   else
+    local missing_keys=() k
+    for k in "${CONF_KEYS[@]}"; do
+      if ! grep -Fq "conf${TAB}${k}${TAB}" "$STATE"; then
+        missing_keys+=("$k")
+      fi
+    done
+    if (( ${#missing_keys[@]} > 0 )); then
+      edit_tool snapshot conf "$BOTTLE/cxbottle.conf" "${missing_keys[@]}" >> "$STATE" \
+        || die "could not snapshot newly managed settings"
+    fi
     backup_dlls "$STATE"
   fi
 

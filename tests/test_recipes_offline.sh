@@ -2287,6 +2287,77 @@ else
   bad "bench.py --crossover-app --dry-run resolves CrossOver Preview wine path (rc=$rc)" "$out"
 fi
 
+# (f) libraryfolders.vdf Steam library resolution, MACRDNA_BENCH_BASE, and wineserver-arm64 detection
+out="$(python3 -B -c '
+import os, pathlib, tempfile, sys
+sys.path.insert(0, sys.argv[1])
+import bench_fixture as f
+
+with tempfile.TemporaryDirectory() as d:
+    root = pathlib.Path(d)
+    drive = root / "bottle/drive_c"
+    ext_lib = root / "ext_steam"
+    exe_rel = "FactoryGame/Binaries/Win64/FactoryGameSteam-Win64-Shipping.exe"
+    ext_exe = ext_lib / "steamapps/common/Satisfactory" / exe_rel
+    ext_exe.parent.mkdir(parents=True)
+    ext_exe.write_bytes(b"MZ")
+    vdf = drive / "Program Files (x86)/Steam/steamapps/libraryfolders.vdf"
+    vdf.parent.mkdir(parents=True)
+    win_ext = "Z:" + str(ext_lib).replace("/", "\\\\")
+    vdf.write_text(f"\"libraryfolders\"\n{{\n  \"1\" {{ \"path\" \"{win_ext}\" }}\n}}\n")
+    found = f.resolve_steam_game_dir(drive, "Satisfactory", exe_rel)
+    assert found == ext_lib / "steamapps/common/Satisfactory", found
+
+    bin_dir = root / "cx/bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "wine").write_text("#!/bin/sh\n")
+    (bin_dir / "cxbottle").write_text("#!/bin/sh\necho usage\n")
+    os.chmod(bin_dir / "cxbottle", 0o755)
+    assert not f._supports_arm64_cxbottle(bin_dir / "wine")
+    (bin_dir / "wineserver-arm64").write_text("#!/bin/sh\n")
+    assert f._supports_arm64_cxbottle(bin_dir / "wine")
+    assert f._wine_path_to_host(r"C:\..\..\etc", drive) is None
+    print("FIXTURE_EXTRAS_OK")
+' "$BENCH_SRC" 2>&1)"
+if [[ "$out" == *"FIXTURE_EXTRAS_OK"* ]]; then
+  ok "bench_fixture resolves libraryfolders.vdf external Steam libraries and wineserver-arm64"
+else
+  bad "bench_fixture resolves libraryfolders.vdf external Steam libraries and wineserver-arm64" "$out"
+fi
+
+# (g) bottle.sh sets WINEMSYNC=1 by default and honors --no-msync
+msync_bottle="$TMP/msync_bottle"
+mkdir -p "$msync_bottle/drive_c/windows/system32" "$msync_bottle/drive_c/windows/syswow64"
+printf '[Bottle]\n"WineArch" = "arm64"\n[EnvironmentVariables]\n' > "$msync_bottle/cxbottle.conf"
+printf 'WINE REGISTRY Version 2\n' > "$msync_bottle/system.reg"
+printf 'WINE REGISTRY Version 2\n' > "$msync_bottle/user.reg"
+out_on="$(CX_LIBVULKAN="$MOCK/lib/libvulkan_radeon.dylib" bash "$BS" --prefix "$BP" enable "$msync_bottle" --dry-run 2>&1)"
+out_off="$(CX_LIBVULKAN="$MOCK/lib/libvulkan_radeon.dylib" bash "$BS" --prefix "$BP" enable "$msync_bottle" --no-msync --dry-run 2>&1)"
+if [[ "$out_on" == *'"WINEMSYNC" = "1"'* && "$out_off" == *'remove WINEMSYNC'* ]]; then
+  ok "bottle.sh defaults WINEMSYNC=1 and supports --no-msync"
+else
+  bad "bottle.sh defaults WINEMSYNC=1 and supports --no-msync" "on=$out_on off=$out_off"
+fi
+# Live repeat-enable migration (pre-existing state missing WINEMSYNC) and disable restore
+out_en="$(CX_LIBVULKAN="$MOCK/lib/libvulkan_radeon.dylib" bash "$BS" --prefix "$BP" enable "$msync_bottle" --force 2>&1)"
+# Simulate pre-WINEMSYNC state file by stripping conf WINEMSYNC line and re-enabling
+grep -v "conf	WINEMSYNC	" "$msync_bottle/.macrdna-gaming.state" > "$msync_bottle/.macrdna-gaming.state.new"
+mv "$msync_bottle/.macrdna-gaming.state.new" "$msync_bottle/.macrdna-gaming.state"
+perl -pi -e 's/^"WINEMSYNC" = "1"\n//' "$msync_bottle/cxbottle.conf"
+CX_LIBVULKAN="$MOCK/lib/libvulkan_radeon.dylib" bash "$BS" --prefix "$BP" enable "$msync_bottle" --force >/dev/null 2>&1
+out_dis="$(bash "$BS" --prefix "$BP" disable "$msync_bottle" --force 2>&1)"
+if ! grep -Fq '"WINEMSYNC"' "$msync_bottle/cxbottle.conf"; then
+  ok "bottle.sh repeat-enable snapshots newly added WINEMSYNC and disable restores cxbottle.conf"
+else
+  bad "bottle.sh repeat-enable snapshots newly added WINEMSYNC and disable restores cxbottle.conf" "en=$out_en dis=$out_dis"
+fi
+out_base="$(MACRDNA_BENCH_BASE="./rel-bench-dir" python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import bench_fixture as f; assert f.BASE.is_absolute(); print("BENCH_BASE_OK")' "$BENCH_SRC" 2>&1)"
+if [[ "$out_base" == *"BENCH_BASE_OK"* ]]; then
+  ok "bench_fixture resolves relative MACRDNA_BENCH_BASE to an absolute path"
+else
+  bad "bench_fixture resolves relative MACRDNA_BENCH_BASE to an absolute path" "$out_base"
+fi
+
 # --- Summary ----------------------------------------------------------------------
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [[ $fail -eq 0 ]]
