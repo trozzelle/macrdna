@@ -134,11 +134,45 @@ struct macrdna_conn {
 	uint64_t                  connected_ns;
 	atomic_uint_fast64_t      ioctl_count;
 	atomic_uint_fast64_t      cs_count;
+	atomic_int latched_err;
 	atomic_bool               closed;
 	atomic_bool               has_gpu_session;
 	atomic_bool               has_bar_map;
 	pthread_t                 thread;
 };
+
+static bool is_lx_gpu_op(uint16_t op)
+{
+	switch (op) {
+	case MACRDNA_OP_LX_OPEN:
+	case MACRDNA_OP_LX_IOCTL:
+	case MACRDNA_OP_LX_MMAP:
+	case MACRDNA_OP_LX_MMAP_COMMIT:
+	case MACRDNA_OP_LX_BAR_RW:
+	case MACRDNA_OP_LX_KFD_TOPOLOGY:
+	case MACRDNA_OP_LX_SCANOUT:
+		return true;
+	case MACRDNA_OP_LX_CLOSE:
+	case MACRDNA_OP_LX_MUNMAP:
+	case MACRDNA_OP_HSA_BO_FREE:
+	case MACRDNA_OP_HSA_QUEUE_DESTROY:
+	case MACRDNA_OP_HSA_EVENT_DESTROY:
+		return false;
+	default:
+		return op >= MACRDNA_OP_HSA_INFO && op < MACRDNA_OP_IMPORT_IOSURF;
+	}
+}
+
+static void latch_conn_err(struct macrdna_conn *conn, int err)
+{
+	int val = (err < 0) ? err : -MACRDNA_LX_ECANCELED;
+	int expected = 0;
+	if (atomic_compare_exchange_strong_explicit(&conn->latched_err, &expected, val,
+	                                            memory_order_acq_rel, memory_order_acquire)) {
+		fprintf(stderr, "[macrdnad] client pid=%d (%s): latched async error %d\n",
+		        (int)conn->peer_pid, conn->peer_comm, val);
+	}
+}
 
 static void conn_mark_bar_mapped(struct macrdna_conn *conn)
 {
@@ -658,6 +692,24 @@ static void handle_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 			   const uint8_t *payload, void *user_ctx)
 {
 	struct macrdna_conn *conn = (struct macrdna_conn *)user_ctx;
+	int latched = atomic_load_explicit(&conn->latched_err, memory_order_acquire);
+	if (latched != 0 && is_lx_gpu_op(hdr->op)) {
+		if (!(hdr->flags & MACRDNA_FLAG_NOREPLY)) {
+			struct macrdna_reply_spec rs = {
+				.op        = hdr->op,
+				.req_id    = hdr->req_id,
+				.flags     = MACRDNA_FLAG_ERR_LATCHED,
+				.status    = latched,
+				.part0     = NULL,
+				.part0_len = 0,
+				.part1     = NULL,
+				.part1_len = 0,
+				.slab_mask = 0,
+			};
+			(void)macrdna_peer_reply(peer, &rs);
+		}
+		return;
+	}
 
 	switch (hdr->op) {
 	case MACRDNA_OP_PING:
@@ -750,14 +802,24 @@ static void handle_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 	}
 
 	case MACRDNA_OP_LX_IOCTL: {
+		bool want_noreply = (hdr->flags & MACRDNA_FLAG_NOREPLY) != 0;
 		if (hdr->payload_len < sizeof(struct macrdna_lx_ioctl_req)) {
-			(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, -MACRDNA_LX_EINVAL, NULL, 0);
+			if (!want_noreply)
+				(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id,
+				                                -MACRDNA_LX_EINVAL, NULL, 0);
+			else
+				latch_conn_err(conn, -MACRDNA_LX_EINVAL);
 			return;
 		}
 		int err = 0;
 		struct rt_lx_client *lx = ensure_lx_client(conn, &err);
 		if (!lx) {
-			(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, err ? err : -MACRDNA_LX_EBADF, NULL, 0);
+			int lerr = err ? err : -MACRDNA_LX_EBADF;
+			if (!want_noreply)
+				(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, lerr,
+				                                NULL, 0);
+			else
+				latch_conn_err(conn, lerr);
 			return;
 		}
 		struct macrdna_lx_ioctl_req req;
@@ -767,6 +829,67 @@ static void handle_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 		atomic_fetch_add_explicit(&conn->ioctl_count, 1, memory_order_relaxed);
 		if (req.cmd == MACRDNA_DRM_IOCTL_AMDGPU_CS)
 			atomic_fetch_add_explicit(&conn->cs_count, 1, memory_order_relaxed);
+
+		if (want_noreply) {
+			/*
+			 * Execute NOREPLY ioctls (CS pipelining) strictly in FIFO order
+			 * inline on conn_thread_main via blocking rt_lx_ioctl() — never
+			 * rt_lx_ioctl_async(), which reorders and shares arg pages.
+			 */
+			uint64_t out_bytes = 0;
+			int chk = mlg_lx_frame_check(frame, frame_bytes, req.cmd, &out_bytes);
+			if (chk != 0) {
+				latch_conn_err(conn, chk);
+				return;
+			}
+			uint64_t rcap = mlg_lx_reply_bytes(out_bytes);
+			if (rcap > MACRDNA_MAX_PAYLOAD_BYTES) {
+				latch_conn_err(conn, -MACRDNA_LX_E2BIG);
+				return;
+			}
+			uint8_t rlocal[256];
+			uint8_t *rbuf =
+				(rcap <= sizeof(rlocal)) ? rlocal : (uint8_t *)malloc((size_t)rcap);
+			if (!rbuf) {
+				latch_conn_err(conn, -MACRDNA_LX_ENOMEM);
+				return;
+			}
+
+			uint64_t deadline_ns = monotonic_ns() + 50ULL * 1000000ULL;
+			uint64_t backoff_us = 250ULL;
+			int r = 0;
+			int64_t result = 0;
+			for (;;) {
+				size_t reply_bytes = 0;
+				result = 0;
+				r = rt_lx_ioctl(lx, req.fd, req.cmd, frame, frame_bytes, rbuf,
+				                (size_t)rcap, &reply_bytes, &result);
+				if (r != -MACRDNA_LX_ENOMEM &&
+				    !(r == 0 && result == -MACRDNA_LX_ENOMEM))
+					break;
+				if (atomic_load_explicit(&conn->closed, memory_order_acquire) ||
+				    atomic_load_explicit(&g_stopping, memory_order_acquire))
+					break;
+				uint64_t now_ns = monotonic_ns();
+				if (now_ns >= deadline_ns)
+					break;
+				uint64_t rem_us = (deadline_ns - now_ns) / 1000ULL;
+				if (rem_us == 0)
+					break;
+				uint64_t sleep_us = backoff_us < rem_us ? backoff_us : rem_us;
+				usleep((useconds_t)sleep_us);
+				if (backoff_us < 4000ULL)
+					backoff_us *= 2ULL;
+			}
+
+			if (rbuf != rlocal)
+				free(rbuf);
+			if (r != 0 || result < 0) {
+				int err_val = (r != 0) ? r : (int)result;
+				latch_conn_err(conn, err_val);
+			}
+			return;
+		}
 
 		bool want_async = (hdr->flags & MACRDNA_FLAG_ASYNC) != 0;
 		if (!want_async) {

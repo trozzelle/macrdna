@@ -37,7 +37,7 @@ LINUX_DIR := $(MLG_DIR)/third_party/linux
 MLG_LIB := $(MLG_BUILD_DIR)/build-macrdna/libmacamgdu-macrdna.a
 MLG_LINUX_READY := $(MLG_DIR)/build-macrdna/.mlg-linux-ready
 MLG_STAGE_READY := $(MLG_STAGE_DIR)/.patch-stamp
-MLG_INC := $(MLG_DIR)/linuxu/headers
+MLG_INC := $(MLG_BUILD_DIR)/linuxu/headers
 HSA_INC := $(MLG_DIR)/hsa/third_party/hsa/include
 HSA_PUB := $(MLG_DIR)/hsa/include
 HSA_SRC := $(MLG_DIR)/hsa/src
@@ -79,10 +79,10 @@ LIBDRM_MLG := build/libdrm-mlg
 MLG_DRM_OBJ_DIR := build/libmlg_drm
 MLG_DRM_CFLAGS := $(MACOS_MIN_FLAG) -std=gnu11 -Wall -Wextra -Werror -O2 -g -fPIC -DMLG_LX_CLIENT_BUILD \
 	-Isrc \
-	-I$(MLG_DIR)/host \
-	-I$(MLG_DIR)/libmlg_drm/include \
-	-I$(MLG_DIR)/libmlg_drm/compat \
-	-I$(MLG_DIR)/libmlg_drm/src \
+	-I$(MLG_BUILD_DIR)/host \
+	-I$(MLG_BUILD_DIR)/libmlg_drm/include \
+	-I$(MLG_BUILD_DIR)/libmlg_drm/compat \
+	-I$(MLG_BUILD_DIR)/libmlg_drm/src \
 	-I$(LINUX_DIR)/include/uapi \
 	-idirafter $(MLG_INC)
 
@@ -97,12 +97,12 @@ MLG_DRM_OBJS := \
 	$(MLG_DRM_OBJ_DIR)/lx_describe.o
 
 LIBDRM_MLG_SRCS := \
-	$(MLG_DIR)/libmlg_drm/libdrm/src/amdgpu.c \
-	$(MLG_DIR)/libmlg_drm/libdrm/src/drm_file.c \
-	$(MLG_DIR)/libmlg_drm/libdrm/src/drm_mlg_display.c \
-	$(MLG_DIR)/libmlg_drm/libdrm/src/drm_sync.c \
-	$(MLG_DIR)/libmlg_drm/libdrm/src/xf86drm.c \
-	$(MLG_DIR)/libmlg_drm/libdrm/src/xf86drmMode.c
+	$(MLG_BUILD_DIR)/libmlg_drm/libdrm/src/amdgpu.c \
+	$(MLG_BUILD_DIR)/libmlg_drm/libdrm/src/drm_file.c \
+	$(MLG_BUILD_DIR)/libmlg_drm/libdrm/src/drm_mlg_display.c \
+	$(MLG_BUILD_DIR)/libmlg_drm/libdrm/src/drm_sync.c \
+	$(MLG_BUILD_DIR)/libmlg_drm/libdrm/src/xf86drm.c \
+	$(MLG_BUILD_DIR)/libmlg_drm/libdrm/src/xf86drmMode.c
 LIBDRM_MLG_OBJS := $(addprefix $(LIBDRM_MLG)/obj/,$(notdir $(LIBDRM_MLG_SRCS:.c=.o)))
 
 # Files populated by scripts/fetch-mac-linuxgpu.sh and mac_linuxgpu/scripts/bootstrap.sh
@@ -112,11 +112,11 @@ MLG_FETCHED_SRCS := \
 	$(MLG_DIR)/libmlg_drm/src/mlg_drm.c \
 	$(MLG_DIR)/linuxu/src/amdgpu-rt/lx_frame.c \
 	$(MLG_DIR)/linuxu/src/amdgpu-rt/lx_describe.c \
-	$(MLG_INC)/rt/lx_abi.h \
+	$(MLG_DIR)/linuxu/headers/rt/lx_abi.h \
 	$(MLG_DIR)/libmlg_drm/compat/linux/ioctl.h \
 	$(MLG_DIR)/libmlg_drm/compat/linux/types.h \
 	$(MLG_DIR)/libmlg_drm/compat/asm/ioctl.h \
-	$(LIBDRM_MLG_SRCS)
+	$(addprefix $(MLG_DIR)/libmlg_drm/libdrm/src/,amdgpu.c drm_file.c drm_mlg_display.c drm_sync.c xf86drm.c xf86drmMode.c)
 MLG_LINUX_UAPI_SRCS := \
 	$(addprefix $(LINUX_DIR)/include/uapi/drm/,drm.h drm_mode.h drm_fourcc.h amdgpu_drm.h) \
 	$(addprefix $(LINUX_DIR)/include/uapi/linux/,kfd_ioctl.h kfd_sysfs.h sync_file.h bits.h const.h)
@@ -133,9 +133,9 @@ LIBDRM_MLG_HEADERS := \
 	$(MACRDNA_UAPI_HEADERS)
 
 LIBDRM_MLG_CFLAGS := $(MACOS_MIN_FLAG) -std=c11 -Wall -Wextra -Werror -O2 -g -fPIC \
-	-I$(MLG_DIR)/libmlg_drm/libdrm/include \
-	-I$(MLG_DIR)/libmlg_drm/libdrm/src \
-	-I$(MLG_DIR)/libmlg_drm/include \
+	-I$(MLG_BUILD_DIR)/libmlg_drm/libdrm/include \
+	-I$(MLG_BUILD_DIR)/libmlg_drm/libdrm/src \
+	-I$(MLG_BUILD_DIR)/libmlg_drm/include \
 	-I$(LIBDRM_MLG)/include/libdrm \
 	-I$(LIBDRM_MLG)/include
 
@@ -181,6 +181,25 @@ $(MLG_LINUX_UAPI_SRCS): | $(MLG_LINUX_READY)
 
 $(MLG_STAGE_READY): $(MLG_LINUX_READY) $(MLG_PATCHES) scripts/stage-mac-linuxgpu.sh FORCE
 	@bash scripts/stage-mac-linuxgpu.sh "$(MLG_DIR)" "$(MLG_STAGE_DIR)" patches/mac_linuxgpu
+
+ifneq ($(MLG_PATCHES),)
+MLG_STAGED_SRCS := \
+	$(MLG_STAGE_DIR)/libmlg_drm/src/mlg_drm.c \
+	$(MLG_STAGE_DIR)/libmlg_drm/include/mlg_drm.h \
+	$(MLG_STAGE_DIR)/libmlg_drm/src/mlg_transport.h \
+	$(MLG_STAGE_DIR)/linuxu/src/amdgpu-rt/lx_frame.c \
+	$(MLG_STAGE_DIR)/linuxu/src/amdgpu-rt/lx_describe.c \
+	$(MLG_STAGE_DIR)/linuxu/headers/rt/lx_abi.h \
+	$(MLG_STAGE_DIR)/linuxu/headers/rt/lx_files.h \
+	$(MLG_STAGE_DIR)/libmlg_drm/compat/mlg_uapi.h \
+	$(MLG_STAGE_DIR)/libmlg_drm/compat/linux/ioctl.h \
+	$(MLG_STAGE_DIR)/libmlg_drm/compat/linux/types.h \
+	$(MLG_STAGE_DIR)/libmlg_drm/compat/asm/ioctl.h \
+	$(LIBDRM_MLG_SRCS) \
+	$(addprefix $(MLG_STAGE_DIR)/libmlg_drm/libdrm/include/,xf86drm.h xf86drmMode.h libsync.h amdgpu.h)
+$(MLG_STAGED_SRCS): $(MLG_STAGE_READY)
+	@test -f $@
+endif
 
 $(MLG_LIB): $(MLG_DIR)/Makefile mk/macrdna_lib.mk $(if $(MLG_PATCHES),$(MLG_STAGE_READY),) | $(MLG_LINUX_READY)
 	$(MAKE) -C $(MLG_BUILD_DIR) -f $(abspath mk/macrdna_lib.mk) CC="$(CC)" MACOS_MIN_VERSION=$(MACOS_MIN_VERSION) $(if $(filter -j%,$(MAKEFLAGS))$(findstring --jobserver,$(MAKEFLAGS)),,-j $$(sysctl -n hw.ncpu)) lib-macrdna
@@ -232,7 +251,7 @@ libdrm-mlg: $(LIBDRM_MLG)/lib/libdrm_mlg.dylib
 hsa: $(HSA_DYLIB)
 metal: $(METAL_DYLIB)
 wsi-metal: $(WSI_METAL_DYLIB)
-libdrm-mlg-x86_64: | $(MLG_LINUX_READY)
+libdrm-mlg-x86_64: | $(MLG_LINUX_READY) $(if $(MLG_PATCHES),$(MLG_STAGE_READY),)
 	@$(MAKE) CC="$(CC) -arch x86_64" CXX="$(CXX) -arch x86_64" \
 		LIBDRM_MLG=build/x86_64/libdrm-mlg MLG_DRM_OBJ_DIR=build/x86_64/libmlg_drm libdrm-mlg
 metal-x86_64:
@@ -246,9 +265,9 @@ wsi-metal-x86_64: metal-x86_64
 # test for both architectures proves they match even where Rosetta 2 cannot run the x86_64 binary. The UAPI
 # headers come from the fetched mac_linuxgpu tree, the ones libmlg_drm builds against.
 WIRE_ABI_CFLAGS := $(MACOS_MIN_FLAG) -std=gnu11 -Wall -Wextra -Werror -Isrc \
-	-I$(MLG_DIR)/libmlg_drm/compat -I$(LINUX_DIR)/include/uapi -idirafter $(MLG_INC)
+	-I$(MLG_BUILD_DIR)/libmlg_drm/compat -I$(LINUX_DIR)/include/uapi -idirafter $(MLG_INC)
 
-test-wire-abi-cross-arch: tests/test_macrdna_wire_abi.c src/macrdna_wire.h | $(MLG_LINUX_READY)
+test-wire-abi-cross-arch: tests/test_macrdna_wire_abi.c src/macrdna_wire.h | $(MLG_LINUX_READY) $(if $(MLG_PATCHES),$(MLG_STAGE_READY),)
 	@mkdir -p build/abi
 	$(CC) -arch arm64 $(WIRE_ABI_CFLAGS) tests/test_macrdna_wire_abi.c -o build/abi/wire_abi_arm64
 	$(CC) -arch x86_64 $(WIRE_ABI_CFLAGS) tests/test_macrdna_wire_abi.c -o build/abi/wire_abi_x86_64
@@ -292,7 +311,7 @@ build/tinygpu_select.o: src/tinygpu_select.c src/tinygpu_select.h
 	@mkdir -p build
 	$(CC) $(MOD_CFLAGS) $(DEPFLAGS) -c src/tinygpu_select.c -o $@
 
-build/tinygpu_bridge.o: src/tinygpu_bridge.c src/tinygpu_bridge.h src/tinygpu_select.h src/macrdna_slab_pool.h src/macrdna_bar_trap.h | $(MLG_DIR)/Makefile
+build/tinygpu_bridge.o: src/tinygpu_bridge.c src/tinygpu_bridge.h src/tinygpu_select.h src/macrdna_slab_pool.h src/macrdna_bar_trap.h | $(MLG_DIR)/Makefile $(if $(MLG_PATCHES),$(MLG_STAGE_READY),)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(DEPFLAGS) -c src/tinygpu_bridge.c -o $@
 
@@ -300,7 +319,7 @@ build/macrdna_recovery_gate.o: src/macrdna_recovery_gate.c src/macrdna_recovery_
 	@mkdir -p build
 	$(CC) $(MOD_CFLAGS) $(DEPFLAGS) -c src/macrdna_recovery_gate.c -o $@
 
-build/macrdna_gpu_host.o: src/macrdna_gpu_host.c src/macrdna_gpu_host.h src/macrdna_firmware.h src/macrdna_recovery_gate.h src/tinygpu_bridge.h | $(MLG_DIR)/Makefile
+build/macrdna_gpu_host.o: src/macrdna_gpu_host.c src/macrdna_gpu_host.h src/macrdna_firmware.h src/macrdna_recovery_gate.h src/tinygpu_bridge.h | $(MLG_DIR)/Makefile $(if $(MLG_PATCHES),$(MLG_STAGE_READY),)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(DEPFLAGS) -c src/macrdna_gpu_host.c -o $@
 
@@ -340,19 +359,19 @@ build/macrdnad_display.o: src/macrdnad_display.c src/macrdnad_display.h src/macr
 	@mkdir -p build
 	$(CC) $(MOD_CFLAGS) $(DEPFLAGS) -c src/macrdnad_display.c -o $@
 
-build/macrdnad_display_hw.o: src/macrdnad_display_hw.c src/macrdnad_display.h src/macrdna_wire.h src/tinygpu_bridge.h | $(MLG_DIR)/Makefile
+build/macrdnad_display_hw.o: src/macrdnad_display_hw.c src/macrdnad_display.h src/macrdna_wire.h src/tinygpu_bridge.h | $(MLG_DIR)/Makefile $(if $(MLG_PATCHES),$(MLG_STAGE_READY),)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(DEPFLAGS) -c src/macrdnad_display_hw.c -o $@
 
-build/macrdnad_device.o: src/macrdnad_device.c src/macrdnad_device.h src/macrdna_kfd_sysfs.h src/macrdna_wire.h src/tinygpu_bridge.h | $(MLG_DIR)/Makefile
+build/macrdnad_device.o: src/macrdnad_device.c src/macrdnad_device.h src/macrdna_kfd_sysfs.h src/macrdna_wire.h src/tinygpu_bridge.h | $(MLG_DIR)/Makefile $(if $(MLG_PATCHES),$(MLG_STAGE_READY),)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(DEPFLAGS) -c src/macrdnad_device.c -o $@
 
-build/macrdnad_hsa.o: src/macrdnad_hsa.cpp src/macrdnad_hsa.h src/macrdnad_device.h src/macrdna_kfd_sysfs.h src/macrdna_wire.h src/tinygpu_bridge.h | $(MLG_DIR)/Makefile
+build/macrdnad_hsa.o: src/macrdnad_hsa.cpp src/macrdnad_hsa.h src/macrdnad_device.h src/macrdna_kfd_sysfs.h src/macrdna_wire.h src/tinygpu_bridge.h | $(MLG_DIR)/Makefile $(if $(MLG_PATCHES),$(MLG_STAGE_READY),)
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) $(DEPFLAGS) -c src/macrdnad_hsa.cpp -o $@
 
-build/macrdnad.o: src/macrdnad.c src/macrdna_gpu_host.h src/macrdna_kfd_sysfs.h src/macrdna_recovery_gate.h src/macrdna_slab_pool.h src/macrdna_wire.h src/macrdnad_device.h src/macrdnad_display.h src/macrdnad_gaming.h src/macrdnad_hsa.h src/macrdna_power_config.h src/macrdnad_power.h src/tinygpu_bridge.h $(MACRDNA_VERSION_STAMP) | $(MLG_DIR)/Makefile
+build/macrdnad.o: src/macrdnad.c src/macrdna_gpu_host.h src/macrdna_kfd_sysfs.h src/macrdna_recovery_gate.h src/macrdna_slab_pool.h src/macrdna_wire.h src/macrdnad_device.h src/macrdnad_display.h src/macrdnad_gaming.h src/macrdnad_hsa.h src/macrdna_power_config.h src/macrdnad_power.h src/tinygpu_bridge.h $(MACRDNA_VERSION_STAMP) | $(MLG_DIR)/Makefile $(if $(MLG_PATCHES),$(MLG_STAGE_READY),)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(BUILD_ID_FLAG) $(DEPFLAGS) -c src/macrdnad.c -o $@
 
@@ -401,11 +420,11 @@ $(HSA_DYLIB): $(HSA_RT_OBJS)
 # Path 1: libmlg_drm.dylib + libdrm_mlg.dylib
 # libmlg_drm rounds its mmap() lengths with getpagesize(). macrdna_client_page.h makes that answer the host's
 # 16 KiB page, which an x86_64 client under Rosetta 2 would get as 4 KiB, without touching third_party.
-$(MLG_DRM_OBJ_DIR)/mlg_drm.o: $(MLG_DIR)/libmlg_drm/src/mlg_drm.c src/macrdna_client_page.h | $(MLG_LINUX_READY)
+$(MLG_DRM_OBJ_DIR)/mlg_drm.o: $(MLG_BUILD_DIR)/libmlg_drm/src/mlg_drm.c $(if $(MLG_PATCHES),$(MLG_STAGE_DIR)/libmlg_drm/include/mlg_drm.h $(MLG_STAGE_DIR)/libmlg_drm/src/mlg_transport.h,) src/macrdna_client_page.h | $(MLG_LINUX_READY)
 	@mkdir -p $(dir $@)
-	$(CC) $(MLG_DRM_CFLAGS) -include src/macrdna_client_page.h -c $< -o $@
+	$(CC) $(MLG_DRM_CFLAGS) $(DEPFLAGS) -include src/macrdna_client_page.h -c $< -o $@
 
-$(MLG_DRM_OBJ_DIR)/mlg_transport_macrdna.o: src/mlg_transport_macrdna.c src/macrdna_wire.h src/macrdna_bar_trap.h src/macrdna_kfd_sysfs.h src/macrdna_mlg_ext.h src/macrdna_client_page.h | $(MLG_LINUX_READY)
+$(MLG_DRM_OBJ_DIR)/mlg_transport_macrdna.o: src/mlg_transport_macrdna.c $(if $(MLG_PATCHES),$(MLG_STAGE_DIR)/libmlg_drm/include/mlg_drm.h $(MLG_STAGE_DIR)/libmlg_drm/src/mlg_transport.h $(MLG_STAGE_DIR)/linuxu/headers/rt/lx_abi.h,) src/macrdna_wire.h src/macrdna_bar_trap.h src/macrdna_kfd_sysfs.h src/macrdna_mlg_ext.h src/macrdna_client_page.h | $(MLG_LINUX_READY)
 	@mkdir -p $(dir $@)
 	$(CC) $(MLG_DRM_CFLAGS) $(DEPFLAGS) -c $< -o $@
 
@@ -421,15 +440,15 @@ $(MLG_DRM_OBJ_DIR)/macrdna_kfd_sysfs.o: src/macrdna_kfd_sysfs.c src/macrdna_kfd_
 	@mkdir -p $(dir $@)
 	$(CC) $(MOD_CFLAGS) -fPIC -fvisibility=hidden $(DEPFLAGS) -c $< -o $@
 
-$(MLG_DRM_OBJ_DIR)/lx_frame.o: $(MLG_DIR)/linuxu/src/amdgpu-rt/lx_frame.c | $(MLG_LINUX_READY)
+$(MLG_DRM_OBJ_DIR)/lx_frame.o: $(MLG_BUILD_DIR)/linuxu/src/amdgpu-rt/lx_frame.c | $(MLG_LINUX_READY)
 	@mkdir -p $(dir $@)
 	$(CC) $(MLG_DRM_CFLAGS) $(DEPFLAGS) -c $< -o $@
 
-$(MLG_DRM_OBJ_DIR)/lx_describe.o: $(MLG_DIR)/linuxu/src/amdgpu-rt/lx_describe.c | $(MLG_LINUX_READY)
+$(MLG_DRM_OBJ_DIR)/lx_describe.o: $(MLG_BUILD_DIR)/linuxu/src/amdgpu-rt/lx_describe.c | $(MLG_LINUX_READY)
 	@mkdir -p $(dir $@)
 	$(CC) $(MLG_DRM_CFLAGS) $(DEPFLAGS) -c $< -o $@
 
-$(MLG_DRM_OBJ_DIR)/libmlg_drm.dylib: $(MLG_DRM_OBJS) | $(MLG_DIR)/Makefile
+$(MLG_DRM_OBJ_DIR)/libmlg_drm.dylib: $(MLG_DRM_OBJS) | $(MLG_DIR)/Makefile $(if $(MLG_PATCHES),$(MLG_STAGE_READY),)
 	@rm -f $(MLG_DRM_OBJ_DIR)/libmlg_drm.a
 	ar rcs $(MLG_DRM_OBJ_DIR)/libmlg_drm.a $(MLG_DRM_OBJS)
 	@abi=$$(sed -n 's/^#define MLG_LX_ABI[[:space:]]*\([0-9][0-9]*\)$$/\1/p' $(MLG_INC)/rt/lx_abi.h 2>/dev/null); \
@@ -471,38 +490,39 @@ $(MACRDNA_UAPI_DIR)/linux/const.h: $(LINUX_DIR)/include/uapi/linux/const.h
 	@mkdir -p $(dir $@)
 	cp $< $@
 
-$(MACRDNA_UAPI_DIR)/linux/ioctl.h: $(MLG_DIR)/libmlg_drm/compat/linux/ioctl.h
+$(MACRDNA_UAPI_DIR)/linux/ioctl.h: $(MLG_BUILD_DIR)/libmlg_drm/compat/linux/ioctl.h
 	@mkdir -p $(dir $@)
 	cp $< $@
 
-$(MACRDNA_UAPI_DIR)/linux/types.h: $(MLG_DIR)/libmlg_drm/compat/linux/types.h
+$(MACRDNA_UAPI_DIR)/linux/types.h: $(MLG_BUILD_DIR)/libmlg_drm/compat/linux/types.h
 	@mkdir -p $(dir $@)
 	cp $< $@
 
-$(MACRDNA_UAPI_DIR)/asm/ioctl.h: $(MLG_DIR)/libmlg_drm/compat/asm/ioctl.h
+$(MACRDNA_UAPI_DIR)/asm/ioctl.h: $(MLG_BUILD_DIR)/libmlg_drm/compat/asm/ioctl.h
 	@mkdir -p $(dir $@)
 	cp $< $@
 
-$(LIBDRM_MLG)/obj/%.o: $(MLG_DIR)/libmlg_drm/libdrm/src/%.c $(LIBDRM_MLG_HEADERS)
+$(LIBDRM_MLG)/obj/%.o: $(MLG_BUILD_DIR)/libmlg_drm/libdrm/src/%.c $(LIBDRM_MLG_HEADERS)
 	@mkdir -p $(dir $@)
 	$(CC) $(LIBDRM_MLG_CFLAGS) $(DEPFLAGS) -c $< -o $@
 
-$(LIBDRM_MLG)/lib/libdrm_mlg.dylib: $(MLG_DRM_OBJ_DIR)/libmlg_drm.dylib $(LIBDRM_MLG_HEADERS) $(LIBDRM_MLG_OBJS)
+$(LIBDRM_MLG)/lib/libdrm_mlg.dylib: $(MLG_DRM_OBJ_DIR)/libmlg_drm.dylib $(LIBDRM_MLG_HEADERS) $(LIBDRM_MLG_OBJS) src/macrdna_mlg_ext.h \
+		$(if $(MLG_PATCHES),$(addprefix $(MLG_STAGE_DIR)/libmlg_drm/libdrm/include/,xf86drm.h xf86drmMode.h libsync.h amdgpu.h) $(MLG_STAGE_DIR)/libmlg_drm/include/mlg_drm.h,)
 	@mkdir -p $(LIBDRM_MLG)/lib/pkgconfig $(LIBDRM_MLG)/include/libdrm
 	cp $(MLG_DRM_OBJ_DIR)/libmlg_drm.dylib $(LIBDRM_MLG)/lib/
 	$(CC) $(MACOS_MIN_FLAG) $(MACOS_HEADERPAD_FLAG) -dynamiclib -install_name @rpath/libdrm_mlg.dylib $(LIBDRM_MLG_OBJS) \
 		-L$(LIBDRM_MLG)/lib -lmlg_drm -Wl,-rpath,@loader_path -framework CoreGraphics \
 		-o $@
-	cp $(MLG_DIR)/libmlg_drm/libdrm/include/xf86drm.h $(LIBDRM_MLG)/include/
-	cp $(MLG_DIR)/libmlg_drm/libdrm/include/xf86drmMode.h $(LIBDRM_MLG)/include/
-	cp $(MLG_DIR)/libmlg_drm/libdrm/include/libsync.h $(LIBDRM_MLG)/include/libdrm/
-	cp $(MLG_DIR)/libmlg_drm/libdrm/include/amdgpu.h $(LIBDRM_MLG)/include/libdrm/
-	cp $(MLG_DIR)/libmlg_drm/include/mlg_drm.h $(LIBDRM_MLG)/include/
+	cp $(MLG_BUILD_DIR)/libmlg_drm/libdrm/include/xf86drm.h $(LIBDRM_MLG)/include/
+	cp $(MLG_BUILD_DIR)/libmlg_drm/libdrm/include/xf86drmMode.h $(LIBDRM_MLG)/include/
+	cp $(MLG_BUILD_DIR)/libmlg_drm/libdrm/include/libsync.h $(LIBDRM_MLG)/include/libdrm/
+	cp $(MLG_BUILD_DIR)/libmlg_drm/libdrm/include/amdgpu.h $(LIBDRM_MLG)/include/libdrm/
+	cp $(MLG_BUILD_DIR)/libmlg_drm/include/mlg_drm.h $(LIBDRM_MLG)/include/
 	cp src/macrdna_mlg_ext.h $(LIBDRM_MLG)/include/
 	@root=$$(cd $(LIBDRM_MLG) && pwd); \
-	printf 'prefix=%s\nlibdir=$${prefix}/lib\nincludedir=$${prefix}/include\n\nName: libdrm\nDescription: libdrm for macrdna (libmlg_drm over macrdnad)\nVersion: $(LIBDRM_MLG_VERSION)\nLibs: -L$${libdir} -ldrm_mlg\nCflags: -I$${includedir} -I$${includedir}/libdrm\n' "$$root" \
+	printf 'prefix=%s\nlibdir=$${prefix}/lib\nincludedir=$${prefix}/include\n\nName: libdrm\nDescription: libdrm for macrdna (libmlg_drm over macrdnad)\nVersion: $(LIBDRM_MLG_VERSION)\nLibs: -L$${libdir} -ldrm_mlg -lmlg_drm\nCflags: -I$${includedir} -I$${includedir}/libdrm\n' "$$root" \
 		> $(LIBDRM_MLG)/lib/pkgconfig/libdrm.pc; \
-	printf 'prefix=%s\nlibdir=$${prefix}/lib\nincludedir=$${prefix}/include\n\nName: libdrm_amdgpu\nDescription: libdrm_amdgpu for macrdna (libmlg_drm over macrdnad)\nVersion: $(LIBDRM_MLG_VERSION)\nRequires: libdrm\nLibs: -L$${libdir} -ldrm_mlg\nCflags: -I$${includedir} -I$${includedir}/libdrm\n' "$$root" \
+	printf 'prefix=%s\nlibdir=$${prefix}/lib\nincludedir=$${prefix}/include\n\nName: libdrm_amdgpu\nDescription: libdrm_amdgpu for macrdna (libmlg_drm over macrdnad)\nVersion: $(LIBDRM_MLG_VERSION)\nRequires: libdrm\nLibs: -L$${libdir} -ldrm_mlg -lmlg_drm\nCflags: -I$${includedir} -I$${includedir}/libdrm\n' "$$root" \
 		> $(LIBDRM_MLG)/lib/pkgconfig/libdrm_amdgpu.pc
 	@echo "Built $@ + pkg-config ($(LIBDRM_MLG))"
 
@@ -639,18 +659,19 @@ $(ASAN_DIR)/test_macrdna_power: tests/test_macrdna_power.c src/macrdna_power_con
 # does, against the macrdna transport: the gaming DRM suite over a mock libmlg_drm transport, the client
 # mmap suite over a mock macrdnad.
 MLG_CLIENT_TEST_FLAGS := -DMLG_LX_CLIENT_BUILD -include src/macrdna_client_page.h \
-	-I$(MLG_DIR)/libmlg_drm/include \
-	-I$(MLG_DIR)/libmlg_drm/compat \
-	-I$(MLG_DIR)/libmlg_drm/src \
+	-I$(MLG_BUILD_DIR)/libmlg_drm/include \
+	-I$(MLG_BUILD_DIR)/libmlg_drm/compat \
+	-I$(MLG_BUILD_DIR)/libmlg_drm/src \
 	-I$(LINUX_DIR)/include/uapi \
 	-idirafter $(MLG_INC)
 MLG_CLIENT_TEST_SRCS := \
 	src/mlg_transport_macrdna.c src/macrdna_wire.c src/macrdna_bar_trap.c src/macrdna_kfd_sysfs.c \
-	$(MLG_DIR)/libmlg_drm/src/mlg_drm.c \
-	$(MLG_DIR)/linuxu/src/amdgpu-rt/lx_frame.c \
-	$(MLG_DIR)/linuxu/src/amdgpu-rt/lx_describe.c
+	$(MLG_BUILD_DIR)/libmlg_drm/src/mlg_drm.c \
+	$(MLG_BUILD_DIR)/linuxu/src/amdgpu-rt/lx_frame.c \
+	$(MLG_BUILD_DIR)/linuxu/src/amdgpu-rt/lx_describe.c
 MLG_CLIENT_TEST_HDRS := src/macrdna_client_page.h src/macrdna_mlg_ext.h src/macrdna_wire.h \
-	src/macrdna_bar_trap.h src/macrdna_kfd_sysfs.h
+	src/macrdna_bar_trap.h src/macrdna_kfd_sysfs.h \
+	$(if $(MLG_PATCHES),$(MLG_STAGE_DIR)/libmlg_drm/include/mlg_drm.h $(MLG_STAGE_DIR)/libmlg_drm/src/mlg_transport.h $(MLG_STAGE_DIR)/linuxu/headers/rt/lx_abi.h,)
 MLG_CLIENT_ASAN_CFLAGS := $(ASAN_CFLAGS) $(MLG_CLIENT_TEST_FLAGS)
 
 # Gaming DRM suite: the AMDGPU_INFO budget clamps, plus macrdna_mlg_sync_file_watch() driven through
@@ -669,6 +690,11 @@ $(ASAN_DIR)/test_macrdna_client_mmap: tests/test_macrdna_client_mmap.c $(MLG_CLI
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(MLG_CLIENT_ASAN_CFLAGS) tests/test_macrdna_client_mmap.c $(MLG_CLIENT_TEST_SRCS) -lpthread -o $@
 
+# Fire-and-forget CS pipelining & error-latching suite over socketpair/Unix socket.
+$(ASAN_DIR)/test_macrdna_cs_batch: tests/test_macrdna_cs_batch.c $(MLG_CLIENT_TEST_SRCS) $(MLG_CLIENT_TEST_HDRS) | $(MLG_LINUX_READY)
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(MLG_CLIENT_ASAN_CFLAGS) tests/test_macrdna_cs_batch.c $(MLG_CLIENT_TEST_SRCS) -lpthread -o $@
+
 # The client mapping contract only shows in a process with 4 KiB pages, which Rosetta 2 gives an x86_64
 # binary. The suites that pin it are built as x86_64 as well, with UBSan (the native ASan runs cover the same
 # sources), and run where Rosetta 2 is installed.
@@ -676,7 +702,7 @@ X86_64_TEST_DIR := build/x86_64/tests
 X86_64_TEST_CFLAGS := -arch x86_64 $(MACOS_MIN_FLAG) -std=gnu11 -Wall -Wextra -Werror -O1 -g \
 	-fsanitize=undefined -fno-omit-frame-pointer -Isrc
 
-test-client-x86_64: | $(MLG_LINUX_READY)
+test-client-x86_64: $(MLG_CLIENT_TEST_HDRS) | $(MLG_LINUX_READY) $(if $(MLG_PATCHES),$(MLG_STAGE_READY),)
 	@mkdir -p $(X86_64_TEST_DIR)
 	$(CC) $(X86_64_TEST_CFLAGS) tests/test_macrdna_wire.c src/macrdna_wire.c -lpthread -o $(X86_64_TEST_DIR)/test_macrdna_wire
 	$(CC) $(X86_64_TEST_CFLAGS) tests/test_macrdna_bar_trap.c src/macrdna_bar_trap.c -lpthread -o $(X86_64_TEST_DIR)/test_macrdna_bar_trap
@@ -869,6 +895,7 @@ ASAN_TEST_BINS := \
 	$(ASAN_DIR)/test_macrdna_power \
 	$(ASAN_DIR)/test_macrdna_gaming_drm \
 	$(ASAN_DIR)/test_macrdna_client_mmap \
+	$(ASAN_DIR)/test_macrdna_cs_batch \
 	$(ASAN_DIR)/test_macrdna_display_wire \
 	$(ASAN_DIR)/test_macrdna_metal_ring \
 	$(ASAN_DIR)/test_macrdna_metal_offline \

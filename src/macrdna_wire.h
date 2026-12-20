@@ -44,6 +44,7 @@ extern "C" {
 #define MACRDNA_FLAG_ASYNC        (1u << 0)
 #define MACRDNA_FLAG_NOREPLY      (1u << 1)
 #define MACRDNA_FLAG_HAS_SLAB_FDS (1u << 2)
+#define MACRDNA_FLAG_ERR_LATCHED  (1u << 3)
 
 /* Wire extent backing values (matches RT_LX_RANGE_CPU / RT_LX_RANGE_BAR) */
 #define MACRDNA_RANGE_CPU         1u

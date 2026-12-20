@@ -23,6 +23,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -34,7 +35,7 @@
 
 #include <linux/types.h>
 #include <linux/ioctl.h>
-#include <drm/drm.h>
+#include "mlg_uapi.h"
 #include <linux/sync_file.h>
 
 struct fixed_map_rec {
@@ -44,12 +45,68 @@ struct fixed_map_rec {
 	uint64_t              handle;
 };
 
+struct client_session {
+	struct macrdna_client *cli;
+	unsigned int           refs;
+};
+
 static pthread_mutex_t       g_lock = PTHREAD_MUTEX_INITIALIZER;
-static struct macrdna_client *g_client = NULL;
+static struct client_session *g_session = NULL;
 static char                  g_mlg_bar_ctx;
 
 static pthread_mutex_t      g_fixed_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct fixed_map_rec *g_fixed_maps = NULL;
+static int                  *g_open_dev_fds = NULL;
+static size_t               g_open_dev_fd_count = 0;
+static size_t               g_open_dev_fd_cap = 0;
+static atomic_int           g_latched_err = 0;
+
+static void latch_client_err(const struct client_session *sess, int err)
+{
+	if (err == 0)
+		return;
+	pthread_mutex_lock(&g_lock);
+	if (sess == g_session) {
+		int expected = 0;
+		(void)atomic_compare_exchange_strong_explicit(&g_latched_err, &expected, err,
+		                                              memory_order_acq_rel,
+		                                              memory_order_acquire);
+	}
+	pthread_mutex_unlock(&g_lock);
+}
+
+/* g_lock held. */
+static bool open_dev_fd_add_locked(int fd)
+{
+	if (fd < 0)
+		return false;
+	for (size_t i = 0; i < g_open_dev_fd_count; i++) {
+		if (g_open_dev_fds[i] == fd)
+			return true;
+	}
+	if (g_open_dev_fd_count == g_open_dev_fd_cap) {
+		size_t new_cap = g_open_dev_fd_cap ? g_open_dev_fd_cap * 2u : 8u;
+		int *grown = (int *)realloc(g_open_dev_fds, new_cap * sizeof(*grown));
+		if (!grown)
+			return false;
+		g_open_dev_fds = grown;
+		g_open_dev_fd_cap = new_cap;
+	}
+	g_open_dev_fds[g_open_dev_fd_count++] = fd;
+	return true;
+}
+
+/* g_lock held. Returns true iff fd was a tracked macrdna_open() descriptor. */
+static bool open_dev_fd_remove_locked(int fd)
+{
+	for (size_t i = 0; i < g_open_dev_fd_count; i++) {
+		if (g_open_dev_fds[i] == fd) {
+			g_open_dev_fds[i] = g_open_dev_fds[--g_open_dev_fd_count];
+			return true;
+		}
+	}
+	return false;
+}
 
 static int wire_err_to_host_errno(int32_t err)
 {
@@ -62,12 +119,41 @@ static int wire_err_to_host_errno(int32_t err)
 /* Lazy macrdna Wire client session                                           */
 /* ------------------------------------------------------------------------- */
 
-static struct macrdna_client *ensure_client(int *err_out)
+static struct client_session *acquire_existing_client(void)
 {
 	pthread_mutex_lock(&g_lock);
-	if (g_client) {
-		struct macrdna_client *cli = g_client;
-		bool gone = macrdna_client_is_gone(cli);
+	struct client_session *sess = g_session;
+	if (sess)
+		sess->refs++;
+	pthread_mutex_unlock(&g_lock);
+	return sess;
+}
+
+static void release_client(struct client_session *sess)
+{
+	if (!sess)
+		return;
+	bool destroy = false;
+	pthread_mutex_lock(&g_lock);
+	if (sess->refs > 0)
+		sess->refs--;
+	if (sess->refs == 0)
+		destroy = true;
+	pthread_mutex_unlock(&g_lock);
+	if (destroy) {
+		macrdna_client_close(sess->cli);
+		free(sess);
+	}
+}
+
+static struct client_session *acquire_client(int *err_out)
+{
+	pthread_mutex_lock(&g_lock);
+	if (g_session) {
+		struct client_session *sess = g_session;
+		bool gone = macrdna_client_is_gone(sess->cli);
+		if (!gone)
+			sess->refs++;
 		pthread_mutex_unlock(&g_lock);
 		if (gone) {
 			if (err_out)
@@ -76,13 +162,15 @@ static struct macrdna_client *ensure_client(int *err_out)
 		}
 		if (err_out)
 			*err_out = 0;
-		return cli;
+		return sess;
 	}
 
-	int32_t rc = macrdna_client_open(NULL, &g_client);
-	struct macrdna_client *cli = g_client;
-	pthread_mutex_unlock(&g_lock);
+	struct macrdna_client *cli = NULL;
+	int32_t rc = macrdna_client_open(NULL, &cli);
 	if (rc != 0 || !cli) {
+		pthread_mutex_unlock(&g_lock);
+		if (cli)
+			macrdna_client_close(cli);
 		if (err_out)
 			*err_out = (rc == -MACRDNA_LX_ENAMETOOLONG || rc == -MACRDNA_LX_EINVAL ||
 				    rc == -MACRDNA_LX_ENOMEM)
@@ -90,9 +178,22 @@ static struct macrdna_client *ensure_client(int *err_out)
 				       : -MACRDNA_LX_ENODEV;
 		return NULL;
 	}
+	struct client_session *sess = (struct client_session *)calloc(1, sizeof(*sess));
+	if (!sess) {
+		pthread_mutex_unlock(&g_lock);
+		macrdna_client_close(cli);
+		if (err_out)
+			*err_out = -MACRDNA_LX_ENOMEM;
+		return NULL;
+	}
+	sess->cli = cli;
+	sess->refs = 2u; /* 1 base ref held by g_session + 1 caller ref */
+	g_session = sess;
+	atomic_store_explicit(&g_latched_err, 0, memory_order_release);
+	pthread_mutex_unlock(&g_lock);
 	if (err_out)
 		*err_out = 0;
-	return cli;
+	return sess;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -104,24 +205,22 @@ static int bar_rw_rpc(void *ctx, uint32_t bar, uint64_t offset,
 {
 	(void)ctx;
 	int err = 0;
-	struct macrdna_client *cli = ensure_client(&err);
-	if (!cli)
+	struct client_session *sess = acquire_client(&err);
+	if (!sess)
 		return err;
-	return macrdna_client_bar_rw(cli, bar, offset, width, is_write, val);
+	int r = macrdna_client_bar_rw(sess->cli, bar, offset, width, is_write, val);
+	release_client(sess);
+	return r;
 }
 
 /* ------------------------------------------------------------------------- */
 /* Core mmap helper (supports both unplaced and MAP_FIXED placed mappings)   */
 /* ------------------------------------------------------------------------- */
 
-static int macrdna_mmap_impl(void *fixed_target, int fd, uint64_t offset, uint64_t length,
-			    uint32_t linux_prot, uint32_t linux_flags,
-			    void **addr_out, uint64_t *handle_out)
+static int macrdna_mmap_with_cli(struct macrdna_client *cli, void *fixed_target, int fd,
+				 uint64_t offset, uint64_t length, uint32_t linux_prot,
+				 uint32_t linux_flags, void **addr_out, uint64_t *handle_out)
 {
-	int err = 0;
-	struct macrdna_client *cli = ensure_client(&err);
-	if (!cli)
-		return err;
 
 	struct macrdna_lx_mmap_req req = {
 		.fd       = fd,
@@ -265,6 +364,20 @@ static int macrdna_mmap_impl(void *fixed_target, int fd, uint64_t offset, uint64
 	return 0;
 }
 
+static int macrdna_mmap_impl(void *fixed_target, int fd, uint64_t offset, uint64_t length,
+			    uint32_t linux_prot, uint32_t linux_flags,
+			    void **addr_out, uint64_t *handle_out)
+{
+	int err = 0;
+	struct client_session *sess = acquire_client(&err);
+	if (!sess)
+		return err;
+	int r = macrdna_mmap_with_cli(sess->cli, fixed_target, fd, offset, length,
+				      linux_prot, linux_flags, addr_out, handle_out);
+	release_client(sess);
+	return r;
+}
+
 /* ------------------------------------------------------------------------- */
 /* struct mlg_transport implementation                                       */
 /* ------------------------------------------------------------------------- */
@@ -273,27 +386,61 @@ static int macrdna_open(void *ctx, uint32_t dev, uint32_t linux_flags)
 {
 	(void)ctx;
 	int err = 0;
-	struct macrdna_client *cli = ensure_client(&err);
-	if (!cli)
+	struct client_session *sess = acquire_client(&err);
+	if (!sess)
 		return err;
 
 	struct macrdna_lx_open_req req = { .dev = dev, .linux_flags = linux_flags };
 	struct macrdna_lx_open_resp resp = {0};
-	int32_t r = macrdna_client_call(cli, MACRDNA_OP_LX_OPEN,
+	int32_t r = macrdna_client_call(sess->cli, MACRDNA_OP_LX_OPEN,
 				       &req, sizeof(req), &resp, sizeof(resp));
-	return (r < 0) ? r : resp.fd;
+	if (r < 0) {
+		release_client(sess);
+		return r;
+	}
+	if (resp.fd >= 0) {
+		bool added = true;
+		pthread_mutex_lock(&g_lock);
+		if (g_session == sess)
+			added = open_dev_fd_add_locked(resp.fd);
+		pthread_mutex_unlock(&g_lock);
+		if (!added) {
+			struct macrdna_lx_close_req creq = { .fd = resp.fd, .reserved = 0 };
+			(void)macrdna_client_call(sess->cli, MACRDNA_OP_LX_CLOSE,
+						 &creq, sizeof(creq), NULL, 0);
+			release_client(sess);
+			return -MACRDNA_LX_ENOMEM;
+		}
+	}
+	release_client(sess);
+	return resp.fd;
 }
 
 static int macrdna_close(void *ctx, int fd)
 {
 	(void)ctx;
-	int err = 0;
-	struct macrdna_client *cli = ensure_client(&err);
-	if (!cli)
-		return err;
+	struct client_session *sess = acquire_existing_client();
 
-	struct macrdna_lx_close_req req = { .fd = fd, .reserved = 0 };
-	return macrdna_client_call(cli, MACRDNA_OP_LX_CLOSE, &req, sizeof(req), NULL, 0);
+	int r = -MACRDNA_LX_ENODEV;
+	if (sess && !macrdna_client_is_gone(sess->cli)) {
+		struct macrdna_lx_close_req req = { .fd = fd, .reserved = 0 };
+		r = macrdna_client_call(sess->cli, MACRDNA_OP_LX_CLOSE, &req, sizeof(req), NULL, 0);
+	}
+	release_client(sess);
+
+	struct client_session *to_close = NULL;
+	pthread_mutex_lock(&g_lock);
+	bool removed = open_dev_fd_remove_locked(fd);
+	if (removed && g_open_dev_fd_count == 0 && g_session &&
+	    (atomic_load_explicit(&g_latched_err, memory_order_acquire) != 0 ||
+	     macrdna_client_is_gone(g_session->cli))) {
+		to_close = g_session;
+		g_session = NULL;
+		atomic_store_explicit(&g_latched_err, 0, memory_order_release);
+	}
+	pthread_mutex_unlock(&g_lock);
+	release_client(to_close);
+	return r;
 }
 
 static int macrdna_ioctl(void *ctx, int fd, uint32_t cmd, const void *frame, size_t frame_bytes,
@@ -304,8 +451,8 @@ static int macrdna_ioctl(void *ctx, int fd, uint32_t cmd, const void *frame, siz
 	if (frame_bytes > MACRDNA_MAX_PAYLOAD_BYTES || rbuf_cap > MACRDNA_MAX_PAYLOAD_BYTES)
 		return -MACRDNA_LX_E2BIG;
 	int err = 0;
-	struct macrdna_client *cli = ensure_client(&err);
-	if (!cli)
+	struct client_session *sess = acquire_client(&err);
+	if (!sess)
 		return err;
 
 	struct macrdna_lx_ioctl_req req = { .fd = fd, .cmd = cmd };
@@ -325,11 +472,22 @@ static int macrdna_ioctl(void *ctx, int fd, uint32_t cmd, const void *frame, siz
 		.part1_cap = (uint32_t)rbuf_cap,
 	};
 
-	int32_t r = macrdna_client_call_ex(cli, &rpc, &rep);
-	if (r != 0)
+	int32_t r = macrdna_client_call_ex(sess->cli, &rpc, &rep);
+	if (r != 0) {
+		if (macrdna_client_is_gone(sess->cli) || r == -MACRDNA_LX_ENODEV ||
+		    r == -MACRDNA_LX_ECONNRESET || r == -MACRDNA_LX_EPROTO ||
+		    r == -MACRDNA_LX_ESHUTDOWN)
+			latch_client_err(sess, r);
+		release_client(sess);
 		return r;
-	if (rep.status != 0)
+	}
+	if (rep.status != 0) {
+		if ((rep.flags & MACRDNA_FLAG_ERR_LATCHED) != 0)
+			latch_client_err(sess, rep.status);
+		release_client(sess);
 		return rep.status;
+	}
+	release_client(sess);
 	if (rep.payload_len < sizeof(resp))
 		return -MACRDNA_LX_EIO;
 
@@ -337,6 +495,150 @@ static int macrdna_ioctl(void *ctx, int fd, uint32_t cmd, const void *frame, siz
 		*reply_bytes = rep.payload_len - sizeof(resp);
 	if (result)
 		*result = resp.result;
+	return 0;
+}
+
+static bool frame_read_in(const uint8_t *frame, size_t frame_len, const struct mlg_lx_frame *head,
+                          uint64_t va, size_t size, void *dst)
+{
+	for (uint32_t i = 0; i < head->nsegs; i++) {
+		struct mlg_lx_segment seg;
+		memcpy(&seg, frame + sizeof(*head) + (size_t)i * sizeof(seg), sizeof(seg));
+		if (!(seg.dir & MLG_LX_SEG_IN))
+			continue;
+		if (va < seg.va || va - seg.va > seg.size || size > seg.size - (va - seg.va))
+			continue;
+		size_t off = (size_t)seg.data_offset + (size_t)(va - seg.va);
+		if (off > frame_len || size > frame_len - off)
+			return false;
+		memcpy(dst, frame + off, size);
+		return true;
+	}
+	return false;
+}
+
+static bool cs_frame_has_wait_for_submit(uint32_t cmd, const void *frame_ptr, size_t frame_bytes)
+{
+	if ((cmd & ~0xC0000000u) != ((uint32_t)DRM_IOCTL_AMDGPU_CS & ~0xC0000000u))
+		return false;
+	if (!frame_ptr || frame_bytes < sizeof(struct mlg_lx_frame))
+		return true;
+
+	const uint8_t *frame = (const uint8_t *)frame_ptr;
+	struct mlg_lx_frame head;
+	memcpy(&head, frame, sizeof(head));
+	if (head.magic != MLG_LX_FRAME_MAGIC || head.version != MLG_LX_VERSION ||
+	    head.header_bytes != sizeof(head) || head.total_bytes != frame_bytes ||
+	    head.nsegs > MLG_LX_MAX_SEGMENTS ||
+	    sizeof(head) + (size_t)head.nsegs * sizeof(struct mlg_lx_segment) > frame_bytes)
+		return true;
+
+	union drm_amdgpu_cs cs;
+	if (!frame_read_in(frame, frame_bytes, &head, head.arg, sizeof(cs), &cs))
+		return true;
+	if (cs.in.num_chunks == 0)
+		return false;
+	if (cs.in.num_chunks > MLG_LX_MAX_SEGMENTS)
+		return true;
+	if (cs.in.chunks > UINT64_MAX - (uint64_t)cs.in.num_chunks * sizeof(uint64_t))
+		return true;
+
+	for (uint32_t i = 0; i < cs.in.num_chunks; i++) {
+		uint64_t chunk_ptr = 0;
+		if (!frame_read_in(frame, frame_bytes, &head,
+		                   cs.in.chunks + (uint64_t)i * sizeof(uint64_t), sizeof(chunk_ptr),
+		                   &chunk_ptr))
+			return true;
+
+		struct drm_amdgpu_cs_chunk chunk;
+		if (!frame_read_in(frame, frame_bytes, &head, chunk_ptr, sizeof(chunk), &chunk))
+			return true;
+
+		if (chunk.chunk_id == AMDGPU_CHUNK_ID_SYNCOBJ_TIMELINE_WAIT) {
+			uint64_t chunk_bytes = (uint64_t)chunk.length_dw * 4ULL;
+			size_t ent_sz = sizeof(struct drm_amdgpu_cs_chunk_syncobj);
+			if (chunk_bytes % ent_sz != 0 || chunk_bytes > MLG_LX_MAX_SEGMENT_BYTES)
+				return true;
+			if (chunk.chunk_data > UINT64_MAX - chunk_bytes)
+				return true;
+			uint64_t nent = chunk_bytes / ent_sz;
+			for (uint64_t j = 0; j < nent; j++) {
+				struct drm_amdgpu_cs_chunk_syncobj ent;
+				if (!frame_read_in(frame, frame_bytes, &head,
+				                   chunk.chunk_data + j * (uint64_t)ent_sz, ent_sz,
+				                   &ent))
+					return true;
+				if ((ent.flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT) != 0)
+					return true;
+			}
+		}
+	}
+	return false;
+}
+
+static bool noreply_cs_enabled(void)
+{
+	const char *env = getenv("MACRDNA_NOREPLY_CS");
+	return !env || strcmp(env, "0") != 0;
+}
+
+static int macrdna_ioctl_noreply(void *ctx, int fd, uint32_t cmd, const void *frame,
+                                 size_t frame_bytes)
+{
+	if (!frame || frame_bytes < sizeof(struct mlg_lx_frame))
+		return -MACRDNA_LX_EINVAL;
+	if (frame_bytes > MACRDNA_MAX_PAYLOAD_BYTES)
+		return -MACRDNA_LX_E2BIG;
+
+	int latched = macrdna_mlg_latched_error();
+	if (latched != 0)
+		return latched;
+
+	if (!noreply_cs_enabled() || cs_frame_has_wait_for_submit(cmd, frame, frame_bytes)) {
+		uint64_t out_bytes = 0;
+		int chk = mlg_lx_frame_check(frame, frame_bytes, cmd, &out_bytes);
+		if (chk != 0)
+			return chk;
+		uint64_t rcap = mlg_lx_reply_bytes(out_bytes);
+		if (rcap > MACRDNA_MAX_PAYLOAD_BYTES)
+			return -MACRDNA_LX_E2BIG;
+		uint8_t rlocal[512];
+		uint8_t *rbuf = (rcap <= sizeof(rlocal)) ? rlocal : (uint8_t *)malloc((size_t)rcap);
+		if (!rbuf)
+			return -MACRDNA_LX_ENOMEM;
+		size_t reply_bytes = 0;
+		int64_t result = 0;
+		int r = macrdna_ioctl(ctx, fd, cmd, frame, frame_bytes, rbuf, (size_t)rcap,
+		                      &reply_bytes, &result, 1);
+		if (rbuf != rlocal)
+			free(rbuf);
+		if (r != 0)
+			return r;
+		return (result < 0) ? (int)result : 0;
+	}
+
+	int err = 0;
+	struct client_session *sess = acquire_client(&err);
+	if (!sess)
+		return err;
+
+	struct macrdna_lx_ioctl_req req = {.fd = fd, .cmd = cmd};
+	struct macrdna_rpc_req rpc = {
+		.op = MACRDNA_OP_LX_IOCTL,
+		.flags = MACRDNA_FLAG_NOREPLY,
+		.part0 = &req,
+		.part0_len = sizeof(req),
+		.part1 = frame,
+		.part1_len = (uint32_t)frame_bytes,
+	};
+
+	int32_t r = macrdna_client_call_ex(sess->cli, &rpc, NULL);
+	if (r != 0) {
+		latch_client_err(sess, r);
+		release_client(sess);
+		return r;
+	}
+	release_client(sess);
 	return 0;
 }
 
@@ -355,24 +657,28 @@ static int macrdna_munmap(void *ctx, uint64_t handle, void *addr, uint64_t lengt
 		munmap(addr, (size_t)length);
 
 	int err = 0;
-	struct macrdna_client *cli = ensure_client(&err);
-	if (!cli)
+	struct client_session *sess = acquire_client(&err);
+	if (!sess)
 		return err;
 
 	struct macrdna_lx_munmap_req req = { .handle = handle };
-	return macrdna_client_call(cli, MACRDNA_OP_LX_MUNMAP, &req, sizeof(req), NULL, 0);
+	int r = macrdna_client_call(sess->cli, MACRDNA_OP_LX_MUNMAP, &req, sizeof(req), NULL, 0);
+	release_client(sess);
+	return r;
 }
 
 static int macrdna_identity(void *ctx, struct mlg_pci_identity *out)
 {
 	(void)ctx;
 	int err = 0;
-	struct macrdna_client *cli = ensure_client(&err);
-	if (!cli)
+	struct client_session *sess = acquire_client(&err);
+	if (!sess)
 		return err;
 
 	struct macrdna_lx_identity_resp resp = {0};
-	int32_t r = macrdna_client_call(cli, MACRDNA_OP_LX_IDENTITY, NULL, 0, &resp, sizeof(resp));
+	int32_t r = macrdna_client_call(sess->cli, MACRDNA_OP_LX_IDENTITY,
+					NULL, 0, &resp, sizeof(resp));
+	release_client(sess);
 	if (r != 0)
 		return r;
 
@@ -391,10 +697,12 @@ static int macrdna_identity(void *ctx, struct mlg_pci_identity *out)
 static int macrdna_gone(void *ctx)
 {
 	(void)ctx;
-	pthread_mutex_lock(&g_lock);
-	struct macrdna_client *cli = g_client;
-	pthread_mutex_unlock(&g_lock);
-	return (cli != NULL && macrdna_client_is_gone(cli)) ? 1 : 0;
+	struct client_session *sess = acquire_existing_client();
+	if (!sess)
+		return 0;
+	int gone = macrdna_client_is_gone(sess->cli) ? 1 : 0;
+	release_client(sess);
+	return gone;
 }
 
 static int macrdna_scanout(void *ctx, const struct mlg_lx_scanout *req,
@@ -404,8 +712,8 @@ static int macrdna_scanout(void *ctx, const struct mlg_lx_scanout *req,
 	if (!req || !state || !result)
 		return -MACRDNA_LX_EINVAL;
 	int err = 0;
-	struct macrdna_client *cli = ensure_client(&err);
-	if (!cli)
+	struct client_session *sess = acquire_client(&err);
+	if (!sess)
 		return err;
 
 	struct macrdna_lx_scanout_req wreq;
@@ -415,9 +723,10 @@ static int macrdna_scanout(void *ctx, const struct mlg_lx_scanout *req,
 	struct macrdna_lx_scanout_resp wresp;
 	memset(&wresp, 0, sizeof(wresp));
 	_Static_assert(sizeof(wresp.state) == sizeof(*state), "scanout state layout mismatch");
-	int32_t r = macrdna_client_call(cli, MACRDNA_OP_LX_SCANOUT,
+	int32_t r = macrdna_client_call(sess->cli, MACRDNA_OP_LX_SCANOUT,
 					&wreq, (uint32_t)sizeof(wreq),
 					&wresp, (uint32_t)sizeof(wresp));
+	release_client(sess);
 	if (r != 0)
 		return r;
 	*result = wresp.driver_result;
@@ -436,8 +745,9 @@ int mlg_default_transport(struct mlg_transport *out)
 	out->mmap     = macrdna_mmap;
 	out->munmap   = macrdna_munmap;
 	out->identity = macrdna_identity;
-	out->scanout  = macrdna_scanout;
-	out->gone     = macrdna_gone;
+	out->scanout = macrdna_scanout;
+	out->gone = macrdna_gone;
+	out->ioctl_noreply = macrdna_ioctl_noreply;
 	return 0;
 }
 
@@ -464,18 +774,21 @@ static void release_fixed_maps_in_range(uintptr_t start, uintptr_t end)
 	}
 	pthread_mutex_unlock(&g_fixed_lock);
 
-	while (detached) {
-		struct fixed_map_rec *cur = detached;
-		detached = cur->next;
-		macrdna_bar_trap_unregister(cur->handle, &g_mlg_bar_ctx, NULL, NULL);
+	if (detached) {
 		int err = 0;
-		struct macrdna_client *cli = ensure_client(&err);
-		if (cli) {
-			struct macrdna_lx_munmap_req req = { .handle = cur->handle };
-			(void)macrdna_client_call(cli, MACRDNA_OP_LX_MUNMAP,
-						 &req, sizeof(req), NULL, 0);
+		struct client_session *sess = acquire_client(&err);
+		while (detached) {
+			struct fixed_map_rec *cur = detached;
+			detached = cur->next;
+			macrdna_bar_trap_unregister(cur->handle, &g_mlg_bar_ctx, NULL, NULL);
+			if (sess) {
+				struct macrdna_lx_munmap_req req = { .handle = cur->handle };
+				(void)macrdna_client_call(sess->cli, MACRDNA_OP_LX_MUNMAP,
+							 &req, sizeof(req), NULL, 0);
+			}
+			free(cur);
 		}
-		free(cur);
+		release_client(sess);
 	}
 }
 
@@ -553,11 +866,12 @@ void *macrdna_mlg_mmap(void *addr, size_t length, int prot, int flags, int fd, o
 			(void)mmap(mapped, (size_t)span, PROT_NONE,
 				   MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
 			int cerr = 0;
-			struct macrdna_client *cli = ensure_client(&cerr);
-			if (cli) {
+			struct client_session *sess = acquire_client(&cerr);
+			if (sess) {
 				struct macrdna_lx_munmap_req un = { .handle = handle };
-				(void)macrdna_client_call(cli, MACRDNA_OP_LX_MUNMAP,
+				(void)macrdna_client_call(sess->cli, MACRDNA_OP_LX_MUNMAP,
 							 &un, sizeof(un), NULL, 0);
+				release_client(sess);
 			}
 		} else {
 			(void)macrdna_munmap(NULL, handle, mapped, span);
@@ -613,14 +927,14 @@ int macrdna_mlg_munmap(void *addr, size_t length)
 
 	if (detached) {
 		int err = 0;
-		struct macrdna_client *cli = ensure_client(&err);
+		struct client_session *sess = acquire_client(&err);
 		while (detached) {
 			struct fixed_map_rec *cur = detached;
 			detached = cur->next;
 			macrdna_bar_trap_unregister(cur->handle, &g_mlg_bar_ctx, NULL, NULL);
-			if (cli) {
+			if (sess) {
 				struct macrdna_lx_munmap_req req = { .handle = cur->handle };
-				int32_t r = macrdna_client_call(cli, MACRDNA_OP_LX_MUNMAP,
+				int32_t r = macrdna_client_call(sess->cli, MACRDNA_OP_LX_MUNMAP,
 							       &req, sizeof(req), NULL, 0);
 				if (!err)
 					err = r;
@@ -631,6 +945,7 @@ int macrdna_mlg_munmap(void *addr, size_t length)
 			(void)munmap(cur->addr, (size_t)cur->span);
 			free(cur);
 		}
+		release_client(sess);
 		int ur = munmap(addr, length);
 		if (ur != 0)
 			return ur;
@@ -741,6 +1056,19 @@ int macrdna_mlg_ioctl(int fd, uint32_t linux_cmd, void *arg)
 	if (linux_cmd == (uint32_t)SYNC_IOC_FILE_INFO)
 		return emulate_sync_file_info(fd, (struct sync_file_info *)arg);
 	return mlg_ioctl(fd, linux_cmd, arg);
+}
+
+int macrdna_mlg_latched_error(void)
+{
+	return atomic_load_explicit(&g_latched_err, memory_order_acquire);
+}
+
+int macrdna_mlg_ioctl_noreply(int fd, uint32_t cmd, const void *frame, size_t frame_bytes)
+{
+	int r = macrdna_ioctl_noreply(NULL, fd, cmd, frame, frame_bytes);
+	if (r < 0)
+		errno = wire_err_to_host_errno(r);
+	return r;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -999,14 +1327,15 @@ int macrdna_mlg_materialize_kfd_sysfs(char *dir_out, size_t dir_cap, uint32_t *g
 		return -1;
 	}
 	int err = 0;
-	struct macrdna_client *cli = ensure_client(&err);
-	if (!cli) {
+	struct client_session *sess = acquire_client(&err);
+	if (!sess) {
 		errno = wire_err_to_host_errno(err);
 		return -1;
 	}
 	struct macrdna_rpc_req rpc = { .op = MACRDNA_OP_LX_KFD_TOPOLOGY };
 	struct macrdna_rpc_reply rep = {0};
-	int32_t r = macrdna_client_call_ex(cli, &rpc, &rep);
+	int32_t r = macrdna_client_call_ex(sess->cli, &rpc, &rep);
+	release_client(sess);
 	if (r != 0 || rep.status != 0 || !rep.part0 ||
 	    rep.payload_len < sizeof(struct macrdna_lx_kfd_topology_resp)) {
 		free(rep.part0);
