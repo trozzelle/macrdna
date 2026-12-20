@@ -4,6 +4,7 @@
 
 #include "cli/macrdna_doctor.h"
 #include "cli/macrdna_daemon_check.h"
+#include "cli/macrdna_runtime.h"
 #include "cli/json.h"
 
 #include <cerrno>
@@ -186,6 +187,8 @@ bool compatible_is_display_class(const std::string &line)
 	return v + 1u < line.size() && line[v] == '0' && line[v + 1u] == '3';
 }
 
+} /* namespace */
+
 /*
  * Device id (4 lowercase hex digits) of an AMD display-class PCI device in
  * `ioreg -r -c IOPCIDevice -l` output. Only `"compatible"` entries are read;
@@ -216,9 +219,6 @@ bool find_amd_pci_device(const std::string &ioreg_out, std::string &dev_hex)
 	dev_hex = first;
 	return true;
 }
-
-} /* namespace */
-
 DoctorProbes make_default_doctor_probes()
 {
 	DoctorProbes p;
@@ -446,7 +446,10 @@ std::vector<DoctorCheck> run_doctor_checks(const InstallPaths &paths,
 		bool has_fw = false;
 		if (probes.file_exists) {
 			const char *fw_env = std::getenv("MACRDNA_FW_DIR");
+			const std::string user_fw = user_firmware_dir();
 			if (fw_env && fw_env[0] != '\0' && probes.file_exists(fw_env))
+				has_fw = true;
+			else if (!user_fw.empty() && probes.file_exists(user_fw))
 				has_fw = true;
 			else if (probes.file_exists(paths.share_dir + "/firmware/amdgpu"))
 				has_fw = true;

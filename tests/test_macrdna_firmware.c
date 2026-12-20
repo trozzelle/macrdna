@@ -106,6 +106,12 @@ static void rm_rf(const char *path)
 
 static void test_resolve_layouts(const char *root)
 {
+	/* Isolate from any real user firmware installed on the host. */
+	char empty_xdg[PATH_MAX];
+	snprintf(empty_xdg, sizeof(empty_xdg), "%s/empty_xdg", root);
+	mkdir_p(empty_xdg);
+	assert(setenv("XDG_DATA_HOME", empty_xdg, 1) == 0);
+
 	char installed_fw[PATH_MAX];
 	char installed_libexec[PATH_MAX];
 	char installed_bin[PATH_MAX];
@@ -179,8 +185,49 @@ static void test_resolve_layouts(const char *root)
 	/* Buffer too small */
 	assert(macrdna_firmware_resolve_dir(installed_fw, NULL, NULL, out, 4u) == -ENAMETOOLONG);
 	assert(macrdna_firmware_resolve_dir(installed_fw, NULL, NULL, NULL, 16u) == -EINVAL);
+	/* User-installed firmware dir ($XDG_DATA_HOME/macrdna/firmware/amdgpu) beats exe-relative,
+	 * but loses to explicit --firmware-dir and MACRDNA_FW_DIR. */
+	char user_xdg[PATH_MAX];
+	char user_fw[PATH_MAX];
+	snprintf(user_xdg, sizeof(user_xdg), "%s/user_xdg", root);
+	snprintf(user_fw, sizeof(user_fw), "%s/macrdna/firmware/amdgpu", user_xdg);
+	mkdir_p(user_fw);
+	assert(setenv("XDG_DATA_HOME", user_xdg, 1) == 0);
+	assert(macrdna_firmware_user_dir(out, sizeof(out)) == 0);
+	assert(strcmp(out, user_fw) == 0);
+	assert(macrdna_firmware_user_dir(out, 4u) == -ENAMETOOLONG);
+	assert(macrdna_firmware_user_dir(NULL, 16u) == -EINVAL);
+	/* Empty user firmware dir falls through to exe-relative prefix firmware */
+	assert(macrdna_firmware_resolve_dir(NULL, NULL, installed_libexec, out, sizeof(out)) == 0);
+	assert(strcmp(out, installed_fw) == 0);
+	/* Once populated, user firmware dir wins over exe-relative */
+	snprintf(sample_bin, sizeof(sample_bin), "%s/gc_11_0_0_me.bin", user_fw);
+	write_file_bytes(sample_bin, payload, sizeof(payload));
+	assert(macrdna_firmware_resolve_dir(NULL, NULL, installed_libexec, out, sizeof(out)) == 0);
+	assert(strcmp(out, user_fw) == 0);
+	/* Explicit env/override still win over user firmware dir and fail fast if invalid */
+	assert(macrdna_firmware_resolve_dir(NULL, installed_fw, installed_libexec, out,
+	                                    sizeof(out)) == 0);
+	assert(strcmp(out, installed_fw) == 0);
+	assert(macrdna_firmware_resolve_dir(intree_fw, NULL, installed_libexec, out, sizeof(out)) ==
+	       0);
+	assert(strcmp(out, intree_fw) == 0);
+	assert(macrdna_firmware_resolve_dir(missing, NULL, installed_libexec, out, sizeof(out)) ==
+	       -ENOENT);
+	assert(macrdna_firmware_resolve_dir(NULL, missing, installed_libexec, out, sizeof(out)) ==
+	       -ENOENT);
+	/* Relative XDG_DATA_HOME is ignored and falls back to HOME */
+	char fake_home[PATH_MAX];
+	char home_fw[PATH_MAX];
+	snprintf(fake_home, sizeof(fake_home), "%s/fake_home", root);
+	snprintf(home_fw, sizeof(home_fw), "%s/.local/share/macrdna/firmware/amdgpu", fake_home);
+	assert(setenv("XDG_DATA_HOME", "relative/path", 1) == 0);
+	assert(setenv("HOME", fake_home, 1) == 0);
+	assert(macrdna_firmware_user_dir(out, sizeof(out)) == 0);
+	assert(strcmp(out, home_fw) == 0);
+	assert(setenv("XDG_DATA_HOME", empty_xdg, 1) == 0);
 
-	printf("  [PASS] firmware directory resolution layouts & fail-fast overrides\n");
+	printf("  [PASS] firmware directory resolution layouts, user dir & fail-fast overrides\n");
 }
 
 static void test_load_filtering_and_errors(const char *root)

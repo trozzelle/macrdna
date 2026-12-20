@@ -34,15 +34,20 @@ void print_uninstall_usage(FILE *out)
 		out,
 		"Usage: macrdna uninstall [options]\n"
 		"\n"
-		"Remove macrdna cleanly for the current installation method (.pkg, Homebrew, or prefix):\n"
+		"Remove macrdna cleanly for the current installation method (.pkg, Homebrew, or "
+		"prefix):\n"
 		"  - Stops and removes the com.macrdna.macrdnad LaunchAgent\n"
-		"  - Removes /opt/macrdna, /etc/paths.d/macrdna, and the pkgutil receipt (for .pkg installs)\n"
-		"  - Or removes the installed prefix and its ~/.local/bin symlink (for install.sh installs)\n"
-		"  - Leaves stock TinyGPU.app untouched (DriverKit extensions must be disabled in System Settings)\n"
+		"  - Removes /opt/macrdna, /etc/paths.d/macrdna, and the pkgutil receipt (for .pkg "
+		"installs)\n"
+		"  - Or removes the installed prefix and its ~/.local/bin symlink (for install.sh "
+		"installs)\n"
+		"  - Leaves stock TinyGPU.app untouched (DriverKit extensions must be disabled in "
+		"System Settings)\n"
 		"\n"
 		"Options:\n"
 		"  -y, --yes      Skip confirmation prompt (required in non-interactive shells)\n"
-		"  --purge        Also remove ~/.config/macrdna, ~/.cache/macrdna, and ~/Library/Logs/macrdna\n"
+		"  --purge        Also remove ~/.config/macrdna, ~/.cache/macrdna, "
+		"~/.local/share/macrdna, and ~/Library/Logs/macrdna\n"
 		"  --dry-run      Print planned removal actions without modifying the system\n"
 		"  -h, --help     Show this help\n");
 }
@@ -249,6 +254,7 @@ std::vector<std::string> user_purge_dirs(const std::string &home)
 	return {
 		home + "/.config/macrdna",
 		home + "/.cache/macrdna",
+		home + "/.local/share/macrdna",
 		home + "/Library/Logs/macrdna",
 	};
 }
@@ -660,10 +666,9 @@ UninstallResult run_uninstall(const InstallPaths &paths,
 			"  brew uninstall macrdna\n",
 			root.c_str());
 		if (opts.purge) {
-			std::fprintf(
-				out,
-				"To also remove user config, cache, and logs:\n"
-				"  rm -rf ~/.config/macrdna ~/.cache/macrdna ~/Library/Logs/macrdna\n");
+			std::fprintf(out, "To also remove user config, cache, firmware, and logs:\n"
+			                  "  rm -rf ~/.config/macrdna ~/.cache/macrdna "
+			                  "~/.local/share/macrdna ~/Library/Logs/macrdna\n");
 		}
 		print_tinygpu_note(out);
 		res.exit_code = 0;

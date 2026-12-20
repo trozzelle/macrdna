@@ -54,37 +54,50 @@ struct ServiceInstallConfig {
 	uint32_t                 desktop_poll_ms = 250u;
 };
 
-/* Escape XML special characters for Apple plist string values. */
+/*
+ * Escape XML special characters for Apple plist string values. Values are never altered
+ * otherwise: check them with is_plist_safe_text() first (the render_* functions do).
+ */
 std::string xml_escape(std::string_view s);
+
+/*
+ * True when s is valid UTF-8 free of control characters (C0 controls other than TAB, LF, and CR,
+ * which XML 1.0 forbids, and DEL) and of the noncharacters U+FFFE and U+FFFF, which XML 1.0 also
+ * forbids.
+ */
+bool is_plist_safe_text(std::string_view s);
 
 /* Returns true when a path resides under /Volumes/ (external/removable volume). */
 bool path_is_external_volume(std::string_view path);
 
-/* Parse CLI flags for `macrdna service install ...`. Returns 0 on success or -EINVAL. */
+/*
+ * Parse CLI flags for `macrdna service install ...`. Returns 0 on success or -EINVAL, including
+ * for a value a LaunchAgent plist cannot carry (err names the option).
+ */
 int parse_service_install_args(const std::vector<std::string> &args,
 			       ServiceInstallConfig &cfg,
 			       std::string &err);
 
-/* Render launchd property list XML for each managed LaunchAgent. */
-std::string render_macrdnad_plist(const InstallPaths &paths,
-				 const ServiceInstallConfig &cfg,
-				 const std::string &logs_dir);
+/*
+ * Render launchd property list XML for each managed LaunchAgent into out. Returns 0, or -EINVAL
+ * (out left empty) with err naming the first value (option, inherited environment variable,
+ * install, binary, or log path) that holds control characters, characters XML 1.0 forbids, or
+ * invalid UTF-8 a plist cannot carry.
+ */
+int render_macrdnad_plist(const InstallPaths &paths, const ServiceInstallConfig &cfg,
+                          const std::string &logs_dir, std::string &out, std::string &err);
 
-std::string render_macrdna_serve_plist(const InstallPaths &paths,
-				      const ServiceInstallConfig &cfg,
-				      const std::string &logs_dir);
+int render_macrdna_serve_plist(const InstallPaths &paths, const ServiceInstallConfig &cfg,
+                               const std::string &logs_dir, std::string &out, std::string &err);
 
-std::string render_loom_serve_plist(const InstallPaths &paths,
-				    const ServiceInstallConfig &cfg,
-				    const std::string &logs_dir);
+int render_loom_serve_plist(const InstallPaths &paths, const ServiceInstallConfig &cfg,
+                            const std::string &logs_dir, std::string &out, std::string &err);
 
-std::string render_dock_agent_plist(const InstallPaths &paths,
-				    const ServiceInstallConfig &cfg,
-				    const std::string &logs_dir);
+int render_dock_agent_plist(const InstallPaths &paths, const ServiceInstallConfig &cfg,
+                            const std::string &logs_dir, std::string &out, std::string &err);
 
-std::string render_display_agent_plist(const InstallPaths &paths,
-				       const ServiceInstallConfig &cfg,
-				       const std::string &logs_dir);
+int render_display_agent_plist(const InstallPaths &paths, const ServiceInstallConfig &cfg,
+                               const std::string &logs_dir, std::string &out, std::string &err);
 
 /* CLI handlers: `macrdna service <subcmd>` and top-level `macrdna logs`. */
 int cmd_service(const InstallPaths &paths, const std::vector<std::string> &args);
@@ -119,6 +132,17 @@ bool is_valid_display_connector(std::string_view connector);
 /* Bounds for the display-agent hotplug poll interval, in milliseconds. */
 constexpr uint32_t kDisplayPollMsMin = 50u;
 constexpr uint32_t kDisplayPollMsMax = 5000u;
+
+/* Extract the last informative line from a macrdnad log tail (sanitizing control chars). */
+std::string extract_last_daemon_log_hint(const std::string &log_tail);
+
+/* Format a clear offline explanation for `macrdna status` when macrdnad is unreachable. */
+std::string format_daemon_offline_summary(const std::string &sock_path, int probe_err,
+                                          const std::string &service_state,
+                                          const std::string &log_hint, bool egpu_detected);
+
+/* Probe launchd, PCIe, and macrdnad.log to build an offline diagnostic summary. */
+std::string describe_daemon_offline(const std::string &sock_path, int probe_err);
 
 } /* namespace macrdna::cli */
 

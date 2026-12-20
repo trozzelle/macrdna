@@ -36,6 +36,25 @@ for f in "$STAGE_B/lib/"*.dylib "$STAGE_B/bin/"* "$STAGE_B/libexec/macrdna/"*; d
   fi
 done
 
+echo "==> Verifying Mach-O header pad accommodates Homebrew-length install_name relocation"
+HEADERPAD_DIR="$TMP/headerpad-check"
+mkdir -p "$HEADERPAD_DIR"
+for f in "$STAGE_B/lib/"*.dylib "$ROOT/build/hsa/libhsa-runtime64.0.1.0.dylib"; do
+  [[ -f "$f" && ! -L "$f" ]] || continue
+  base="$(basename "$f")"
+  cp "$f" "$HEADERPAD_DIR/$base"
+  chmod u+w "$HEADERPAD_DIR/$base"
+  install_name_tool -id "/opt/homebrew/opt/macrdna/libexec/lib/$base" "$HEADERPAD_DIR/$base" 2>/dev/null
+done
+for f in "$STAGE_B/bin/"* "$STAGE_B/libexec/macrdna/"*; do
+  [[ -f "$f" && ! -L "$f" ]] || continue
+  file "$f" | grep -q "Mach-O" || continue
+  base="$(basename "$f")"
+  cp "$f" "$HEADERPAD_DIR/$base"
+  chmod u+w "$HEADERPAD_DIR/$base"
+  install_name_tool -add_rpath "/opt/homebrew/opt/macrdna/libexec/lib" "$HEADERPAD_DIR/$base" 2>/dev/null
+done
+
 echo "==> Verifying zero 'cinder' refs in staged SDK metadata/headers"
 if rg -i '\bcinder\b' "$STAGE_B/include/macrdna" "$STAGE_B/lib/pkgconfig" "$STAGE_B/lib/cmake" >/dev/null 2>&1; then
   echo "FAIL: found leftover cinder reference in staged SDK" >&2

@@ -4,6 +4,29 @@ All notable changes to macrdna are documented here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Added
+- **`macrdna gpu queue` and `macrdna gpu clean [--keep N]`:** `queue` lists running jobs and the FIFO wait queue with each job's position, pause blocking, and device reservations (`--json` for scripts); `clean` reaps dead workers and drops finished job history and logs, keeping the `N` newest (0..50, default 0).
+- **`--no-persist` alias for `--no-save`** on `macrdna power set` and `macrdna power reset`.
+
+### Fixed
+- **Release installer (`scripts/install-release.sh`):** refuses to replace system directories, the home directory and its standard subdirectories, source checkouts, unreadable directories, and non-empty directories that are not a macrdna installation, comparing the prefix in its physical form and by file identity, and its spelling case-insensitively, so relative paths, `.` and `..` segments, symlinked parent directories (including a symlink to `/`), symlinks to a protected directory, and case or Unicode normalization variants cannot bypass the check; keeps installed recipe apps (`apps/`) across in-place upgrades and restores the previous installation intact if carrying them over fails or the upgrade is interrupted (`SIGHUP`, `SIGINT`, `SIGTERM`); bounds the latest-release lookup with connect and total timeouts; and rejects archives that are not a macrdna release tree.
+- **LaunchAgent plists (`macrdna service install`):** every value embedded in the `macrdnad`, `llama-server`, `loom-serve`, and `dock-agent` agents (options, inherited environment, PATH, install, binary, and log paths) must be valid UTF-8 without ASCII control characters (other than TAB, LF, and CR) or the noncharacters U+FFFE and U+FFFF that XML 1.0 forbids; the first offending value is named and nothing is written. All agents are rendered before any running service is stopped.
+- **GPU scheduler text:** job commands, labels, working directories, the `gpu submit` state directory (which holds recorded job logs), and `gpu pause --reason` must be valid UTF-8, and a scheduler state that is not valid UTF-8 is never saved (`-EILSEQ`).
+
+## [0.3.2] - 2026-12-09
+
+### Fixed
+- **Self-contained `macrdna runtime install firmware-all`:** implemented pinned `linux-firmware` sparse-checkout, exact commit + 36-entry SHA-256 verification, and atomic staging natively inside `macrdna runtime` so Homebrew, `.pkg`, and tarball installs work with no source checkout. Installed firmware lives in `$XDG_DATA_HOME/macrdna/firmware/amdgpu/` (default `~/.local/share/macrdna/firmware/amdgpu/`), survives package upgrades, is resolved ahead of the bundled prefix firmware by `macrdnad` and `macrdna doctor`, and is cleaned up by `macrdna runtime remove firmware-all` and `macrdna uninstall --purge`.
+- **Offline daemon diagnostics (`macrdna status`, `macrdna service status`, `macrdna-stat`):** when `macrdnad` is unreachable, interactive status output now reports LaunchAgent state, PCIe AMD GPU presence, the sanitized last informative line from `~/Library/Logs/macrdna/macrdnad.log`, and concrete next steps instead of raw `No such file or directory`, while preserving `--json`, `--gfx-target`, `--watch`, and exit code `1` for scripts.
+
+## [0.3.1] - 2026-12-09
+
+### Fixed
+- **Homebrew Mach-O relocation (`-Wl,-headerpad_max_install_names`):** linked every Makefile-built Mach-O dylib and executable (`libhsa-runtime64.0.1.0.dylib`, `libmlg_drm.dylib`, `libdrm_mlg.dylib`, `libmacrdna_metal.dylib`, `macrdnad`, `macrdna`, `macrdna-probe`, `macrdna-stat`) with `-Wl,-headerpad_max_install_names` so Homebrew's `fix_dynamic_linkage` and `install_name_tool` relocations succeed without `MachO::HeaderPadError`, with a regression test in `tests/test_sdk_consumer.sh`.
+
+### Changed
+- **Repository layout cleanup:** inlined `lychee` flags in `Makefile` (removing `.lychee.toml`) and moved `THIRD_PARTY_LICENSES.md` into `LICENSES/THIRD_PARTY_LICENSES.md` (preserving the staged `share/macrdna/licenses/THIRD_PARTY_LICENSES.md` output path).
+
 ## [0.3.0] - 2026-12-08
 
 ### Added
@@ -66,7 +89,9 @@ Initial release.
 - Hardware-verified target: AMD Radeon AI PRO R9700 (`1002:7551`, `gfx1201`) over Thunderbolt 5 (verified on both the signed/notarized release archive and a cold source build).
 - RDNA 3 and other RDNA 4 GPUs are experimental / community-tested.
 
-[Unreleased]: https://github.com/trozzelle/macrdna/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/trozzelle/macrdna/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/trozzelle/macrdna/compare/v0.3.1...v0.3.2
+[0.3.1]: https://github.com/trozzelle/macrdna/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/trozzelle/macrdna/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/trozzelle/macrdna/compare/v0.2.0...v0.2.2
 [0.2.0]: https://github.com/trozzelle/macrdna/compare/v0.1.0...v0.2.0

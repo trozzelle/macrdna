@@ -4,7 +4,7 @@
  * Zero-GPU multi-process verification of `macrdna gpu` runtime behavior:
  * concurrent Metal + R9700 overlap, strict FIFO dual-GPU reservation,
  * sync `run` stdin/env/exit-code/--no-wait/--timeout, SIGINT process-group
- * cleanup & re-raise, async `submit`/`wait`/`logs`/`cancel`, `pause`/`resume`
+ * cleanup & re-raise, async `submit`/`wait`/`logs`/`cancel`/`queue`/`clean`, `pause`/`resume`
  * isolation, fake macrdnad telemetry, LaunchAgent auto-yield across bursts,
  * crashed-worker yield recovery, and symlink state-dir rejection.
  */
@@ -420,6 +420,26 @@ void test_strict_fifo_both_reservation()
 	assert(st_json["devices"]["metal"]["state"].as_string() == "reserved");
 	assert(st_json["devices"]["metal"]["reserved_by"].as_string() == id2);
 
+	/* `queue` lists j1 as active and j2, j3 in FIFO order with j2's Metal reservation. */
+	auto q = run_gpu_captured({"queue", "--json", "--state-dir", state_dir}, ops);
+	assert(q.exit_code == 0);
+	JsonValue qj = parse_json_or_die(q.stdout_str);
+	assert(qj["active"].as_array().size() == 1u);
+	assert(qj["active"].as_array()[0]["id"].as_string() == id1);
+	assert(qj["queue"].as_array().size() == 2u);
+	assert(qj["queue"].as_array()[0]["id"].as_string() == id2);
+	assert(qj["queue"].as_array()[0]["position"].as_int() == 1);
+	assert(qj["queue"].as_array()[0]["reserved"].as_string() == "metal");
+	assert(!qj["queue"].as_array()[0]["blocked_by_pause"].as_bool());
+	assert(qj["queue"].as_array()[1]["id"].as_string() == id3);
+	assert(qj["queue"].as_array()[1]["position"].as_int() == 2);
+	assert(qj["queue"].as_array()[1]["reserved"].as_string() == "none");
+	auto qt = run_gpu_captured({"queue", "--state-dir", state_dir}, ops);
+	assert(qt.exit_code == 0);
+	assert(qt.stdout_str.find("Active (1):") != std::string::npos);
+	assert(qt.stdout_str.find("Queue (2, FIFO order):") != std::string::npos);
+	assert(qt.stdout_str.find("[reserves metal]") != std::string::npos);
+
 	/* Release j1 and wait for all jobs. */
 	write_file_text(j1_release, "go\n");
 	assert(run_gpu_captured({"wait", id1, "--timeout", "10", "--state-dir", state_dir}, ops).exit_code == 0);
@@ -429,8 +449,115 @@ void test_strict_fifo_both_reservation()
 	const std::string ord = read_file_text(order_log);
 	assert(ord == "j1_start\nj1_end\nj2_start\nj2_end\nj3_start\nj3_end\n");
 
+	/* `clean --keep 1` drops the two oldest finished jobs and their logs. */
+	auto cl =
+		run_gpu_captured({"clean", "--keep", "1", "--json", "--state-dir", state_dir}, ops);
+	assert(cl.exit_code == 0);
+	JsonValue cj = parse_json_or_die(cl.stdout_str);
+	assert(cj["removed"].as_array().size() == 2u);
+	assert(cj["removed"].as_array()[0].as_string() == id1);
+	assert(cj["removed"].as_array()[1].as_string() == id2);
+	assert(cj["kept_history"].as_int() == 1);
+	assert(cj["active"].as_int() == 0 && cj["queued"].as_int() == 0);
+	GpuSchedState after;
+	std::string err;
+	assert(load_gpu_sched_state_file(state_dir + "/state.json", after, err) == 0);
+	assert(after.history.size() == 1u && after.history[0].id == id3);
+	assert(!file_exists(state_dir + "/jobs/" + id1 + ".log"));
+	assert(!file_exists(state_dir + "/jobs/" + id2 + ".log"));
+	assert(file_exists(state_dir + "/jobs/" + id3 + ".log"));
+	auto qe = run_gpu_captured({"queue", "--state-dir", state_dir}, ops);
+	assert(qe.exit_code == 0 && qe.stdout_str == "GPU queue is empty\n");
+	auto cl0 = run_gpu_captured({"clean", "--state-dir", state_dir}, ops);
+	assert(cl0.exit_code == 0);
+	assert(cl0.stdout_str == "removed 1 finished job (active=0 queued=0)\n");
+
 	rm_rf(root);
 	std::printf("  [PASS] strict_fifo_both_reservation\n");
+}
+
+void test_queue_clean_flags_and_utf8_rejection()
+{
+	const std::string root = make_temp_dir("utf8_flags");
+	const std::string state_dir = root + "/state";
+	FakeServiceFixture svc(root);
+	GpuPlatformOps ops = svc.make_ops();
+
+	/* Out-of-range or malformed --keep values and unknown flags are usage errors. */
+	assert(run_gpu_captured({"clean", "--keep", "51", "--state-dir", state_dir}, ops)
+	               .exit_code == 2);
+	assert(run_gpu_captured({"clean", "--keep", "-1", "--state-dir", state_dir}, ops)
+	               .exit_code == 2);
+	assert(run_gpu_captured({"clean", "--keep", "x", "--state-dir", state_dir}, ops)
+	               .exit_code == 2);
+	assert(run_gpu_captured({"clean", "--bogus", "--state-dir", state_dir}, ops).exit_code ==
+	       2);
+	assert(run_gpu_captured({"queue", "--bogus", "--state-dir", state_dir}, ops).exit_code ==
+	       2);
+	auto ce = run_gpu_captured({"clean", "--keep", "50", "--json", "--state-dir", state_dir},
+	                           ops);
+	assert(ce.exit_code == 0);
+	JsonValue cej = parse_json_or_die(ce.stdout_str);
+	assert(cej["removed"].as_array().empty() && cej["kept_history"].as_int() == 50);
+	auto qe = run_gpu_captured({"queue", "--json", "--state-dir", state_dir}, ops);
+	assert(qe.exit_code == 0);
+	JsonValue qej = parse_json_or_die(qe.stdout_str);
+	assert(qej["active"].as_array().empty() && qej["queue"].as_array().empty());
+
+	/* Text that JSON cannot carry never reaches state.json: nothing is queued or run. */
+	const std::string marker = root + "/ran";
+	const std::string touch = "touch '" + marker + "'";
+	assert(run_gpu_captured({"run", "--device", "metal", "--label", "bad\xff", "--state-dir",
+	                         state_dir, "--", "/bin/sh", "-c", touch},
+	                        ops)
+	               .exit_code == 2);
+	assert(run_gpu_captured({"run", "--device", "metal", "--state-dir", state_dir, "--",
+	                         "/bin/sh", "-c", touch + " #\xc0\xaf"},
+	                        ops)
+	               .exit_code == 2);
+	assert(run_gpu_captured({"submit", "--device", "r9700", "--label", "caf\xe9", "--state-dir",
+	                         state_dir, "--", "/bin/sh", "-c", touch},
+	                        ops)
+	               .exit_code == 2);
+	assert(run_gpu_captured({"submit", "--device", "r9700", "--state-dir", state_dir, "--",
+	                         "/bin/echo", "\xed\xa0\x80"},
+	                        ops)
+	               .exit_code == 2);
+	assert(run_gpu_captured({"pause", "metal", "--reason", "hot\xff", "--state-dir", state_dir},
+	                        ops)
+	               .exit_code == 2);
+	/*
+	 * A detached job records its log path under the state directory, so a state directory that
+	 * is not UTF-8 is refused before a job ID, log file, or worker exists.
+	 */
+	const std::string bad_state_dir = root + "/state\xff";
+	assert(run_gpu_captured({"submit", "--device", "r9700", "--state-dir", bad_state_dir, "--",
+	                         "/bin/sh", "-c", touch},
+	                        ops)
+	               .exit_code == 2);
+	assert(!file_exists(bad_state_dir));
+	assert(!file_exists(marker));
+	GpuSchedState st;
+	std::string err;
+	assert(load_gpu_sched_state_file(state_dir + "/state.json", st, err) == 0);
+	assert(st.queue.empty() && st.active.empty() && st.history.empty());
+	assert(!st.metal_pause.paused && !st.r9700_pause.paused);
+
+	/* Well-formed multi-byte labels and reasons are accepted. */
+	auto ok = run_gpu_captured({"run", "--device", "metal", "--label", "caf\xc3\xa9",
+	                            "--state-dir", state_dir, "--", "/bin/sh", "-c", touch},
+	                           ops);
+	assert(ok.exit_code == 0 && file_exists(marker));
+	assert(run_gpu_captured(
+		       {"pause", "metal", "--reason", "\xe6\x97\xa5", "--state-dir", state_dir},
+		       ops)
+	               .exit_code == 0);
+	assert(load_gpu_sched_state_file(state_dir + "/state.json", st, err) == 0);
+	assert(st.metal_pause.paused && st.metal_pause.reason == "\xe6\x97\xa5");
+	assert(st.history.size() == 1u && st.history[0].label == "caf\xc3\xa9");
+
+	rm_rf(root);
+	std::printf("  [PASS] queue_clean_flags_and_utf8_rejection\n");
 }
 
 void test_run_exports_selected_socket_to_child()
@@ -1093,6 +1220,7 @@ int main()
 	std::printf("Running macrdna GPU scheduler CLI integration tests...\n");
 	test_concurrent_metal_and_r9700_overlap();
 	test_strict_fifo_both_reservation();
+	test_queue_clean_flags_and_utf8_rejection();
 	test_sync_run_stdin_exit_env_timeout_nowait();
 	test_run_exports_selected_socket_to_child();
 	test_sigint_process_group_cleanup_and_reraise();

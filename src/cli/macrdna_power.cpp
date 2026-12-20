@@ -580,7 +580,8 @@ int parse_power_cli_args(const std::vector<std::string> &args,
 				err = "--socket requires a non-empty path";
 				return -EINVAL;
 			}
-		} else if ((is_set || is_reset) && name == "--no-save") {
+		} else if ((is_set || is_reset) &&
+		           (name == "--no-save" || name == "--no-persist")) {
 			if (!flag_only())
 				return -EINVAL;
 			no_save = true;

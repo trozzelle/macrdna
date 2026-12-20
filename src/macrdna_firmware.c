@@ -200,6 +200,32 @@ static bool current_exe_dir(char *out, size_t out_sz)
 #endif
 }
 
+int macrdna_firmware_user_dir(char *out_dir, size_t out_dir_sz)
+{
+	if (!out_dir || out_dir_sz == 0u)
+		return -EINVAL;
+	out_dir[0] = '\0';
+
+	const char *xdg = getenv("XDG_DATA_HOME");
+	if (xdg && xdg[0] == '/') {
+		size_t xlen = stripped_len(xdg);
+		if (!join_path(out_dir, out_dir_sz, xdg, xlen, "macrdna/firmware/amdgpu"))
+			return -ENAMETOOLONG;
+		return 0;
+	}
+
+	const char *home = getenv("HOME");
+	if (home && home[0] == '/') {
+		size_t hlen = stripped_len(home);
+		if (!join_path(out_dir, out_dir_sz, home, hlen,
+		               ".local/share/macrdna/firmware/amdgpu"))
+			return -ENAMETOOLONG;
+		return 0;
+	}
+
+	return -ENOENT;
+}
+
 int macrdna_firmware_resolve_dir(const char *override_dir,
 				const char *env_dir,
 				const char *exe_dir,
@@ -218,7 +244,13 @@ int macrdna_firmware_resolve_dir(const char *override_dir,
 	if (env_dir && env_dir[0])
 		return normalize_candidate_dir(env_dir, out_dir, out_dir_sz);
 
-	/* 3. Executable-relative candidates (no CWD probes) */
+	/* 3. User-installed firmware directory (survives package/Homebrew upgrades) */
+	char user_cand[PATH_MAX];
+	if (macrdna_firmware_user_dir(user_cand, sizeof(user_cand)) == 0 &&
+	    normalize_candidate_dir(user_cand, out_dir, out_dir_sz) == 0)
+		return 0;
+
+	/* 4. Executable-relative candidates (no CWD probes) */
 	char exe_buf[PATH_MAX];
 	const char *ed = exe_dir;
 	if (!ed || !ed[0]) {

@@ -161,6 +161,9 @@ struct JsonDumpsOptions {
 };
 std::string json_dumps_python(const JsonValue &v, const JsonDumpsOptions &opts = {});
 
+/* True when s is well-formed UTF-8 (RFC 3629: no overlong forms, surrogates, or > U+10FFFF). */
+bool is_valid_utf8(std::string_view s);
+
 /* Append escaped JSON string (including surrounding quotes) to out. */
 void json_append_escaped(std::string &out, std::string_view s);
 

@@ -36,7 +36,10 @@ struct macrdna_firmware_load_stats {
  *   1. override_dir (if non-empty) — accepts <dir> containing .bin files or <dir>/amdgpu.
  *      If explicitly set and invalid, fails fast without falling through.
  *   2. env_dir ($MACRDNA_FW_DIR, if override_dir is NULL/empty) — same rule.
- *   3. exe_dir-relative candidates (never probes CWD):
+ *   3. User-installed firmware directory (if present and containing .bin files):
+ *        - $XDG_DATA_HOME/macrdna/firmware/amdgpu (when XDG_DATA_HOME is absolute)
+ *        - $HOME/.local/share/macrdna/firmware/amdgpu (otherwise)
+ *   4. exe_dir-relative candidates (never probes CWD):
  *        - <prefix>/libexec/macrdna -> <prefix>/share/macrdna/firmware/amdgpu
  *        - <prefix>/bin            -> <prefix>/share/macrdna/firmware/amdgpu
  *        - <repo>/build            -> <repo>/third_party/mac_linuxgpu/build/firmware/amdgpu
@@ -53,6 +56,16 @@ int macrdna_firmware_resolve_dir(const char *override_dir,
 				const char *exe_dir,
 				char *out_dir,
 				size_t out_dir_sz);
+
+/*
+ * Compute the user-level amdgpu firmware directory path:
+ *   $XDG_DATA_HOME/macrdna/firmware/amdgpu (if XDG_DATA_HOME is absolute), else
+ *   $HOME/.local/share/macrdna/firmware/amdgpu (if HOME is absolute).
+ * Does not require the directory to exist yet.
+ * Returns 0 on success, -EINVAL on bad arguments, -ENOENT if neither env var
+ * yields an absolute path, or -ENAMETOOLONG if out_dir_sz is insufficient.
+ */
+int macrdna_firmware_user_dir(char *out_dir, size_t out_dir_sz);
 
 /*
  * Load all regular .bin files under amdgpu_dir into adopt_fn under the

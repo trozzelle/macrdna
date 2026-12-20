@@ -580,6 +580,54 @@ void test_json_roundtrip_and_atomic_persistence()
 	assert(save_gpu_sched_state_file_atomic(retry_state, orig, err) == 0);
 	assert(load_gpu_sched_state_file(retry_state, loaded, err) == 0);
 
+	/*
+	 * A job started from a directory whose name is not UTF-8 (possible on non-APFS volumes),
+	 * or any other record string that is not UTF-8, is refused with -EILSEQ, so state.json
+	 * never holds text that strict JSON readers reject. The previous state stays intact.
+	 */
+	{
+		GpuSchedState bad = orig;
+		auto jc = make_queued_job(bad, kGpuDevR9700, 704, true, GpuJobMode::Sync, "latin1");
+		jc.cwd = "/Volumes/ext/caf\xe9";
+		bad.queue.push_back(jc);
+		assert(save_gpu_sched_state_file_atomic(retry_state, bad, err) == -EILSEQ);
+		assert(err.find("UTF-8") != std::string::npos);
+	}
+	{
+		GpuSchedState bad = orig;
+		auto jl = make_queued_job(bad, kGpuDevMetal, 705, true, GpuJobMode::Async,
+		                          "lbl\xc0\xaf");
+		bad.queue.push_back(jl);
+		assert(save_gpu_sched_state_file_atomic(retry_state, bad, err) == -EILSEQ);
+	}
+	{
+		GpuSchedState bad = orig;
+		auto jv = make_queued_job(bad, kGpuDevMetal, 706);
+		jv.argv = {"/bin/echo", "\xed\xa0\x80"}; /* encoded UTF-16 surrogate */
+		bad.queue.push_back(jv);
+		assert(save_gpu_sched_state_file_atomic(retry_state, bad, err) == -EILSEQ);
+	}
+	{
+		GpuSchedState bad = orig;
+		bad.metal_pause.paused = true;
+		bad.metal_pause.reason = "hot\xff";
+		assert(save_gpu_sched_state_file_atomic(retry_state, bad, err) == -EILSEQ);
+	}
+	assert(load_gpu_sched_state_file(retry_state, loaded, err) == 0);
+	assert(loaded.next_job_id == orig.next_job_id && loaded.queue.size() == orig.queue.size());
+	assert(loaded.metal_pause.reason == orig.metal_pause.reason);
+	/* Well-formed multi-byte text still round-trips byte for byte. */
+	{
+		GpuSchedState good = orig;
+		auto ju = make_queued_job(good, kGpuDevMetal, 707, true, GpuJobMode::Sync,
+		                          "caf\xc3\xa9 \xf0\x9f\x9a\x80");
+		ju.cwd = "/tmp/\xe6\x97\xa5\xe6\x9c\xac";
+		good.queue.push_back(ju);
+		assert(save_gpu_sched_state_file_atomic(retry_state, good, err) == 0);
+		assert(load_gpu_sched_state_file(retry_state, loaded, err) == 0);
+		assert(loaded.queue.back().label == ju.label && loaded.queue.back().cwd == ju.cwd);
+	}
+
 	rm_rf(root);
 	std::printf("  [PASS] json_roundtrip_and_atomic_persistence\n");
 }

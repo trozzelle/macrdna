@@ -98,8 +98,8 @@ macrdna power set balanced --acoustic-limit 1800 --acoustic-target 1500 --fan-ta
 macrdna power set --fan-min-pwm 25 --zero-rpm on
 macrdna power set --fan-curve 50:30,65:45,80:70 --zero-rpm off
 macrdna power set 300 --allow-over-default  # permit a cap above the VBIOS default
-macrdna power set quiet --no-save           # apply without persisting
-macrdna power reset [target]                # restore VBIOS defaults
+macrdna power set quiet --no-save           # apply without persisting (alias: --no-persist)
+macrdna power reset [target] [--no-save]    # restore VBIOS defaults
 ```
 
 The three fan modes (acoustic/temperature target, `--fan-min-pwm`, `--fan-curve`) are mutually exclusive per request; `--zero-rpm on|off` combines with any of them. Settings are saved to `~/.config/macrdna/power.json` (`$MACRDNA_POWER_CONFIG`) and reapplied when `macrdnad` starts. Startup precedence is `--power-limit`, then `power.json`, then VBIOS defaults. If a VBIOS does not expose OverDrive controls, `macrdnad` logs one notice and serves read-only sensors. See [HARDWARE.md](HARDWARE.md) for thermal and PSU cautions.
@@ -128,7 +128,9 @@ macrdna gpu status [--json]
 macrdna gpu run    --device metal|amd|both|all [--timeout SECS] [--label NAME] -- <cmd...>
 macrdna gpu submit --device amd -- <cmd...>        # prints a job ID
 macrdna gpu logs <job> [-f] ; macrdna gpu wait <job> ; macrdna gpu cancel <job> [--force]
+macrdna gpu queue [--json]                         # running jobs and the FIFO wait queue with reservations
 macrdna gpu pause|resume <metal|amd|both> [--reason TEXT]
+macrdna gpu clean [--keep N] [--json]              # reap dead workers, drop finished history and logs
 ```
 
 Metal and AMD jobs run in parallel; `both` (alias `all`) jobs reserve whichever GPU frees first in strict FIFO order so single-GPU bursts cannot starve them. Jobs on `amd` yield managed LaunchAgents (`com.macrdna.llama-server`, `com.macrdna.loom-serve`) before running and restore them when the AMD queue drains (`--no-yield` opts out).
@@ -143,7 +145,7 @@ macrdna runtime install firmware-all # full RDNA 3/4 amdgpu firmware set
 macrdna runtime remove hip
 ```
 
-`tinygpu` installs to `/Applications/TinyGPU.app` (or `$MACRDNA_TINYGPU_APP`) and prints the DriverKit approval step if macOS asks for it. It is not removed by `runtime remove` because it is a system extension.
+`tinygpu` installs to `/Applications/TinyGPU.app` (or `$MACRDNA_TINYGPU_APP`) and prints the DriverKit approval step if macOS asks for it. It is not removed by `runtime remove` because it is a system extension. `firmware-all` is also self-contained (no source checkout required): it sparse-clones the pinned `linux-firmware` commit, verifies the locked SHA-256 entries, and installs into `$XDG_DATA_HOME/macrdna/firmware/amdgpu/` (default `~/.local/share/macrdna/firmware/amdgpu/`), where `macrdnad` loads it ahead of the bundled prefix firmware and across package upgrades.
 
 ### Compile and run
 
@@ -184,7 +186,7 @@ macrdna app remove <app>
 | `MACRDNA_SOCKET` | `/tmp/macrdnad.sock` | `macrdnad` Unix socket |
 | `MACRDNA_LOCK_PATH` | `~/.cache/macrdna/macrdnad.lock` | Single-GPU lockfile |
 | `MACRDNA_DEVICE` | `auto` | GPU selector (`auto`, `index:N`, `pci:1002:XXXX`) |
-| `MACRDNA_FW_DIR` | prefix firmware directory | `amdgpu` firmware directory |
+| `MACRDNA_FW_DIR` | user firmware dir, else prefix firmware dir | `amdgpu` firmware directory |
 | `MACRDNA_POWER_CONFIG` | `~/.config/macrdna/power.json` | Persisted power settings |
 | `MACRDNA_GPU_STATE_DIR` | `~/.cache/macrdna/gpu` | `macrdna gpu` lease state |
 | `MACRDNA_TINYGPU_APP` | `/Applications/TinyGPU.app` | `TinyGPU.app` location |
