@@ -11,6 +11,7 @@
 #include "macrdna_gpu_host.h"
 #include "macrdna_kfd_sysfs.h"
 #include "macrdna_power_config.h"
+#include "macrdna_recovery_gate.h"
 #include "macrdna_slab_pool.h"
 #include "macrdna_wire.h"
 #include "macrdnad_device.h"
@@ -128,8 +129,17 @@ struct macrdna_conn {
 	pthread_mutex_t           lx_lock;
 	atomic_bool               closed;
 	atomic_bool               has_gpu_session;
+	atomic_bool               has_bar_map;
 	pthread_t                 thread;
 };
+
+static void conn_mark_bar_mapped(struct macrdna_conn *conn)
+{
+	if (!conn)
+		return;
+	if (!atomic_exchange_explicit(&conn->has_bar_map, true, memory_order_acq_rel))
+		macrdna_recovery_gate_bar_client_acquire();
+}
 
 static pthread_mutex_t    g_conns_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t     g_conns_cv   = PTHREAD_COND_INITIALIZER;
@@ -205,6 +215,7 @@ static struct rt_lx_client *ensure_lx_client(struct macrdna_conn *conn, int *err
 /* ------------------------------------------------------------------------- */
 
 struct async_op_ctx {
+	struct macrdna_conn  *conn;
 	struct macrdna_peer  *peer;
 	struct rt_lx_client *lx;
 	uint16_t             op;
@@ -359,7 +370,8 @@ static void on_lx_mmap_done(void *vctx, uint64_t token, int64_t result,
 					.part1     = &ext,
 					.part1_len = sizeof(ext),
 				};
-				(void)macrdna_peer_reply(ctx->peer, &rs);
+				if (macrdna_peer_reply(ctx->peer, &rs) == 0)
+					conn_mark_bar_mapped(ctx->conn);
 				free(ctx);
 				return;
 			}
@@ -422,6 +434,8 @@ static void on_lx_mmap_done(void *vctx, uint64_t token, int64_t result,
 		(void)rt_lx_munmap(ctx->lx, handle);
 		/* Safe no-op if peer closed; emits clean error if pre-send slab lookup failed */
 		(void)macrdna_peer_reply_simple(ctx->peer, ctx->op, ctx->req_id, sr, NULL, 0);
+	} else if (info.backing == MACRDNA_RANGE_BAR) {
+		conn_mark_bar_mapped(ctx->conn);
 	}
 	free(ctx);
 }
@@ -823,6 +837,7 @@ static void handle_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 			(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, -MACRDNA_LX_ENOMEM, NULL, 0);
 			return;
 		}
+		ctx->conn = conn;
 		ctx->peer = peer;
 		ctx->lx = lx;
 		ctx->op = hdr->op;
@@ -1034,9 +1049,13 @@ static void handle_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 		if (hdr->op >= MACRDNA_OP_HSA_INFO && hdr->op < MACRDNA_OP_IMPORT_IOSURF) {
 			macrdnad_hsa_handle(peer, &g_dart_slabs, &conn->hsa, (int)conn->peer_pid,
 					   conn->peer_comm, hdr, payload);
-			if (conn->hsa != NULL)
+			if (conn->hsa != NULL) {
 				atomic_store_explicit(&conn->has_gpu_session, true,
 						      memory_order_release);
+				if (hdr->op == MACRDNA_OP_HSA_BAR_ENABLE ||
+				    hdr->op == MACRDNA_OP_HSA_BO_MAP_CPU)
+					conn_mark_bar_mapped(conn);
+			}
 			return;
 		}
 		if (!(hdr->flags & MACRDNA_FLAG_NOREPLY))
@@ -1098,6 +1117,8 @@ static void on_peer_disconnect(struct macrdna_peer *peer, int32_t reason, void *
 		macrdnad_hsa_destroy(conn->hsa);
 		conn->hsa = NULL;
 	}
+	if (atomic_exchange_explicit(&conn->has_bar_map, false, memory_order_acq_rel))
+		macrdna_recovery_gate_bar_client_release();
 }
 
 static void *conn_thread_main(void *arg)
@@ -1579,6 +1600,7 @@ int main(int argc, char **argv)
 		pthread_mutex_init(&conn->lx_lock, NULL);
 		atomic_store(&conn->closed, false);
 		atomic_store(&conn->has_gpu_session, false);
+		atomic_store(&conn->has_bar_map, false);
 
 		pthread_mutex_lock(&g_conns_lock);
 		if (g_conn_count >= MACRDNAD_MAX_CONNS) {
