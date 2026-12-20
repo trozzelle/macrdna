@@ -40,7 +40,7 @@
 +{
 +   const bool has_vram = info->has_dedicated_vram && info->vram_size_kb > 0 &&
 +                         info->ip[AMD_IP_SDMA].num_queues > 0;
-+   return has_vram && radv_macrdna_env_enabled("RADV_MACRDNA_MIRROR", true);
++   return has_vram && radv_macrdna_env_enabled("RADV_MACRDNA_MIRROR", false);
 +}
  #endif
  
@@ -51,7 +51,7 @@
  
 -   const bool has_vram = info->has_dedicated_vram && info->vram_size_kb > 0 &&
 -                         info->ip[AMD_IP_SDMA].num_queues > 0;
--   const bool mirror_master = has_vram && radv_macrdna_env_enabled("RADV_MACRDNA_MIRROR", true);
+-   const bool mirror_master = has_vram && radv_macrdna_env_enabled("RADV_MACRDNA_MIRROR", false);
 +   const bool mirror_master = radv_macrdna_mirror_master_enabled(info);
     ws->base.macrdna_mirror_enabled = mirror_master;
     ws->base.macrdna_mirror_desc_pool =
