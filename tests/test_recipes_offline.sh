@@ -633,6 +633,18 @@ EOF
   else
     bad "gaming install.sh installs the launcher from SHA-256 verified archives (rc=$rc)" "$out"
   fi
+  if [[ -x "$FP/apps/gaming/bin/bench_micro" && -f "$FP/apps/gaming/bench/bench.py" && -f "$FP/apps/gaming/bench/bench_pad.c" ]]; then
+    ok "gaming install.sh builds bench_micro and stages the gaming bench harness"
+  else
+    bad "gaming install.sh builds bench_micro and stages the gaming bench harness"
+  fi
+  out="$("$FP/apps/gaming/bin/bench_micro" --help 2>&1)"; rc=$?
+  if [[ $rc -eq 0 && "$out" == *"cs_rate"* && "$out" == *"ib_copy"* && "$out" == *"desc_load"* ]]; then
+    ok "bench_micro --help prints all subtests"
+  else
+    bad "bench_micro --help prints all subtests (rc=$rc)" "$out"
+  fi
+  expect_exit "bench_micro rejects unknown --test with exit 2" 2 "$FP/apps/gaming/bin/bench_micro" --test bogus
   dll_ok=1
   for entry in dxvk/x64/d3d11:dxvk-x64-d3d11 dxvk/x32/dxgi:dxvk-x32-dxgi vkd3d-proton/x64/d3d12:vkd3d-x64-d3d12 vkd3d-proton/x86/d3d12core:vkd3d-x86-d3d12core; do
     [[ "$(cat "$FP/apps/gaming/dlls/${entry%%:*}.dll" 2>/dev/null)" == "${entry#*:}" ]] || dll_ok=0
@@ -733,7 +745,9 @@ EOF
 
   # zstd lives in Homebrew's directories, which install.sh appends to PATH: check the
   # missing-tool paths with a copy that leaves PATH alone and a PATH without zstd.
-  NO_BREW_PATH="$TMP/gaming-install-no-brew-path.sh"
+  mkdir -p "$TMP/no-brew-gaming"
+  for bf in "$RECIPES/gaming"/bench*; do ln -sf "$bf" "$TMP/no-brew-gaming/"; done
+  NO_BREW_PATH="$TMP/no-brew-gaming/install.sh"
   sed '/^export PATH=/d' "$RECIPES/gaming/install.sh" > "$NO_BREW_PATH"
   if ! PATH=/usr/bin:/bin command -v zstd >/dev/null 2>&1; then
     FP_NOZSTD="$TMP/gaming-sdk-no-zstd"
@@ -1908,6 +1922,22 @@ if [[ -x "$ROOT/build/macrdna" ]]; then
     bad "macrdna app run gaming reaches the recipe's run.sh with its options intact (rc=$rc)" "$out"
   fi
   expect_exit "macrdna app serve gaming exits with 2" 2 "$CLI_SDK/bin/macrdna" app serve gaming
+
+  # macrdna gaming bench fails cleanly when bench.py is not installed, and routes to <prefix>/apps/gaming/bench/bench.py when present
+  out="$("$CLI_SDK/bin/macrdna" gaming bench --help 2>&1)"; rc=$?
+  if [[ $rc -eq 1 && "$out" == *"benchmark harness not found"* ]]; then
+    ok "macrdna gaming bench fails cleanly when gaming bench is not installed"
+  else
+    bad "macrdna gaming bench fails cleanly when gaming bench is not installed (rc=$rc)" "$out"
+  fi
+  mkdir -p "$CLI_SDK/apps/gaming/bench"
+  cp "$RECIPES/gaming"/bench*.py "$CLI_SDK/apps/gaming/bench/"
+  out="$("$CLI_SDK/bin/macrdna" gaming bench --help 2>&1)"; rc=$?
+  if [[ $rc -eq 0 && "$out" == *"macrdna gaming bench"* && "$out" == *"--crossover-app"* ]]; then
+    ok "macrdna gaming bench delegates to <prefix>/apps/gaming/bench/bench.py"
+  else
+    bad "macrdna gaming bench delegates to <prefix>/apps/gaming/bench/bench.py (rc=$rc)" "$out"
+  fi
 else
   skip "macrdna app run gaming through build/macrdna (build/macrdna is not built)"
 fi
@@ -1996,6 +2026,265 @@ $rpaths"; fi
   fi
 else
   skip "install-prefix.sh universal staging (clang, lipo, otool and install_name_tool are required)"
+fi
+
+# --- 9. Gaming bench harness offline tests ----------------------------------------
+BENCH_SRC="$RECIPES/gaming"
+BENCH_TMP="$TMP/bench-tests"
+mkdir -p "$BENCH_TMP"
+
+# (a) --env reserved log-var rejection & --game-arg rejection
+for bad_var in "DXVK_LOG_LEVEL=none" "DXVK_LOG_PATH=/tmp" "VKD3D_DEBUG=none" "VKD3D_LOG_FILE=/tmp/v.log" "VKD3D_DISABLE_EXTENSIONS=foo" "PATH=/tmp"; do
+  expect_exit "bench.py rejects --env $bad_var with exit 2" 2 \
+    python3 -B "$BENCH_SRC/bench.py" --prefix "$MOCK" --env "$bad_var" --dry-run
+done
+expect_exit "bench.py rejects reserved --game-arg=-dx11 with exit 2" 2 \
+  python3 -B "$BENCH_SRC/bench.py" --prefix "$MOCK" --game-arg=-dx11 --dry-run
+expect_exit "bench.py rejects reserved --game-arg=/ResX=1920 with exit 2" 2 \
+  python3 -B "$BENCH_SRC/bench.py" --prefix "$MOCK" --game-arg=/ResX=1920 --dry-run
+
+# (b) cx_env_quote escaping & environment payload round-trip through Perl shellwords
+out="$(python3 -B -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+import bench_session as s
+cases = ["A=1", "B=hello world", "C=it'\''s\\here", "D=trailing\\"]
+print(" ".join(s.cx_env_quote(c) for c in cases))
+' "$BENCH_SRC" 2>&1)"
+if command -v perl >/dev/null 2>&1; then
+  parsed="$(perl -MText::ParseWords=shellwords -e 'print "$_\n" for shellwords($ARGV[0])' "$out")"
+  if [[ "$parsed" == "A=1
+B=hello world
+C=it's\\here
+D=trailing\\" ]]; then
+    ok "bench_session.cx_env_quote round-trips spaces, quotes, and backslashes through shellwords"
+  else
+    bad "bench_session.cx_env_quote round-trips spaces, quotes, and backslashes through shellwords" "$parsed"
+  fi
+fi
+
+# (c) Mock /macrdna_wsi_stats_<pid> shm parsing + SIGUSR1 diagnostics parsing
+cat > "$BENCH_TMP/shm_mock.c" <<'EOF'
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+struct shm_stats {
+	uint32_t magic, version, pid, generation, width, height, present_mode, all_zero_copy;
+	uint64_t frames_enqueued, frames_presented, frames_dropped, fence_timeouts, drawable_misses, ring_head;
+	uint64_t present_ns[1024];
+};
+_Static_assert(sizeof(struct shm_stats) == 8272, "shm layout");
+
+int main(int argc, char **argv) {
+	if (argc != 3) return 2;
+	const char *op = argv[1];
+	uint32_t pid = (uint32_t)strtoul(argv[2], NULL, 10);
+	char name[64];
+	snprintf(name, sizeof(name), "/macrdna_wsi_stats_%u", pid);
+	if (strcmp(op, "unlink") == 0) {
+		shm_unlink(name);
+		return 0;
+	}
+	int fd = shm_open(name, strcmp(op, "init") == 0 ? (O_CREAT | O_EXCL | O_RDWR) : O_RDWR, 0600);
+	if (fd < 0) return 1;
+	if (strcmp(op, "init") == 0 && ftruncate(fd, (off_t)sizeof(struct shm_stats)) != 0) {
+		close(fd);
+		return 1;
+	}
+	struct shm_stats *s = mmap(NULL, sizeof(*s), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	close(fd);
+	if (s == MAP_FAILED) return 1;
+	if (strcmp(op, "init") == 0) {
+		memset(s, 0, sizeof(*s));
+		s->magic = 0x4D575349u;
+		s->version = 1u;
+		s->pid = pid;
+		s->generation = 2u;
+		s->width = 1280u;
+		s->height = 800u;
+		s->present_mode = 1u;
+		s->all_zero_copy = 1u;
+		s->frames_enqueued = 1u;
+		s->frames_presented = 1u;
+		s->ring_head = 1u;
+		s->present_ns[0] = 1000000000ULL;
+	} else if (strcmp(op, "step") == 0) {
+		for (uint64_t i = 1; i < 5; i++)
+			s->present_ns[i] = 1000000000ULL + i * 16000000ULL;
+		s->frames_enqueued = 5u;
+		s->frames_presented = 5u;
+		s->ring_head = 5u;
+	}
+	munmap(s, sizeof(*s));
+	return 0;
+}
+EOF
+cc -std=c11 -O2 -Wall -Wextra -Werror "$BENCH_TMP/shm_mock.c" -o "$BENCH_TMP/shm_mock"
+out="$(python3 -B -c '
+import os, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import bench_capture as c
+
+assert c.HDR_SIZE == 80, c.HDR_SIZE
+assert c.TOTAL_SIZE == 8272, c.TOTAL_SIZE
+
+helper = sys.argv[2]
+pid = os.getpid() + 700000
+subprocess.run([helper, "unlink", str(pid)], check=True)
+try:
+    subprocess.run([helper, "init", str(pid)], check=True)
+    s0 = c.snapshot(pid)
+    assert s0 is not None and s0["all_zero_copy"] is True and s0["present_mode"] == "MAILBOX"
+    s0["mono_ns"] = 1_000_000_000
+    win = c.WsiWindow(pid, s0)
+
+    subprocess.run([helper, "step", str(pid)], check=True)
+    s1 = c.snapshot(pid)
+    assert s1 is not None
+    s1["mono_ns"] = 1_064_000_000
+    win.add(s1)
+    res = win.result()
+    assert res["frames_presented"] == 4, res
+    assert res["fps"] == 62.5, res
+    assert res["frametime_ms"]["p50"] == 16.0, res
+    assert res["frametime_ms"]["p95"] == 16.0, res
+    assert res["frametime_ms"]["p99"] == 16.0, res
+    assert res["all_zero_copy"] is True, res
+
+    diag_sample = (
+        "[macrdnad] diagnostics: version=0.1.0 build=abc1234 uptime_ms=5000\n"
+        "[macrdnad]   dart: used=1024 KiB ceiling=2097152 KiB pool=3145728 KiB peak=2048 KiB allocs=10 frees=2\n"
+        "[macrdnad]   bar0_traps: reads=4 writes=8 irq_ticks=100 irq_handled=5\n"
+        "[macrdnad]   clients: total=1 active=1\n"
+        f"[macrdnad]   client pid={pid} (FactoryGame) gpu=1 ioctls=42 cs=9 age_ms=1200\n"
+    )
+    parsed = c.parse_diag(diag_sample)
+    assert parsed["build"] == "abc1234"
+    assert parsed["dart"]["allocs"] == 10 and parsed["bar0_traps"]["writes"] == 8
+    assert parsed["clients"] == [(pid, "FactoryGame", True, 42, 9, 1200)]
+    print("SHM_AND_DIAG_OK")
+finally:
+    subprocess.run([helper, "unlink", str(pid)], check=False)
+' "$BENCH_SRC" "$BENCH_TMP/shm_mock" 2>&1)"
+if [[ "$out" == *"SHM_AND_DIAG_OK"* ]]; then
+  ok "bench_capture parses mock /macrdna_wsi_stats_<pid> shm and macrdnad SIGUSR1 diagnostics"
+else
+  bad "bench_capture parses mock /macrdna_wsi_stats_<pid> shm and macrdnad SIGUSR1 diagnostics" "$out"
+fi
+
+# (d) bench.py compare mismatch flagging, per-view delta table, and exit 3 on exit_failures
+python3 -B - "$BENCH_TMP" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+view_pix_base = [100 if (i % 2 == 0) else 200 for i in range(576)]
+def make_report(fps_map, build_id, sha_val, env_map, exit_failures):
+    views = {}
+    for name, fps in fps_map.items():
+        views[name] = {
+            "fps": fps,
+            "present_mode": "MAILBOX",
+            "frametime_ms": {"p95": round(1000.0 / fps * 1.1, 2)},
+            "view": view_pix_base,
+        }
+    return {
+        "ok": not exit_failures,
+        "measurements_ok": True,
+        "expected": ["vulkan"],
+        "exit_failures": exit_failures,
+        "daemon_build_id": build_id,
+        "variant": "default",
+        "overrides": {"env": env_map, "game_args": []},
+        "runtime_sha256": {
+            "lib/libvulkan_radeon.dylib": sha_val,
+            "lib/libmacrdna_wsi_metal.dylib": "same",
+        },
+        "scenario": {
+            "scene": "factory-fixed",
+            "workload": "satisfactory",
+            "resolution": [1280, 800],
+            "render_scale": 100,
+            "warmup": 30,
+            "duration": 10,
+            "display": 2,
+            "foreground": False,
+            "diagnostic": False,
+            "route": [{"name": "start"}, {"name": "right"}, {"name": "left"}],
+        },
+        "runs": [
+            {
+                "api": "vulkan",
+                "measurements_ok": True,
+                "daemon_build_id": build_id,
+                "views": views,
+            }
+        ],
+    }
+
+(root / "base").mkdir()
+(root / "cand").mkdir()
+(root / "cand_fail").mkdir()
+(root / "base/report.json").write_text(json.dumps(make_report(
+    {"start": 50.0, "right": 40.0, "left": 45.0}, "buildA", "shaA", {"RADV_DEBUG": "0"}, [])))
+(root / "cand/report.json").write_text(json.dumps(make_report(
+    {"start": 60.0, "right": 50.0, "left": 54.0}, "buildB", "shaB", {"RADV_DEBUG": "1"}, [])))
+(root / "cand_fail/report.json").write_text(json.dumps(make_report(
+    {"start": 60.0, "right": 50.0, "left": 54.0}, "buildA", "shaA", {"RADV_DEBUG": "0"}, ["01-vulkan: post-shutdown exit 3"])))
+PY
+cmp_out="$(python3 -B "$BENCH_SRC/bench.py" --prefix "$MOCK" compare "$BENCH_TMP/base" "$BENCH_TMP/cand" 2>&1)"; cmp_rc=$?
+if [[ $cmp_rc -eq 0 && "$cmp_out" == *"MISMATCH daemon_build_id"* && "$cmp_out" == *"MISMATCH runtime_sha256 lib/libvulkan_radeon.dylib"* &&
+      "$cmp_out" == *"MISMATCH --env RADV_DEBUG"* && "$cmp_out" == *"start"* && "$cmp_out" == *"right"* && "$cmp_out" == *"left"* &&
+      "$cmp_out" == *"+20.00%"* && "$cmp_out" == *"+25.00%"* ]]; then
+  ok "bench.py compare flags runtime_sha256/daemon_build_id/--env mismatches and prints per-view delta table"
+else
+  bad "bench.py compare flags runtime_sha256/daemon_build_id/--env mismatches and prints per-view delta table (rc=$cmp_rc)" "$cmp_out"
+fi
+expect_exit "bench.py compare exits 3 when exit_failures are present" 3 \
+  python3 -B "$BENCH_SRC/bench.py" --prefix "$MOCK" compare --baseline "$BENCH_TMP/base" --candidate "$BENCH_TMP/cand_fail"
+
+# (e) CrossOver Preview detection for ARM64 WoW64 vs Rosetta 2 bottles & --crossover-app
+out="$(python3 -B -c '
+import pathlib, tempfile, sys
+sys.path.insert(0, sys.argv[1])
+import bench_fixture as f
+
+with tempfile.TemporaryDirectory() as d:
+    root = pathlib.Path(d)
+    apps = root / "Apps"
+    for bundle in ("CrossOver.app", "CrossOver Preview.app"):
+        w = apps / bundle / f.WINE_REL
+        w.parent.mkdir(parents=True)
+        w.write_text("#!/bin/sh\n")
+    bottles = root / "Bottles"
+    (bottles / "Steam-ARM").mkdir(parents=True)
+    (bottles / "Steam-ARM/cxbottle.conf").write_text("[Bottle]\n\"WineArch\" = \"arm64\"\n")
+    (bottles / "Steam-Rosetta").mkdir(parents=True)
+    (bottles / "Steam-Rosetta/cxbottle.conf").write_text("[Bottle]\n\"WineArch\" = \"x86_64\"\n")
+
+    w_arm = f.resolve_crossover_wine(bottle="Steam-ARM", env={}, apps_root=apps, bottles_root=bottles)
+    w_x86 = f.resolve_crossover_wine(bottle="Steam-Rosetta", env={}, apps_root=apps, bottles_root=bottles)
+    w_env = f.resolve_crossover_wine(bottle="Steam-Rosetta", env={"MACRDNA_CROSSOVER_APP": str(apps / "CrossOver Preview.app")}, apps_root=apps, bottles_root=bottles)
+    w_arg = f.resolve_crossover_wine(crossover_app=apps / "CrossOver.app", bottle="Steam-ARM", env={"MACRDNA_CROSSOVER_APP": str(apps / "CrossOver Preview.app")}, apps_root=apps, bottles_root=bottles)
+    assert "CrossOver Preview.app" in str(w_arm), w_arm
+    assert "CrossOver.app" in str(w_x86) and "Preview" not in str(w_x86), w_x86
+    assert "CrossOver Preview.app" in str(w_env), w_env
+    assert "CrossOver.app" in str(w_arg) and "Preview" not in str(w_arg), w_arg
+    print("CROSSOVER_DETECT_OK")
+' "$BENCH_SRC" 2>&1)"
+if [[ "$out" == *"CROSSOVER_DETECT_OK"* ]]; then
+  ok "bench_fixture auto-detects CrossOver Preview for ARM64 WoW64 and honors --crossover-app / MACRDNA_CROSSOVER_APP"
+else
+  bad "bench_fixture auto-detects CrossOver Preview for ARM64 WoW64 and honors --crossover-app / MACRDNA_CROSSOVER_APP" "$out"
+fi
+out="$(python3 -B "$BENCH_SRC/bench.py" --prefix "$MOCK" --crossover-app "/Applications/CrossOver Preview.app" --dry-run --json 2>&1)"; rc=$?
+if [[ $rc -eq 0 && "$out" == *"/Applications/CrossOver Preview.app/Contents/SharedSupport/CrossOver/bin/wine"* ]]; then
+  ok "bench.py --crossover-app --dry-run resolves CrossOver Preview wine path"
+else
+  bad "bench.py --crossover-app --dry-run resolves CrossOver Preview wine path (rc=$rc)" "$out"
 fi
 
 # --- Summary ----------------------------------------------------------------------

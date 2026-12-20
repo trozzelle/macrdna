@@ -95,10 +95,12 @@ VULKAN_LOADER_SHA256="$(printf '%s' "$VULKAN_LOADER_SHA256" | tr 'A-F' 'a-f')"
 case "$PREFIX" in /*) ;; *) PREFIX="$PWD/$PREFIX" ;; esac
 PREFIX="${PREFIX%/}"
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CACHE="${MACRDNA_APP_SRC_DIR:-$HOME/.cache/macrdna/src/$APP}"
 DEST="$PREFIX/apps/$APP/bin"
 DLL_ROOT="$PREFIX/apps/$APP/dlls"
 LIB_ROOT="$PREFIX/apps/$APP/lib"
+BENCH_ROOT="$PREFIX/apps/$APP/bench"
 MACOS_MIN_VERSION="${MACOS_MIN_VERSION:-${MACOSX_DEPLOYMENT_TARGET:-15.0}}"
 ICD="$PREFIX/share/vulkan/icd.d/radeon_icd.json"
 
@@ -158,8 +160,9 @@ if (( dry_run )); then
     note "vulkan-loader: v$VULKAN_LOADER_VERSION ($VULKAN_LOADER_URL)"
     note "              sha256 $VULKAN_LOADER_SHA256"
   fi
-  note "install bin:  $DEST/macrdna-wine"
+  note "install bin:  $DEST/macrdna-wine, $DEST/bench_micro"
   note "install dlls: $DLL_ROOT/{dxvk,vkd3d-proton}"
+  note "install bench: $BENCH_ROOT/"
   if (( build_vulkan_loader )); then note "install lib:  $LIB_ROOT/libvulkan.1.dylib"; fi
   exit 0
 fi
@@ -274,6 +277,23 @@ zstd -dc "$vkd3d_zst" | tar -xf - --strip-components=1 -C "$vk_build_tmp/dlls/vk
   die "could not extract $vkd3d_zst"
 for dll in dxvk/x64/d3d11.dll dxvk/x64/dxgi.dll vkd3d-proton/x64/d3d12.dll; do
   [[ -f "$vk_build_tmp/dlls/$dll" ]] || die "unexpected archive layout: $dll is missing after extraction"
+done
+
+step "Building synthetic RADV microbenchmark (bench_micro)"
+cc_bin="${CC:-cc}"
+command -v "$cc_bin" >/dev/null 2>&1 || die "C compiler not found: $cc_bin"
+vk_run "could not compile bench_micro" \
+  "$cc_bin" -std=c11 -O2 -Wall -Wextra -Werror -mmacosx-version-min="$MACOS_MIN_VERSION" \
+    -Wl,-rpath,@executable_path/../lib -Wl,-rpath,@executable_path/../../../lib \
+    "$SCRIPT_DIR/bench_micro.c" -o "$vk_build_tmp/bench_micro"
+if command -v codesign >/dev/null 2>&1; then
+  codesign --force --sign - "$vk_build_tmp/bench_micro" >/dev/null 2>&1 || true
+fi
+
+mkdir -p "$vk_build_tmp/bench"
+for bf in bench.py bench_session.py bench_route.py bench_capture.py bench_fixture.py bench_satisfactory.py bench_pad.c bench_window.c; do
+  [[ -f "$SCRIPT_DIR/$bf" ]] || die "missing gaming bench file: $SCRIPT_DIR/$bf"
+  cp -f "$SCRIPT_DIR/$bf" "$vk_build_tmp/bench/$bf"
 done
 
 # Nothing below can fail for a reason in the archives or the build: install the results.
@@ -507,8 +527,24 @@ WEOF
 chmod +x "$launcher_tmp"
 mv -f "$launcher_tmp" "$DEST/macrdna-wine"
 
+bench_bin_tmp="$DEST/bench_micro.tmp"
+tmp_paths+=("$bench_bin_tmp")
+cp -f "$vk_build_tmp/bench_micro" "$bench_bin_tmp"
+chmod 755 "$bench_bin_tmp"
+mv -f "$bench_bin_tmp" "$DEST/bench_micro"
+
+step "Installing gaming bench harness into $BENCH_ROOT"
+bench_dir_tmp="$PREFIX/apps/$APP/bench.tmp"
+tmp_paths+=("$bench_dir_tmp")
+rm -rf "$bench_dir_tmp"
+cp -R "$vk_build_tmp/bench" "$bench_dir_tmp"
+rm -rf "$BENCH_ROOT"
+mv -f "$bench_dir_tmp" "$BENCH_ROOT"
+
 step "Gaming recipe installed"
-note "launcher: $DEST/macrdna-wine"
-note "dlls:     $DLL_ROOT/{dxvk,vkd3d-proton}"
-if (( build_vulkan_loader )); then note "vulkan:   $LIB_ROOT/libvulkan.1.dylib (arm64 x86_64)"; fi
+note "launcher:   $DEST/macrdna-wine"
+note "microbench: $DEST/bench_micro"
+note "bench:      $BENCH_ROOT"
+note "dlls:       $DLL_ROOT/{dxvk,vkd3d-proton}"
+if (( build_vulkan_loader )); then note "vulkan:     $LIB_ROOT/libvulkan.1.dylib (arm64 x86_64)"; fi
 note "radv arches: $arch_info"

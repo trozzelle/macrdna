@@ -93,8 +93,8 @@ void print_usage()
 		"Opt-In App Recipes:\n"
 		"  app     <list|install|run|serve|bench|remove> <llama|sd|loom|gaming> [args...]\n"
 		"                                 Install and run isolated apps on top of the SDK prefix\n"
-		"  gaming  <install|bottle|run> [args...]\n"
-		"                                 Shortcut for the gaming recipe (install, CrossOver bottles, run)\n"
+		"  gaming  <install|bottle|run|bench> [args...]\n"
+		"                                 Shortcut for the gaming recipe (install, CrossOver bottles, run, bench)\n"
 		"\n"
 		"Info:\n"
 		"  version [--json]               Print version, build ID, install prefix, and installed runtimes\n"
@@ -306,6 +306,7 @@ void print_gaming_usage(std::FILE *out)
 		"  install [args...]                         Install the gaming recipe (same as: macrdna app install gaming)\n"
 		"  bottle <list|status|enable|disable> ...   Manage CrossOver bottles for RADV Vulkan games\n"
 		"  run [args...]                             Run a command with the gaming environment (same as: macrdna app run gaming)\n"
+		"  bench [args...]                           Run unattended gaming benchmark or compare reports\n"
 		"\n"
 		"Run `macrdna gaming <command> --help` for command-specific options.\n");
 }
@@ -343,6 +344,39 @@ int cmd_gaming(const InstallPaths &paths, const std::vector<std::string> &args)
 		}
 		bash_args.insert(bash_args.end(), rest.begin(), rest.end());
 		return exec_binary("/bin/bash", bash_args);
+	}
+	if (sub == "bench") {
+		std::string prefix = (paths.mode == LayoutMode::Installed) ? paths.root : target_sdk_prefix();
+		if (prefix.empty()) {
+			std::fprintf(stderr, "macrdna gaming bench: cannot determine SDK prefix\n");
+			return 1;
+		}
+		const std::string bench_py = prefix + "/apps/gaming/bench/bench.py";
+		if (!is_readable_regular_file(bench_py)) {
+			std::fprintf(stderr,
+				     "macrdna gaming bench: benchmark harness not found at %s\n"
+				     "Install it first with: macrdna app install gaming\n",
+				     bench_py.c_str());
+			return 1;
+		}
+		::setenv("MACRDNA_HOME", prefix.c_str(), 0);
+		const char *py_bin = std::getenv("MACRDNA_PYTHON");
+		if (!py_bin || py_bin[0] == '\0')
+			py_bin = "python3";
+		std::vector<char *> cargv;
+		cargv.reserve(rest.size() + 6u);
+		cargv.push_back(const_cast<char *>(py_bin));
+		cargv.push_back(const_cast<char *>("-B"));
+		cargv.push_back(const_cast<char *>(bench_py.c_str()));
+		cargv.push_back(const_cast<char *>("--prefix"));
+		cargv.push_back(const_cast<char *>(prefix.c_str()));
+		for (const auto &a : rest)
+			cargv.push_back(const_cast<char *>(a.c_str()));
+		cargv.push_back(nullptr);
+		::execvp(py_bin, cargv.data());
+		std::fprintf(stderr, "macrdna gaming bench: failed to exec %s: %s\n",
+			     py_bin, std::strerror(errno));
+		return 127;
 	}
 	std::fprintf(stderr, "macrdna gaming: unknown command '%s'\n", sub.c_str());
 	print_gaming_usage(stderr);

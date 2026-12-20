@@ -63,6 +63,7 @@ MLG_WSI_OUTPUT=auto MLG_WSI_MODE=fullscreen %command%
 - Downloads the DXVK, vkd3d-proton, Vulkan-Headers and Vulkan-Loader archives and checks them against pinned SHA-256 digests before extracting; a cached archive is checked the same way. Use `MACRDNA_DXVK_URL` / `MACRDNA_DXVK_SHA256`, `MACRDNA_VKD3D_URL` / `MACRDNA_VKD3D_SHA256`, `MACRDNA_VULKAN_HEADERS_URL` / `MACRDNA_VULKAN_HEADERS_SHA256` and `MACRDNA_VULKAN_LOADER_URL` / `MACRDNA_VULKAN_LOADER_SHA256` together to install from a mirror.
 - Builds the pinned Khronos Vulkan-Loader v1.4.363.0 for `arm64` and `x86_64` and combines the slices into a universal `<prefix>/apps/gaming/lib/libvulkan.1.dylib` (install name `@rpath/libvulkan.1.dylib`, ad-hoc signed, with a `libvulkan.dylib` link). The deployment target is `MACOS_MIN_VERSION` (default `MACOSX_DEPLOYMENT_TARGET`, else 15.0). `--no-vulkan-loader` skips this step and the `cmake` requirement.
 - Builds and unpacks everything in a scratch directory first and only then moves it into `<prefix>/apps/gaming/`, so a failed Vulkan loader build or a bad archive leaves a fresh prefix untouched and an existing installation intact. `--no-vulkan-loader` also removes a `libvulkan.1.dylib` and `libvulkan.dylib` staged by an earlier run, so a bundled loader does not keep overriding the system or SDK loader.
+- Builds `bench_micro` (`<prefix>/apps/gaming/bin/bench_micro`) and stages the unattended gaming benchmark harness into `<prefix>/apps/gaming/bench/`.
 - Writes the `macrdna-wine` launcher to `<prefix>/apps/gaming/bin/`.
 
 ## What the launcher does
@@ -88,3 +89,39 @@ CrossOver's `wine` ignores `WINEPREFIX` and discards `WINEDLLOVERRIDES`, so when
 The game then starts as `wine --bottle <bottle> --dll <overrides> --env <environment> -- <args>`: `--bottle` is left out for the default bottle, and the caller's `WINEDLLOVERRIDES` stays in `--dll`.
 
 CrossOver loads the Vulkan loader into its `wineloader`, so the launcher looks for a `libvulkan.1.dylib` with that architecture (`x86_64`, unless the `wineloader` next to `wine` has only an `arm64` slice) and passes `CX_GRAPHICS_BACKEND=wined3d` and `CX_LIBVULKAN=<loader>` in `--env`. The backend is `wined3d` because CrossOver's `win32u.so` honors `CX_LIBVULKAN` only under the `wined3d` graphics backend; `dxvk`, `d3dmetal` and `dxmt` make it force MoltenVK (`libMoltenVK.dylib`) or D3DMetal instead. Direct3D 8-12 still runs on the staged native DXVK and vkd3d-proton DLLs, which `--dll ...=n,b` keeps ahead of CrossOver's built-in Direct3D, so `wined3d` only supplies the Vulkan loader path. CrossOver applies `--env` after it reads the bottle's `cxbottle.conf`, so this overrides a per-bottle `CX_GRAPHICS_BACKEND` (such as `d3dmetal`) without changing the bottle. The loader is the first one with the right slice among `<prefix>/apps/gaming/lib`, `<prefix>/lib`, `$VULKAN_SDK/lib`, `/usr/local/lib` and `/opt/homebrew/lib`; when none qualifies the launcher warns that CrossOver falls back to MoltenVK. A `CX_GRAPHICS_BACKEND` or `CX_LIBVULKAN` in the caller's environment is used as given (a `CX_GRAPHICS_BACKEND` other than `wined3d`, such as `dxvk` or `d3dmetal`, makes CrossOver ignore `CX_LIBVULKAN`), and a `CX_ENV` is appended last, so it still overrides both.
+
+## Unattended Gaming Benchmark (`macrdna gaming bench`)
+
+`macrdna gaming bench` profiles Satisfactory in an isolated private CrossOver bottle against Mesa RADV, pairing `/macrdna_wsi_stats_<pid>` frame timestamps, `macrdna-stat --json` telemetry, and `SIGUSR1` `macrdnad` diagnostics under a `macrdna gpu run --device amd` lease.
+
+```sh
+# 1. Clone a private fixture bottle (never modifies the source bottle)
+macrdna gaming bench prepare --source-bottle Steam-ARM --save MyFactory
+
+# 2. Run DX12, DX11, and Vulkan across the default 3-view route (start, right, left)
+macrdna gaming bench run --apis dx12,dx11,vulkan --repeats 3 --out ~/bench-baseline
+
+# 3. Compare baseline vs candidate reports
+macrdna gaming bench compare ~/bench-baseline ~/bench-candidate
+```
+
+Key options and invariants:
+
+- **CrossOver selection:** Pass `--crossover-app <path>` or set `MACRDNA_CROSSOVER_APP`. By default, ARM64 WoW64 bottles (`WineArch = "arm64"`, such as `Steam-ARM`) auto-select `/Applications/CrossOver Preview.app`, while Rosetta 2 bottles select `/Applications/CrossOver.app`. The runner verifies that `libvulkan.1.dylib` and RADV client libraries include the `wineloader` architecture slice (`arm64` or `x86_64`).
+- **Private fixture and bottle-local gamepad:** `prepare` clones the game into `~/Library/Application Support/macrdna/bench/fixtures/<scene>/` (requires `x86_64-w64-mingw32-gcc` from `mingw-w64` at run time). `bench_pad.c` compiles into a bottle-local `xinput1_4.dll` for deterministic multi-view routes (`start`, `right`, `left`) with `scene.png`/`end.png` luminance `view_drift` checks and no global HID injection.
+- **Controlled overrides:** `--env KEY=VALUE` accepts `RADV_`, `VKD3D_`, `DXVK_`, `MESA_`, `AMD_`, and non-runner `MACRDNA_` toggles (quoted via CrossOver `cx_env_quote`), while rejecting runner-owned log/socket vars (`DXVK_LOG_LEVEL`, `DXVK_LOG_PATH`, `VKD3D_DEBUG`, `VKD3D_LOG_FILE`) and `--variant`-owned `VKD3D_DISABLE_EXTENSIONS`. `--game-arg` rejects RHI, window, and resolution flags.
+- **Report & exit codes:** `report.json` records `daemon_build_id`, `gpu_name`, `runtime_sha256` across driver/WSI/DRM/DXVK/vkd3d-proton/loader binaries, `overrides`, and per-view metrics. Exit `0` indicates a clean run; exit `3` (`measurements_ok: true`, non-empty `exit_failures`) indicates valid measurements followed by a post-shutdown exit fault. `compare` flags any `runtime_sha256`, `daemon_build_id`, or `--env` mismatches and prints a per-view delta table.
+
+## Synthetic RADV Microbenchmark (`bench_micro`)
+
+`<prefix>/apps/gaming/bin/bench_micro` is a standalone headless Vulkan 1.2 C11 microbenchmark (loading `libvulkan.1.dylib` dynamically) runnable through `macrdna exec vulkan`:
+
+```sh
+macrdna gpu run --device amd -- macrdna exec vulkan -- ~/.local/macrdna/apps/gaming/bin/bench_micro --json
+```
+
+Subtests (`--test cs_rate|ib_copy|desc_load|all`, `--iters N`, `--batch N`, `--json`):
+
+- `cs_rate`: tiny compute dispatches with timeline semaphore waits (`--batch 1` and `--batch 16`) measuring submits/s and submit/wait p50/p99 latency.
+- `ib_copy`: 4 KiB, 64 KiB, and 512 KiB recorded command buffers measuring GPU/wall p50/p99 latency and effective IB throughput.
+- `desc_load`: 64k scalar UBO/descriptor loads (`HOST_VISIBLE` vs `DEVICE_LOCAL`, plus `VK_EXT_descriptor_buffer` when supported).
