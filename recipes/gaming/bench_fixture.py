@@ -13,7 +13,11 @@ import uuid
 
 import bench_satisfactory as sat
 
-BASE = Path.home() / "Library/Application Support/macrdna/bench"
+BASE = (
+    Path(os.environ["MACRDNA_BENCH_BASE"]).expanduser()
+    if os.environ.get("MACRDNA_BENCH_BASE")
+    else (Path.home() / "Library/Application Support/macrdna/bench")
+)
 BOTTLES = Path.home() / "Library/Application Support/CrossOver/Bottles"
 CROSSOVER_APP = Path("/Applications/CrossOver.app")
 CROSSOVER_PREVIEW_APP = Path("/Applications/CrossOver Preview.app")
@@ -240,9 +244,12 @@ def clear_stale_pad(drive, exe):
 
 
 def _supports_arm64_cxbottle(wine):
-    cxbottle = Path(wine).with_name("cxbottle")
+    wine_path = Path(wine)
+    cxbottle = wine_path.with_name("cxbottle")
     if not cxbottle.is_file():
         return False
+    if wine_path.with_name("wineserver-arm64").is_file():
+        return True
     r = subprocess.run(
         [str(cxbottle), "--help"],
         capture_output=True,
@@ -251,6 +258,40 @@ def _supports_arm64_cxbottle(wine):
         timeout=15,
     )
     return "--winearch" in (r.stdout + r.stderr)
+
+
+def _wine_path_to_host(win_path, source_drive):
+    """Map a Windows Steam library path from libraryfolders.vdf to a host Path."""
+    cleaned = win_path.replace("\\\\", "\\").strip()
+    if len(cleaned) < 2 or cleaned[1] != ":":
+        return None
+    drive_letter = cleaned[0].lower()
+    rest = cleaned[2:].lstrip("\\/").replace("\\", "/")
+    if drive_letter == "z":
+        return Path("/") / rest
+    if drive_letter == "c":
+        return Path(source_drive) / rest
+    return None
+
+
+def resolve_steam_game_dir(source_drive, game_subdir, exe_rel):
+    """Find a Steam game directory in drive_c or any library listed in libraryfolders.vdf."""
+    source_drive = Path(source_drive)
+    steamapps = source_drive / "Program Files (x86)/Steam/steamapps"
+    default_game = steamapps / "common" / game_subdir
+    if (default_game / exe_rel).is_file():
+        return default_game
+    vdf = steamapps / "libraryfolders.vdf"
+    if vdf.is_file():
+        text = vdf.read_text(encoding="utf-8", errors="replace")
+        for match in re.finditer(r'"path"\s+"([^"]+)"', text):
+            lib_host = _wine_path_to_host(match.group(1), source_drive)
+            if lib_host is None:
+                continue
+            cand = lib_host / "steamapps/common" / game_subdir
+            if (cand / exe_rel).is_file():
+                return cand
+    return default_game
 
 
 def prepare(root, args, wine):
@@ -262,8 +303,8 @@ def prepare(root, args, wine):
         raise ValueError("prepare requires --source-bottle NAME and --save NAME")
     source_bottle = resolve_bottle_dir(args.source_bottle)
     source = source_bottle.resolve() / "drive_c"
-    game = source / "Program Files (x86)/Steam/steamapps/common/Satisfactory"
     exe = sat.EXE
+    game = resolve_steam_game_dir(source, "Satisfactory", exe)
     saves = source / sat.SAVED / "SaveGames"
     matches = [p for p in saves.glob("*/*.sav") if p.stem == args.save]
     if len(matches) != 1:
@@ -311,8 +352,12 @@ def prepare(root, args, wine):
         if want_arm64 and not is_arm64_bottle(bottle):
             raise RuntimeError("CrossOver Preview did not create an ARM64 bottle")
         subdir = "macrdna-" + uuid.uuid4().hex[:12]
+        same_fs = os.stat(game).st_dev == os.stat(drive).st_dev
+        cp_flags = "-cR" if same_fs else "-R"
         subprocess.run(
-            ["/bin/cp", "-cR", game, drive / subdir], check=True, timeout=300
+            ["/bin/cp", cp_flags, game, drive / subdir],
+            check=True,
+            timeout=300 if same_fs else 900,
         )
         # Use the same installed Visual C++ runtime, not the source registry or Steam.
         for pattern in ["msvcp140*.dll", "vcruntime140*.dll"]:

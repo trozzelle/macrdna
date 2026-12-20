@@ -2287,6 +2287,57 @@ else
   bad "bench.py --crossover-app --dry-run resolves CrossOver Preview wine path (rc=$rc)" "$out"
 fi
 
+# (f) libraryfolders.vdf Steam library resolution, MACRDNA_BENCH_BASE, and wineserver-arm64 detection
+out="$(python3 -B -c '
+import os, pathlib, tempfile, sys
+sys.path.insert(0, sys.argv[1])
+import bench_fixture as f
+
+with tempfile.TemporaryDirectory() as d:
+    root = pathlib.Path(d)
+    drive = root / "bottle/drive_c"
+    ext_lib = root / "ext_steam"
+    exe_rel = "FactoryGame/Binaries/Win64/FactoryGameSteam-Win64-Shipping.exe"
+    ext_exe = ext_lib / "steamapps/common/Satisfactory" / exe_rel
+    ext_exe.parent.mkdir(parents=True)
+    ext_exe.write_bytes(b"MZ")
+    vdf = drive / "Program Files (x86)/Steam/steamapps/libraryfolders.vdf"
+    vdf.parent.mkdir(parents=True)
+    win_ext = "Z:" + str(ext_lib).replace("/", "\\\\")
+    vdf.write_text(f"\"libraryfolders\"\n{{\n  \"1\" {{ \"path\" \"{win_ext}\" }}\n}}\n")
+    found = f.resolve_steam_game_dir(drive, "Satisfactory", exe_rel)
+    assert found == ext_lib / "steamapps/common/Satisfactory", found
+
+    bin_dir = root / "cx/bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "wine").write_text("#!/bin/sh\n")
+    (bin_dir / "cxbottle").write_text("#!/bin/sh\necho usage\n")
+    os.chmod(bin_dir / "cxbottle", 0o755)
+    assert not f._supports_arm64_cxbottle(bin_dir / "wine")
+    (bin_dir / "wineserver-arm64").write_text("#!/bin/sh\n")
+    assert f._supports_arm64_cxbottle(bin_dir / "wine")
+    print("FIXTURE_EXTRAS_OK")
+' "$BENCH_SRC" 2>&1)"
+if [[ "$out" == *"FIXTURE_EXTRAS_OK"* ]]; then
+  ok "bench_fixture resolves libraryfolders.vdf external Steam libraries and wineserver-arm64"
+else
+  bad "bench_fixture resolves libraryfolders.vdf external Steam libraries and wineserver-arm64" "$out"
+fi
+
+# (g) bottle.sh sets WINEMSYNC=1 by default and honors --no-msync
+msync_bottle="$TMP/msync_bottle"
+mkdir -p "$msync_bottle/drive_c/windows/system32" "$msync_bottle/drive_c/windows/syswow64"
+printf '[Bottle]\n"WineArch" = "arm64"\n[EnvironmentVariables]\n' > "$msync_bottle/cxbottle.conf"
+printf 'WINE REGISTRY Version 2\n' > "$msync_bottle/system.reg"
+printf 'WINE REGISTRY Version 2\n' > "$msync_bottle/user.reg"
+out_on="$(CX_LIBVULKAN="$MOCK/lib/libvulkan_radeon.dylib" bash "$BS" --prefix "$BP" enable "$msync_bottle" --dry-run 2>&1)"
+out_off="$(CX_LIBVULKAN="$MOCK/lib/libvulkan_radeon.dylib" bash "$BS" --prefix "$BP" enable "$msync_bottle" --no-msync --dry-run 2>&1)"
+if [[ "$out_on" == *'"WINEMSYNC" = "1"'* && "$out_off" == *'remove WINEMSYNC'* ]]; then
+  ok "bottle.sh defaults WINEMSYNC=1 and supports --no-msync"
+else
+  bad "bottle.sh defaults WINEMSYNC=1 and supports --no-msync" "on=$out_on off=$out_off"
+fi
+
 # --- Summary ----------------------------------------------------------------------
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [[ $fail -eq 0 ]]
