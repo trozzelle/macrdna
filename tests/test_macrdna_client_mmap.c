@@ -614,6 +614,38 @@ static void test_mlg_munmap_rejects_partial_tracked_unmap(void)
 	CHECK(atomic_load(&dmn.munmaps) == munmaps_before + 1u);
 	CHECK(range_is_free(p, 2u * CLIENT_PAGE));
 
+	/* On 4 KiB-page runtimes (Rosetta 2 x86_64), verify a 4 KiB-aligned leading
+	 * padding trim adjacent to a 16 KiB tracked BO succeeds without false EINVAL,
+	 * while a 4 KiB-aligned range partially overlapping the tracked BO returns EINVAL. */
+	const long hps = sysconf(_SC_PAGESIZE);
+	if (hps > 0 && (size_t)hps < CLIENT_PAGE) {
+		const size_t hp = (size_t)hps;
+		void *res = mmap(NULL, 4u * CLIENT_PAGE, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+		CHECK(res != MAP_FAILED);
+		uintptr_t base = ((uintptr_t)res + CLIENT_PAGE - 1u) & ~(uintptr_t)(CLIENT_PAGE - 1u);
+		uint8_t *bo_addr = (uint8_t *)(base + CLIENT_PAGE);
+		void *bo = macrdna_mlg_mmap(bo_addr, CLIENT_PAGE, PROT_READ | PROT_WRITE,
+					    MAP_SHARED | MAP_FIXED, fd, 0);
+		CHECK(bo == bo_addr);
+
+		/* Partial overlap: [base + hp, base + CLIENT_PAGE + hp) overlaps first hp of bo. */
+		const uint32_t m_before = atomic_load(&dmn.munmaps);
+		errno = 0;
+		CHECK(macrdna_mlg_munmap((void *)(base + hp), CLIENT_PAGE) == -1);
+		CHECK(errno == EINVAL);
+		CHECK(atomic_load(&dmn.munmaps) == m_before);
+		CHECK(!range_is_free(bo_addr, CLIENT_PAGE));
+
+		/* Disjoint leading trim ending exactly at bo_addr: [base + hp, base + CLIENT_PAGE). */
+		CHECK(macrdna_mlg_munmap((void *)(base + hp), CLIENT_PAGE - hp) == 0);
+		CHECK(atomic_load(&dmn.munmaps) == m_before);
+		CHECK(!range_is_free(bo_addr, CLIENT_PAGE));
+
+		CHECK(macrdna_mlg_munmap(bo_addr, CLIENT_PAGE) == 0);
+		CHECK(atomic_load(&dmn.munmaps) == m_before + 1u);
+		(void)munmap(res, 4u * CLIENT_PAGE);
+	}
+
 	CHECK(mlg_close(fd) == 0);
 	printf("[PASS] mlg_munmap_rejects_partial_tracked_unmap\n");
 }

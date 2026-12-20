@@ -956,12 +956,22 @@ int macrdna_mlg_munmap(void *addr, size_t length)
 		return -1;
 	}
 	const size_t ps = MACRDNA_CLIENT_PAGE_SIZE;
-	if (length > SIZE_MAX - (ps - 1u)) {
+	uintptr_t ustart = (uintptr_t)addr;
+	/* Tracked device mappings are always 16 KiB aligned. Round length up to
+	 * MACRDNA_CLIENT_PAGE_SIZE only when addr is 16 KiB aligned (preserving
+	 * whole-client-page unmap semantics); for non-16 KiB host-page addresses
+	 * under 4 KiB-page runtimes (Rosetta 2), round only to the host page size
+	 * so adjacent leading-padding trims do not falsely overlap a tracked BO. */
+	size_t gran = ps;
+	if ((ustart & (ps - 1u)) != 0u) {
+		long hps = sysconf(_SC_PAGESIZE);
+		gran = (hps > 0 && ((size_t)hps & ((size_t)hps - 1u)) == 0u) ? (size_t)hps : 4096u;
+	}
+	if (length > SIZE_MAX - (gran - 1u)) {
 		errno = EINVAL;
 		return -1;
 	}
-	const uint64_t span = (uint64_t)((length + (ps - 1u)) & ~(ps - 1u));
-	uintptr_t ustart = (uintptr_t)addr;
+	const uint64_t span = (uint64_t)((length + (gran - 1u)) & ~(gran - 1u));
 	if (span > UINTPTR_MAX - ustart) {
 		errno = EINVAL;
 		return -1;
