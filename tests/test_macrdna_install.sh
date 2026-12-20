@@ -1034,16 +1034,16 @@ STAGE_PATCHES="$TMP_ROOT/mlg_patches"
 mkdir -p "$STAGE_UPSTREAM/third_party/linux/drivers/gpu/drm/amd" "$STAGE_PATCHES"
 printf 'all:\n\t@true\n' > "$STAGE_UPSTREAM/Makefile"
 printf 'line1\norig\nline3\n' > "$STAGE_UPSTREAM/third_party/linux/drivers/gpu/drm/amd/sample.c"
-cat > "$STAGE_PATCHES/0001-sample.patch" <<'PEOF'
---- a/third_party/linux/drivers/gpu/drm/amd/sample.c
-+++ b/third_party/linux/drivers/gpu/drm/amd/sample.c
-@@ -1,3 +1,3 @@
- line1
--orig
-+patched
- line3
-PEOF
-bash "$ROOT/scripts/stage-mac-linuxgpu.sh" "$STAGE_UPSTREAM" "$STAGE_OUT" "$STAGE_PATCHES" >/dev/null
+touch -t 202001010000 "$STAGE_UPSTREAM/third_party/linux/drivers/gpu/drm/amd/sample.c"
+printf '%s\n' \
+  '--- a/third_party/linux/drivers/gpu/drm/amd/sample.c	2026-01-01 00:00:00 +0000' \
+  '+++ b/third_party/linux/drivers/gpu/drm/amd/sample.c	2026-01-01 00:00:00 +0000' \
+  '@@ -1,3 +1,3 @@' \
+  ' line1' \
+  '-orig' \
+  '+patched' \
+  ' line3' > "$STAGE_PATCHES/0001-sample.patch"
+bash "$ROOT/scripts/stage-mac-linuxgpu.sh" "$STAGE_UPSTREAM/" "$STAGE_OUT/" "$STAGE_PATCHES/" >/dev/null
 grep -qx 'patched' "$STAGE_OUT/third_party/linux/drivers/gpu/drm/amd/sample.c" ||
   fail "stage-mac-linuxgpu.sh did not apply patch to staged tree"
 grep -qx 'orig' "$STAGE_UPSTREAM/third_party/linux/drivers/gpu/drm/amd/sample.c" ||
@@ -1053,15 +1053,33 @@ grep -qx 'orig' "$STAGE_UPSTREAM/third_party/linux/drivers/gpu/drm/amd/sample.c"
 STAMP_BEFORE="$(cat "$STAGE_OUT/.patch-stamp")"
 mkdir -p "$STAGE_OUT/build-macrdna"
 printf 'cached\n' > "$STAGE_OUT/build-macrdna/sentinel.o"
+touch -t 202101010000 "$STAGE_OUT/build-macrdna/sentinel.o"
 bash "$ROOT/scripts/stage-mac-linuxgpu.sh" "$STAGE_UPSTREAM" "$STAGE_OUT" "$STAGE_PATCHES" >/dev/null
 [[ "$(cat "$STAGE_OUT/.patch-stamp")" == "$STAMP_BEFORE" ]] ||
   fail "stage-mac-linuxgpu.sh stamp changed on idempotent re-run"
-rm -f "$STAGE_PATCHES/0001-sample.patch"
+# A failing patch must exit non-zero without discarding build-macrdna/.
+cat > "$STAGE_PATCHES/0002-bad.patch" <<'PEOF'
+--- a/third_party/linux/drivers/gpu/drm/amd/sample.c
++++ b/third_party/linux/drivers/gpu/drm/amd/sample.c
+@@ -1,3 +1,3 @@
+ line1
+-nonexistent
++broken
+ line3
+PEOF
+if bash "$ROOT/scripts/stage-mac-linuxgpu.sh" "$STAGE_UPSTREAM" "$STAGE_OUT" "$STAGE_PATCHES" >/dev/null 2>&1; then
+  fail "stage-mac-linuxgpu.sh unexpectedly succeeded on a conflicting patch"
+fi
+[[ -f "$STAGE_OUT/build-macrdna/sentinel.o" ]] ||
+  fail "stage-mac-linuxgpu.sh lost build-macrdna cache after a failed patch"
+rm -f "$STAGE_PATCHES/0001-sample.patch" "$STAGE_PATCHES/0002-bad.patch"
 bash "$ROOT/scripts/stage-mac-linuxgpu.sh" "$STAGE_UPSTREAM" "$STAGE_OUT" "$STAGE_PATCHES" >/dev/null
 grep -qx 'orig' "$STAGE_OUT/third_party/linux/drivers/gpu/drm/amd/sample.c" ||
   fail "stage-mac-linuxgpu.sh did not revert removed patch"
 [[ -f "$STAGE_OUT/build-macrdna/sentinel.o" ]] ||
   fail "stage-mac-linuxgpu.sh did not preserve build-macrdna cache across restage"
+[[ "$STAGE_OUT/third_party/linux/drivers/gpu/drm/amd/sample.c" -nt "$STAGE_OUT/build-macrdna/sentinel.o" ]] ||
+  fail "stage-mac-linuxgpu.sh did not touch reverted source newer than build-macrdna cache"
 
 # 13. Repository hygiene for the installer, packaging, and documentation files
 echo "  [13/13] checking installer, packaging, and docs for stray branding or local paths"

@@ -15,6 +15,9 @@ ROOT="$(pwd)"
 UPSTREAM_DIR="${1:-$ROOT/third_party/mac_linuxgpu}"
 STAGE_DIR="${2:-$ROOT/build/mac_linuxgpu-src}"
 PATCH_DIR="${3:-$ROOT/patches/mac_linuxgpu}"
+UPSTREAM_DIR="${UPSTREAM_DIR%/}"
+STAGE_DIR="${STAGE_DIR%/}"
+PATCH_DIR="${PATCH_DIR%/}"
 
 die() { printf 'stage-mac-linuxgpu: error: %s\n' "$*" >&2; exit 1; }
 
@@ -49,15 +52,13 @@ fi
 
 mkdir -p "$(dirname "$STAGE_DIR")"
 TMP_STAGE="${STAGE_DIR}.tmp.$$"
-BUILD_CACHE="${STAGE_DIR}.build-cache.$$"
 OLD_PATCHED=""
 
 cleanup() {
-  rm -rf "$TMP_STAGE"
-  if [[ -d "$BUILD_CACHE" && -d "$STAGE_DIR" && ! -d "$STAGE_DIR/build-macrdna" ]]; then
-    mv "$BUILD_CACHE" "$STAGE_DIR/build-macrdna" 2>/dev/null || true
+  if [[ -d "$TMP_STAGE/build-macrdna" && -d "$STAGE_DIR" && ! -d "$STAGE_DIR/build-macrdna" ]]; then
+    mv "$TMP_STAGE/build-macrdna" "$STAGE_DIR/build-macrdna" 2>/dev/null || true
   fi
-  rm -rf "$BUILD_CACHE"
+  rm -rf "$TMP_STAGE"
 }
 trap cleanup EXIT
 
@@ -78,18 +79,13 @@ rm -rf "$TMP_STAGE/.git" "$TMP_STAGE/build-macrdna"
 mkdir -p "$TMP_STAGE/build/setup"
 : > "$TMP_STAGE/build/setup/bootstrap-.mk"
 
-if [[ -d "$STAGE_DIR/build-macrdna" ]]; then
-  mv "$STAGE_DIR/build-macrdna" "$BUILD_CACHE"
-  mv "$BUILD_CACHE" "$TMP_STAGE/build-macrdna"
-fi
-
 NEW_PATCHED_FILE="$TMP_STAGE/.patched-files"
 : > "$NEW_PATCHED_FILE"
 
 for p in "${PATCHES[@]}"; do
   printf 'stage-mac-linuxgpu: applying %s\n' "$(basename "$p")"
   patch -d "$TMP_STAGE" -p1 --forward --batch --reject-file=- < "$p"
-  awk '/^\+\+\+ b\//{sub(/^\+\+\+ b\//, ""); print}' "$p" >> "$NEW_PATCHED_FILE"
+  awk '/^\+\+\+ /{sub(/^\+\+\+ [^\/\t]+\//, ""); sub(/\t.*$/, ""); if ($0 != "dev/null" && $0 != "/dev/null" && NF) print}' "$p" >> "$NEW_PATCHED_FILE"
 done
 
 # Touch any file whose patched state changed (added, edited, or reverted) so make
@@ -102,6 +98,12 @@ done
     touch "$TMP_STAGE/$rel"
   fi
 done
+
+# Move the incremental build cache only after every patch and touch succeeds so a
+# failing patch leaves $STAGE_DIR/build-macrdna untouched.
+if [[ -d "$STAGE_DIR/build-macrdna" ]]; then
+  mv "$STAGE_DIR/build-macrdna" "$TMP_STAGE/build-macrdna"
+fi
 
 printf '%s\n' "$STAMP" > "$TMP_STAGE/.patch-stamp"
 

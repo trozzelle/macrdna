@@ -179,7 +179,7 @@ $(MLG_FETCHED_SRCS): | $(MLG_DIR)/Makefile
 $(MLG_LINUX_UAPI_SRCS): | $(MLG_LINUX_READY)
 	@test -f $@
 
-$(MLG_STAGE_READY): $(MLG_LINUX_READY) $(MLG_PATCHES) scripts/stage-mac-linuxgpu.sh
+$(MLG_STAGE_READY): $(MLG_LINUX_READY) $(MLG_PATCHES) scripts/stage-mac-linuxgpu.sh FORCE
 	@bash scripts/stage-mac-linuxgpu.sh "$(MLG_DIR)" "$(MLG_STAGE_DIR)" patches/mac_linuxgpu
 
 $(MLG_LIB): $(MLG_DIR)/Makefile mk/macrdna_lib.mk $(if $(MLG_PATCHES),$(MLG_STAGE_READY),) | $(MLG_LINUX_READY)
