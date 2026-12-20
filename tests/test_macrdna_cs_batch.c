@@ -773,7 +773,15 @@ static void test_mlg_client_noreply_and_fallbacks(void)
 	CHECK(macrdna_mlg_ioctl_noreply(fd, (uint32_t)DRM_IOCTL_AMDGPU_CS, dummy_frame,
 	                                sizeof(dummy_frame)) == -MACRDNA_LX_ECANCELED);
 
-	/* Closing the last fd sends exempt MACRDNA_OP_LX_CLOSE and resets g_latched_err. */
+	/* Closing untracked/exported fds while latched must NOT clear latched err or g_session. */
+	CHECK(mlg_close(999) == 0);
+	CHECK(macrdna_mlg_latched_error() == -MACRDNA_LX_ECANCELED);
+	errno = 0;
+	CHECK(mlg_ioctl(fd, DRM_IOCTL_SYNCOBJ_WAIT, &wait_req) == -1);
+	CHECK(mlg_last_linux_errno() == MACRDNA_LX_ECANCELED);
+	CHECK(macrdna_mlg_latched_error() == -MACRDNA_LX_ECANCELED);
+
+	/* Closing the last tracked macrdna_open() fd resets g_latched_err and g_session. */
 	CHECK(mlg_close(fd) == 0);
 	CHECK(macrdna_mlg_latched_error() == 0);
 	dmn_stop();
