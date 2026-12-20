@@ -1,0 +1,100 @@
+--- a/linuxu/src/amdgpu-rt/lx_files.c
++++ b/linuxu/src/amdgpu-rt/lx_files.c
+@@ -1,6 +1,9 @@
+ /* Linux-file clients (rt/lx_files.h): a linuxu process per macOS client and
+  * the system calls it makes on character devices of the GPU. */
+ #include <pthread.h>
++#ifdef __APPLE__
++#include <pthread/qos.h>
++#endif
+ #include <stdint.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -964,6 +967,9 @@
+ {
+ 	struct rt_lx_client *c = arg;
+ 
++#ifdef __APPLE__
++	(void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
++#endif
+ 	pthread_mutex_lock(&c->lock);
+ 	for (;;) {
+ 		struct lx_async *a = c->queued;
+--- a/linuxu/src/amdgpu-rt/lx_describe.c
++++ b/linuxu/src/amdgpu-rt/lx_describe.c
+@@ -202,6 +202,66 @@
+ 	return -1;
+ }
+ 
++/* The 4 bytes at client address @va as the frame carries them (an IN
++ * segment), or -1 when no IN segment holds them. */
++static int frame_u32(const void *frame, size_t bytes, uint64_t va, uint32_t *out)
++{
++	const struct mlg_lx_frame *head = frame;
++	const struct mlg_lx_segment *segs =
++		(const struct mlg_lx_segment *)((const uint8_t *)frame + sizeof(*head));
++
++	if (bytes < sizeof(*head) || head->nsegs > MLG_LX_MAX_SEGMENTS ||
++	    bytes < sizeof(*head) + (size_t)head->nsegs * sizeof(*segs))
++		return -1;
++	for (uint32_t i = 0; i < head->nsegs; ++i) {
++		const struct mlg_lx_segment *seg = &segs[i];
++
++		if (!(seg->dir & MLG_LX_SEG_IN) || seg->size < 4u || va < seg->va ||
++		    va - seg->va > seg->size - 4u ||
++		    (uint64_t)seg->data_offset + seg->size > bytes)
++			continue;
++		memcpy(out, (const uint8_t *)frame + seg->data_offset + (va - seg->va), 4u);
++		return 0;
++	}
++	return -1;
++}
++
++/* Lock-free / spinlock-only DRM_IOCTL_AMDGPU_INFO queries on bare-metal RDNA
++ * GPUs (atomic counters, TTM usage spinlocks, SMUIO TSC MMIO reads, and the
++ * per-VM pasids xarray spinlock). Queries that talk to SMU/DPM, toggle GFXOFF,
++ * or allocate/lock heavyweight structures remain sleeping. */
++static int amdgpu_info_nosleep(const void *frame, size_t bytes)
++{
++	const struct mlg_lx_frame *head = frame;
++	uint32_t query = 0;
++
++	if (bytes < sizeof(*head))
++		return 0;
++	if (head->arg > UINT64_MAX - offsetof(struct drm_amdgpu_info, query))
++		return 0;
++	if (frame_u32(frame, bytes, head->arg + offsetof(struct drm_amdgpu_info, query), &query) != 0)
++		return 0;
++	switch (query) {
++	case AMDGPU_INFO_ACCEL_WORKING:
++	case AMDGPU_INFO_TIMESTAMP:
++	case AMDGPU_INFO_NUM_BYTES_MOVED:
++	case AMDGPU_INFO_VRAM_USAGE:
++	case AMDGPU_INFO_GTT_USAGE:
++	case AMDGPU_INFO_GDS_CONFIG:
++	case AMDGPU_INFO_VRAM_GTT:
++	case AMDGPU_INFO_VIS_VRAM_USAGE:
++	case AMDGPU_INFO_NUM_EVICTIONS:
++	case AMDGPU_INFO_MEMORY:
++	case AMDGPU_INFO_NUM_VRAM_CPU_PAGE_FAULTS:
++	case AMDGPU_INFO_VRAM_LOST_COUNTER:
++	case AMDGPU_INFO_MAX_IBS:
++	case AMDGPU_INFO_GPUVM_FAULT:
++		return 1;
++	default:
++		return 0;
++	}
++}
++
+ /* A syncobj wait whose deadline (an absolute CLOCK_MONOTONIC time at
+  * @timeout_va) has passed or is none: drm_timeout_abs_to_jiffies makes it a
+  * zero timeout, and drm_syncobj_array_wait_timeout returns without
+@@ -255,6 +315,8 @@
+ 	case DRM_IOCTL_SYNCOBJ_QUERY:
+ 	case DRM_IOCTL_SYNCOBJ_EVENTFD:
+ 		return 0;
++	case DRM_IOCTL_AMDGPU_INFO:
++		return dev != MLG_LX_DEV_RENDER || !amdgpu_info_nosleep(frame, bytes);
+ 	case DRM_IOCTL_SYNCOBJ_WAIT:
+ 		return !syncobj_polls(frame, bytes,
+ 				      head->arg + offsetof(struct drm_syncobj_wait, timeout_nsec));

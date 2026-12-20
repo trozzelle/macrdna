@@ -28,6 +28,9 @@
 #include <limits.h>
 #include <poll.h>
 #include <pthread.h>
+#ifdef __APPLE__
+#include <pthread/qos.h>
+#endif
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -1137,10 +1140,14 @@ static void handle_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 				return;
 			}
 			uint64_t rcap = mlg_lx_reply_bytes(out_bytes);
-			uint8_t *rbuf = rcap ? (uint8_t *)malloc((size_t)rcap) : NULL;
-			if (rcap && !rbuf) {
-				(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, -MACRDNA_LX_ENOMEM, NULL, 0);
-				return;
+			uint8_t rlocal[4096];
+			uint8_t *rbuf = NULL;
+			if (rcap > 0) {
+				rbuf = (rcap <= sizeof(rlocal)) ? rlocal : (uint8_t *)malloc((size_t)rcap);
+				if (!rbuf) {
+					(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, -MACRDNA_LX_ENOMEM, NULL, 0);
+					return;
+				}
 			}
 			size_t reply_bytes = 0;
 			int64_t result = 0;
@@ -1148,7 +1155,8 @@ static void handle_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 						    rbuf, (size_t)rcap, &reply_bytes, &result);
 			if (r == 0) {
 				if (reply_bytes > MACRDNA_MAX_PAYLOAD_BYTES - sizeof(struct macrdna_lx_ioctl_resp)) {
-					free(rbuf);
+					if (rbuf && rbuf != rlocal)
+						free(rbuf);
 					(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id,
 								       -MACRDNA_LX_E2BIG, NULL, 0);
 					return;
@@ -1182,12 +1190,14 @@ static void handle_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 					.part1_len = (uint32_t)reply_bytes,
 				};
 				int32_t sr = macrdna_peer_reply(peer, &rs);
-				free(rbuf);
+				if (rbuf && rbuf != rlocal)
+					free(rbuf);
 				if (sr != 0)
 					(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, sr, NULL, 0);
 				return;
 			}
-			free(rbuf);
+			if (rbuf && rbuf != rlocal)
+				free(rbuf);
 			if (r != -MACRDNA_LX_EDEADLK) {
 				(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, r, NULL, 0);
 				return;
@@ -1540,6 +1550,9 @@ static void on_peer_disconnect(struct macrdna_peer *peer, int32_t reason, void *
 
 static void *conn_thread_main(void *arg)
 {
+#ifdef __APPLE__
+	(void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
 	struct macrdna_conn *conn = (struct macrdna_conn *)arg;
 	static const struct macrdna_peer_callbacks cb = {
 		.on_open       = on_peer_open,
