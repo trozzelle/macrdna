@@ -50,7 +50,7 @@ struct macrdna_mirror_bo *macrdna_mirror_bo_create(uint64_t size,
 						   bool read_only_gpu,
 						   bool exact_ranges);
 
-/* Destroy mirror tracking state and any lazy shadow buffer. */
+/* Destroy mirror tracking state and any lazy page fingerprint table. */
 void macrdna_mirror_bo_destroy(struct macrdna_mirror_bo *m);
 
 /*
@@ -73,9 +73,10 @@ size_t macrdna_mirror_collect_writer_spans(struct macrdna_mirror_bo *m,
 					   struct macrdna_mirror_stats *stats);
 
 /*
- * Diff-scan `host_ptr` at 4 KiB page granularity against an internal lazy
- * shadow buffer (allocated on first scan), update shadow for dirty pages, and
- * emit coalesced spans into `out[0..max_spans-1]`.
+ * Diff-scan `host_ptr` at 4 KiB page granularity using single-read 128-bit
+ * page fingerprints (lazily initialized to zero-page hashes on first scan),
+ * update fingerprints for dirty pages, and emit coalesced spans into
+ * `out[0..max_spans-1]`.
  */
 size_t macrdna_mirror_scan_diff_spans(struct macrdna_mirror_bo *m,
 				      const void *host_ptr,
@@ -99,6 +100,13 @@ size_t macrdna_mirror_take_gpu_dirty_in_span(struct macrdna_mirror_bo *m,
 					     uint64_t span_length,
 					     struct macrdna_mirror_span *out,
 					     size_t max_spans);
+
+/*
+ * Compute a 128-bit single-read fingerprint of a 4096-byte page using hardware
+ * AES rounds (ARMv8 Crypto on aarch64, AES-NI on x86_64 when supported) with a
+ * portable 128-bit mixer fallback.
+ */
+void macrdna_mirror_page_hash_4k(const void *page, uint64_t out[2]);
 
 /*
  * Compare two 4096-byte pages (`a` and `b`) using NEON on aarch64 or

@@ -1,3 +1,22 @@
+diff --git a/src/amd/vulkan/meta/radv_meta_buffer.c b/src/amd/vulkan/meta/radv_meta_buffer.c
+index 559272a..dcada89 100644
+--- a/src/amd/vulkan/meta/radv_meta_buffer.c
++++ b/src/amd/vulkan/meta/radv_meta_buffer.c
+@@ -396,6 +396,14 @@ radv_CmdCopyBuffer2(VkCommandBuffer commandBuffer, const VkCopyBufferInfo2 *pCop
+    radv_cs_add_buffer(device->ws, cs->b, src_buffer->bo);
+    radv_cs_add_buffer(device->ws, cs->b, dst_buffer->bo);
+ 
++#ifdef __APPLE__
++   if (src_buffer->bo &&
++       (src_buffer->vk.usage & (VK_BUFFER_USAGE_2_RESOURCE_DESCRIPTOR_BUFFER_BIT_EXT |
++                                VK_BUFFER_USAGE_2_SAMPLER_DESCRIPTOR_BUFFER_BIT_EXT |
++                                VK_BUFFER_USAGE_2_DESCRIPTOR_HEAP_BIT_EXT)))
++      radv_cmd_buffer_record_edb_va(cmd_buffer, src_buffer->bo->va);
++#endif
++
+    for (unsigned r = 0; r < pCopyBufferInfo->regionCount; r++) {
+       const VkBufferCopy2 *region = &pCopyBufferInfo->pRegions[r];
+       const uint64_t src_va = vk_buffer_address(&src_buffer->vk, region->srcOffset);
 diff --git a/src/amd/vulkan/radv_buffer.c b/src/amd/vulkan/radv_buffer.c
 index 645654f..ed246b2 100644
 --- a/src/amd/vulkan/radv_buffer.c
@@ -17,6 +36,98 @@ index 645654f..ed246b2 100644
  
     if (flags & VK_BUFFER_CREATE_PROTECTED_BIT)
        pMemoryRequirements->memoryRequirements.memoryTypeBits &= pdev->memory_types_protected;
+diff --git a/src/amd/vulkan/radv_cmd_buffer.c b/src/amd/vulkan/radv_cmd_buffer.c
+index e4e4cf9..9843b80 100644
+--- a/src/amd/vulkan/radv_cmd_buffer.c
++++ b/src/amd/vulkan/radv_cmd_buffer.c
+@@ -1362,6 +1362,10 @@ radv_reset_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer, UNUSED VkCommandB
+    radv_rra_accel_struct_buffers_unref(device, cmd_buffer->accel_struct_buffers);
+ 
+    cmd_buffer->push_constant_stages = 0;
++#ifdef __APPLE__
++   cmd_buffer->macrdna_bound_edb_count = 0;
++   cmd_buffer->macrdna_bound_edb_overflow = false;
++#endif
+    cmd_buffer->gang.flush_bits = 0;
+    cmd_buffer->gang.sem.leader_value = 0;
+    cmd_buffer->gang.sem.emitted_leader_value = 0;
+@@ -10216,6 +10220,15 @@ radv_CmdExecuteCommands(VkCommandBuffer commandBuffer, uint32_t commandBufferCou
+ 
+       radv_merge_queue_state(&secondary->queue_state, &primary->queue_state);
+ 
++#ifdef __APPLE__
++      if (secondary->macrdna_bound_edb_overflow) {
++         primary->macrdna_bound_edb_overflow = true;
++      } else {
++         for (uint32_t e = 0; e < secondary->macrdna_bound_edb_count; e++)
++            radv_cmd_buffer_record_edb_va(primary, secondary->macrdna_bound_edb_vas[e]);
++      }
++#endif
++
+       if (!secondary->state.render.has_image_views) {
+          if (primary->state.render.active && (primary->state.dirty & RADV_CMD_DIRTY_GFX12_HIZ_WA_STATE)) {
+             if (pdev->gfx12_hiz_wa == RADV_GFX12_HIZ_WA_FULL) {
+@@ -16877,6 +16890,9 @@ radv_CmdBindDescriptorBuffersEXT(VkCommandBuffer commandBuffer, uint32_t bufferC
+ 
+    for (uint32_t i = 0; i < bufferCount; i++) {
+       cmd_buffer->descriptor_buffers[i] = pBindingInfos[i].address;
++#ifdef __APPLE__
++      radv_cmd_buffer_record_edb_va(cmd_buffer, pBindingInfos[i].address);
++#endif
+    }
+ }
+ 
+@@ -17122,6 +17138,9 @@ radv_bind_descriptor_heap(struct radv_cmd_buffer *cmd_buffer, uint32_t idx, uint
+    struct radv_descriptor_state *descriptors_state = radv_get_descriptors_state(cmd_buffer, bind_point);
+ 
+    cmd_buffer->descriptor_heaps[idx] = addr;
++#ifdef __APPLE__
++   radv_cmd_buffer_record_edb_va(cmd_buffer, addr);
++#endif
+ 
+    descriptors_state->valid_heaps |= (1u << idx); /* active heaps */
+    descriptors_state->dirty_heaps |= (1u << idx);
+diff --git a/src/amd/vulkan/radv_cmd_buffer.h b/src/amd/vulkan/radv_cmd_buffer.h
+index c74da74..018bf9d 100644
+--- a/src/amd/vulkan/radv_cmd_buffer.h
++++ b/src/amd/vulkan/radv_cmd_buffer.h
+@@ -549,6 +549,11 @@ struct radv_cmd_buffer {
+ 
+    uint64_t descriptor_buffers[MAX_SETS];
+    uint64_t descriptor_heaps[RADV_MAX_HEAPS];
++#ifdef __APPLE__
++   uint64_t macrdna_bound_edb_vas[16];
++   uint32_t macrdna_bound_edb_count;
++   bool macrdna_bound_edb_overflow;
++#endif
+ 
+    struct radv_cmd_buffer_upload upload;
+ 
+@@ -676,6 +681,24 @@ radv_cmdbuf_has_stage(const struct radv_cmd_buffer *cmd_buffer, mesa_shader_stag
+    return !!(cmd_buffer->state.active_stages & mesa_to_vk_shader_stage(stage));
+ }
+ 
++#ifdef __APPLE__
++static inline void
++radv_cmd_buffer_record_edb_va(struct radv_cmd_buffer *cmd_buffer, uint64_t va)
++{
++   if (!va || cmd_buffer->macrdna_bound_edb_overflow)
++      return;
++   for (uint32_t i = 0; i < cmd_buffer->macrdna_bound_edb_count; i++) {
++      if (cmd_buffer->macrdna_bound_edb_vas[i] == va)
++         return;
++   }
++   if (cmd_buffer->macrdna_bound_edb_count < ARRAY_SIZE(cmd_buffer->macrdna_bound_edb_vas)) {
++      cmd_buffer->macrdna_bound_edb_vas[cmd_buffer->macrdna_bound_edb_count++] = va;
++   } else {
++      cmd_buffer->macrdna_bound_edb_overflow = true;
++   }
++}
++#endif
++
+ static inline uint32_t
+ radv_get_num_pipeline_stat_queries(struct radv_cmd_buffer *cmd_buffer)
+ {
 diff --git a/src/amd/vulkan/radv_device_memory.c b/src/amd/vulkan/radv_device_memory.c
 index dc137cf..13e04aa 100644
 --- a/src/amd/vulkan/radv_device_memory.c
@@ -55,7 +166,7 @@ index 0241de3..fe2580b 100644
     pMemoryRequirements->memoryRequirements.size =
        align(cmdbuf_layout.alloc_size, pMemoryRequirements->memoryRequirements.alignment);
 diff --git a/src/amd/vulkan/radv_physical_device.c b/src/amd/vulkan/radv_physical_device.c
-index a4a7ef1..ddbc382 100644
+index a4a7ef1..4377d0c 100644
 --- a/src/amd/vulkan/radv_physical_device.c
 +++ b/src/amd/vulkan/radv_physical_device.c
 @@ -468,6 +468,9 @@ radv_physical_device_init_mem_types(struct radv_physical_device *pdev)
@@ -76,7 +187,7 @@ index a4a7ef1..ddbc382 100644
 +      if (visible_vram_index < 0 && pdev->macrdna_mirror_edb) {
 +         pdev->macrdna_edb_mem_type_index = (int)type_count;
 +         pdev->memory_domains[type_count] = RADEON_DOMAIN_GTT;
-+         pdev->memory_flags[type_count] = RADEON_FLAG_GTT_WC | RADEON_FLAG_CPU_ACCESS | RADEON_FLAG_32BIT;
++         pdev->memory_flags[type_count] = RADEON_FLAG_CPU_ACCESS | RADEON_FLAG_32BIT;
 +         pdev->memory_properties.memoryTypes[type_count++] = (VkMemoryType){
 +            .propertyFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
 +            .heapIndex = gart_index,
@@ -113,8 +224,99 @@ index b2b681c..b3adab2 100644
  #ifndef _WIN32
     int available_nodes;
     drmPciBusInfo bus_info;
+diff --git a/src/amd/vulkan/radv_queue.c b/src/amd/vulkan/radv_queue.c
+index 409cb66..746d0c7 100644
+--- a/src/amd/vulkan/radv_queue.c
++++ b/src/amd/vulkan/radv_queue.c
+@@ -2293,6 +2293,7 @@ radv_mirror_emit_wait_ib(struct radv_device *device, struct radv_mirror_ring *ri
+ 
+ static VkResult
+ radv_queue_sync_mirrors(struct radv_queue *queue, enum amd_ip_type ip, bool submit_ace, bool has_waits,
++                        const uint64_t *bound_edb_vas, uint32_t bound_edb_count,
+                         struct radv_mirror_sync_result *sync_out)
+ {
+    struct radv_device *device = radv_queue_device(queue);
+@@ -2334,7 +2335,8 @@ radv_queue_sync_mirrors(struct radv_queue *queue, enum amd_ip_type ip, bool subm
+    ws->mirror_sync_lock(ws);
+    sync_out->sync_mtx_locked = true;
+ 
+-   size_t total_spans = ws->mirror_collect_dirty(ws, radv_mirror_collect_cb, &collect, &need_cache_inv);
++   size_t total_spans =
++      ws->mirror_collect_dirty(ws, radv_mirror_collect_cb, &collect, bound_edb_vas, bound_edb_count, &need_cache_inv);
+    dirty_consumed = total_spans > 0 || collect.op_count > 0;
+ 
+    if (collect.oom) {
+@@ -2806,11 +2808,42 @@ radv_queue_submit_normal(struct radv_queue *queue, struct vk_queue_submit *submi
+ 
+       struct ac_cmdbuf *chainable = NULL;
+       struct ac_cmdbuf *chainable_ace = NULL;
++#ifdef __APPLE__
++      uint64_t bound_edb_vas[32];
++      uint32_t bound_edb_count = 0;
++      bool bound_edb_scan_all = false;
++#endif
+ 
+       /* Add CS from submitted command buffers. */
+       for (unsigned c = 0; c < advance; ++c) {
+          struct radv_cmd_buffer *cmd_buffer = (struct radv_cmd_buffer *)submission->command_buffers[j + c];
+          assert(cmd_buffer->vk.level == VK_COMMAND_BUFFER_LEVEL_PRIMARY);
++#ifdef __APPLE__
++         if (!bound_edb_scan_all) {
++            if (cmd_buffer->macrdna_bound_edb_overflow) {
++               bound_edb_scan_all = true;
++            } else {
++               for (uint32_t e = 0; e < cmd_buffer->macrdna_bound_edb_count; e++) {
++                  const uint64_t va = cmd_buffer->macrdna_bound_edb_vas[e];
++                  bool seen = false;
++                  for (uint32_t k = 0; k < bound_edb_count; k++) {
++                     if (bound_edb_vas[k] == va) {
++                        seen = true;
++                        break;
++                     }
++                  }
++                  if (!seen) {
++                     if (bound_edb_count < ARRAY_SIZE(bound_edb_vas)) {
++                        bound_edb_vas[bound_edb_count++] = va;
++                     } else {
++                        bound_edb_scan_all = true;
++                        break;
++                     }
++                  }
++               }
++            }
++         }
++#endif
+          const bool can_chain_next = !(cmd_buffer->usage_flags & VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT);
+          struct radv_cmd_stream *cs = cmd_buffer->cs;
+          struct radv_cmd_stream *ace_cs = cmd_buffer->gang.cs;
+@@ -2844,7 +2877,15 @@ radv_queue_submit_normal(struct radv_queue *queue, struct vk_queue_submit *submi
+       struct radv_mirror_sync_result mirror_sync = {0};
+       const uint32_t chunk_wait_count = j == 0 ? wait_count : 0;
+       if (num_submitted_cs > 0) {
+-         result = radv_queue_sync_mirrors(queue, submit.ip_type, submit_ace, chunk_wait_count > 0, &mirror_sync);
++#ifdef __APPLE__
++         const uint64_t *edb_vas = bound_edb_scan_all ? NULL : bound_edb_vas;
++         const uint32_t edb_cnt = bound_edb_scan_all ? 0 : bound_edb_count;
++#else
++         const uint64_t *edb_vas = NULL;
++         const uint32_t edb_cnt = 0;
++#endif
++         result = radv_queue_sync_mirrors(queue, submit.ip_type, submit_ace, chunk_wait_count > 0, edb_vas, edb_cnt,
++                                          &mirror_sync);
+          if (result != VK_SUCCESS)
+             goto fail;
+       }
+@@ -3001,7 +3042,7 @@ radv_queue_internal_submit(struct radv_queue *queue, struct ac_cmdbuf *cs)
+    const enum amd_ip_type ip = radv_queue_ring(queue);
+    struct radv_mirror_sync_result mirror_sync = {0};
+ 
+-   if (radv_queue_sync_mirrors(queue, ip, false, queue->pending_empty_wait, &mirror_sync) != VK_SUCCESS)
++   if (radv_queue_sync_mirrors(queue, ip, false, queue->pending_empty_wait, NULL, 0, &mirror_sync) != VK_SUCCESS)
+       return false;
+ 
+    struct ac_cmdbuf *preamble_cs = mirror_sync.preamble_cs;
 diff --git a/src/amd/vulkan/radv_radeon_winsys.h b/src/amd/vulkan/radv_radeon_winsys.h
-index c8135ea..7539970 100644
+index c8135ea..848dcbb 100644
 --- a/src/amd/vulkan/radv_radeon_winsys.h
 +++ b/src/amd/vulkan/radv_radeon_winsys.h
 @@ -57,6 +57,7 @@ enum radeon_bo_flag { /* bitfield */
@@ -125,14 +327,24 @@ index c8135ea..7539970 100644
  };
  
  enum radeon_ctx_priority {
-@@ -244,6 +245,7 @@ struct radeon_winsys {
+@@ -244,6 +245,8 @@ struct radeon_winsys {
     bool macrdna_mirror_desc_pool;
     bool macrdna_mirror_upload;
     bool macrdna_mirror_border_color;
 +   bool macrdna_mirror_edb;
++   bool macrdna_mirror_edb_filter;
     bool macrdna_mirror_stats;
     enum radv_macrdna_mirror_cache_mode macrdna_mirror_cache_mode;
  
+@@ -349,7 +352,7 @@ struct radeon_winsys {
+    void (*mirror_sync_lock)(struct radeon_winsys *ws);
+    void (*mirror_sync_unlock)(struct radeon_winsys *ws);
+    size_t (*mirror_collect_dirty)(struct radeon_winsys *ws, radv_mirror_emit_copy_fn emit_cb, void *cb_ctx,
+-                                  bool *need_cache_inv_out);
++                                  const uint64_t *bound_edb_vas, uint32_t bound_edb_count, bool *need_cache_inv_out);
+    void (*mirror_record_exec_stats)(struct radeon_winsys *ws, uint64_t cp_dma_packets, uint64_t inv_ranges,
+                                     uint64_t ring_wraps, uint64_t ring_stalls, uint64_t xqueue_waits,
+                                     uint64_t cp_ctx_submits);
 diff --git a/src/amd/vulkan/radv_video.c b/src/amd/vulkan/radv_video.c
 index 025535c..e4c02be 100644
 --- a/src/amd/vulkan/radv_video.c
@@ -179,7 +391,7 @@ index 86d92dc..1f25c0e 100644
     }
  
 diff --git a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c
-index e1f891a..3823177 100644
+index e1f891a..60b9a49 100644
 --- a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c
 +++ b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c
 @@ -394,6 +394,16 @@ radv_amdgpu_winsys_bo_destroy(struct radeon_winsys *_ws, struct radeon_winsys_bo
@@ -208,7 +420,18 @@ index e1f891a..3823177 100644
        vram_req.flags |= AMDGPU_GEM_CREATE_VRAM_CLEARED;
  
     r = ac_drm_bo_alloc(ws->dev, &vram_req, &vram_handle);
-@@ -649,14 +659,41 @@ radv_amdgpu_winsys_bo_create_mirrored(struct radv_amdgpu_winsys *ws, uint64_t si
+@@ -631,7 +641,9 @@ radv_amdgpu_winsys_bo_create_mirrored(struct radv_amdgpu_winsys *ws, uint64_t si
+    host_req.alloc_size = size;
+    host_req.phys_alignment = alignment;
+    host_req.preferred_heap = AMDGPU_GEM_DOMAIN_GTT;
+-   host_req.flags = AMDGPU_GEM_CREATE_CPU_GTT_USWC | AMDGPU_GEM_CREATE_VM_ALWAYS_VALID | AMDGPU_GEM_CREATE_EXPLICIT_SYNC;
++   host_req.flags = AMDGPU_GEM_CREATE_VM_ALWAYS_VALID | AMDGPU_GEM_CREATE_EXPLICIT_SYNC;
++   if (!(flags & RADEON_FLAG_MACRDNA_MIRROR_DIFF))
++      host_req.flags |= AMDGPU_GEM_CREATE_CPU_GTT_USWC;
+ 
+    r = ac_drm_bo_alloc(ws->dev, &host_req, &host_handle);
+    if (r) {
+@@ -649,14 +661,41 @@ radv_amdgpu_winsys_bo_create_mirrored(struct radv_amdgpu_winsys *ws, uint64_t si
        goto error_host_va_map;
     }
  
@@ -253,7 +476,7 @@ index e1f891a..3823177 100644
     bo->is_mirrored = true;
     bo->base.va = va;
     bo->base.size = size;
-@@ -667,6 +704,7 @@ radv_amdgpu_winsys_bo_create_mirrored(struct radv_amdgpu_winsys *ws, uint64_t si
+@@ -667,6 +706,7 @@ radv_amdgpu_winsys_bo_create_mirrored(struct radv_amdgpu_winsys *ws, uint64_t si
     bo->host_bo_handle = host_kms_handle;
     bo->staging_va = staging_va;
     bo->staging_va_handle = staging_va_handle;
@@ -261,7 +484,7 @@ index e1f891a..3823177 100644
     bo->base.initial_domain = RADEON_DOMAIN_VRAM;
     bo->base.vram_no_cpu_access = true;
     bo->base.use_global_list = false;
-@@ -690,6 +728,8 @@ radv_amdgpu_winsys_bo_create_mirrored(struct radv_amdgpu_winsys *ws, uint64_t si
+@@ -690,6 +730,8 @@ radv_amdgpu_winsys_bo_create_mirrored(struct radv_amdgpu_winsys *ws, uint64_t si
     *out_bo = (struct radeon_winsys_bo *)bo;
     return VK_SUCCESS;
  
@@ -270,7 +493,7 @@ index e1f891a..3823177 100644
  error_mirror:
     radv_amdgpu_bo_va_op(ws, host_kms_handle, 0, size, staging_va, 0, 0, AMDGPU_VA_OP_UNMAP);
  error_host_va_map:
-@@ -728,7 +768,7 @@ radv_amdgpu_winsys_bo_create(struct radeon_winsys *_ws, uint64_t size, unsigned
+@@ -728,7 +770,7 @@ radv_amdgpu_winsys_bo_create(struct radeon_winsys *_ws, uint64_t size, unsigned
  
  #if defined(__APPLE__)
     if (ws->base.macrdna_mirror_enabled &&
@@ -279,7 +502,7 @@ index e1f891a..3823177 100644
         !(flags & RADEON_FLAG_NO_CPU_ACCESS))
        return radv_amdgpu_winsys_bo_create_mirrored(ws, size, alignment, flags, priority, replay_address, out_bo);
  
-@@ -928,6 +968,11 @@ radv_amdgpu_winsys_bo_map(struct radeon_winsys *_ws, struct radeon_winsys_bo *_b
+@@ -928,6 +970,11 @@ radv_amdgpu_winsys_bo_map(struct radeon_winsys *_ws, struct radeon_winsys_bo *_b
     if (bo->cpu_map && !use_fixed_addr)
        return bo->cpu_map;
  
@@ -291,7 +514,7 @@ index e1f891a..3823177 100644
     assert(!bo->cpu_map);
  
  #if HAVE_AMDGPU_VIRTIO
-@@ -978,6 +1023,11 @@ radv_amdgpu_winsys_bo_unmap(struct radeon_winsys *_ws, struct radeon_winsys_bo *
+@@ -978,6 +1025,11 @@ radv_amdgpu_winsys_bo_unmap(struct radeon_winsys *_ws, struct radeon_winsys_bo *
  {
     struct radv_amdgpu_winsys_bo *bo = radv_amdgpu_winsys_bo(_bo);
  
@@ -303,7 +526,7 @@ index e1f891a..3823177 100644
     /* Defense in depth against buggy apps. */
     if (!bo->cpu_map && !replace)
        return;
-@@ -1555,7 +1605,7 @@ radv_amdgpu_winsys_bo_mark_dirty(struct radeon_winsys *_ws, struct radeon_winsys
+@@ -1555,7 +1607,7 @@ radv_amdgpu_winsys_bo_mark_dirty(struct radeon_winsys *_ws, struct radeon_winsys
  #ifdef __APPLE__
     struct radv_amdgpu_winsys_bo *bo = radv_amdgpu_winsys_bo(_bo);
     (void)_ws;
@@ -312,26 +535,145 @@ index e1f891a..3823177 100644
        return;
     simple_mtx_lock(&bo->mirror_lock);
     macrdna_mirror_mark_dirty(bo->mirror, offset, size);
-@@ -1622,11 +1672,18 @@ radv_amdgpu_winsys_mirror_collect_dirty(struct radeon_winsys *_ws, radv_mirror_e
+@@ -1609,23 +1661,85 @@ radv_amdgpu_winsys_bo_set_mirror_retire(struct radeon_winsys *_ws, struct radeon
+ #endif
+ }
+ 
++#ifdef __APPLE__
++static inline bool
++radv_amdgpu_bo_matches_edb_vas(const struct radv_amdgpu_winsys_bo *bo, const uint64_t *bound_edb_vas,
++                               uint32_t bound_edb_count)
++{
++   const uint64_t start = bo->base.va;
++   const uint64_t end = start + bo->base.size;
++   for (uint32_t i = 0; i < bound_edb_count; i++) {
++      if (bound_edb_vas[i] >= start && bound_edb_vas[i] < end)
++         return true;
++   }
++   return false;
++}
++
++static void
++radv_amdgpu_winsys_mirror_dump_stats_locked(struct radv_amdgpu_winsys *ws)
++{
++   fprintf(stderr,
++           "radv/macrdna-mirror stats: sync_submits=%" PRIu64 " cp_dma_ranges=%" PRIu64 " cp_dma_packets=%" PRIu64
++           " cp_dma_bytes=%" PRIu64 " coalesced_spans=%" PRIu64 " inv_ranges=%" PRIu64 " ring_wraps=%" PRIu64
++           " ring_stalls=%" PRIu64 " xqueue_waits=%" PRIu64 " cp_ctx_submits=%" PRIu64
++           " diff_pages_scanned=%" PRIu64 " diff_pages_dirty=%" PRIu64 " diff_bos_scanned=%" PRIu64
++           " diff_bos_skipped=%" PRIu64 " diff_scan_ms=%.2f live_diff_bos=%" PRIu64 " live_diff_mib=%.2f\n",
++           ws->mirror_stats.sync_submits, ws->mirror_stats.sdma_ranges, ws->mirror_extra_stats.cp_dma_packets,
++           ws->mirror_stats.sdma_bytes, ws->mirror_stats.coalesced_spans, ws->mirror_extra_stats.inv_ranges,
++           ws->mirror_extra_stats.ring_wraps, ws->mirror_extra_stats.ring_stalls,
++           ws->mirror_extra_stats.xqueue_waits, ws->mirror_extra_stats.cp_ctx_submits,
++           ws->mirror_stats.diff_pages_scanned, ws->mirror_stats.diff_pages_dirty,
++           ws->mirror_extra_stats.diff_bos_scanned, ws->mirror_extra_stats.diff_bos_skipped,
++           (double)ws->mirror_extra_stats.diff_scan_ns / 1e6, ws->mirror_extra_stats.live_diff_bos,
++           (double)ws->mirror_extra_stats.live_diff_bytes / (1024.0 * 1024.0));
++   fflush(stderr);
++}
++#endif
++
+ static size_t
+ radv_amdgpu_winsys_mirror_collect_dirty(struct radeon_winsys *_ws, radv_mirror_emit_copy_fn emit_cb, void *cb_ctx,
++                                        const uint64_t *bound_edb_vas, uint32_t bound_edb_count,
+                                         bool *need_cache_inv_out)
+ {
+ #ifdef __APPLE__
+    struct radv_amdgpu_winsys *ws = radv_amdgpu_winsys(_ws);
+    size_t total_spans = 0;
+    bool need_cache_inv = false;
++   uint64_t live_diff_bos = 0;
++   uint64_t live_diff_bytes = 0;
+ 
+    simple_mtx_lock(&ws->mirror_list_lock);
     list_for_each_entry (struct radv_amdgpu_winsys_bo, bo, &ws->mirror_list, mirror_link) {
        struct macrdna_mirror_span spans[128];
        struct macrdna_mirror_stats tmp = {0};
 +      size_t n;
- 
-       simple_mtx_lock(&bo->mirror_lock);
--      size_t n = macrdna_mirror_collect_writer_spans(bo->mirror, spans, ARRAY_SIZE(spans), &tmp);
-+      if (bo->mirror_host_map)
++
++      if (bo->mirror_host_map) {
++         live_diff_bos++;
++         live_diff_bytes += bo->base.size;
++         if (ws->base.macrdna_mirror_edb_filter && bound_edb_vas != NULL &&
++             !radv_amdgpu_bo_matches_edb_vas(bo, bound_edb_vas, bound_edb_count)) {
++            ws->mirror_extra_stats.diff_bos_skipped++;
++            continue;
++         }
++         const int64_t t0 = ws->base.macrdna_mirror_stats ? os_time_get_nano() : 0;
++         simple_mtx_lock(&bo->mirror_lock);
 +         n = macrdna_mirror_scan_diff_spans(bo->mirror, bo->mirror_host_map, spans, ARRAY_SIZE(spans), &tmp);
-+      else
++         simple_mtx_unlock(&bo->mirror_lock);
++         if (ws->base.macrdna_mirror_stats) {
++            const int64_t dt = os_time_get_nano() - t0;
++            if (dt > 0)
++               ws->mirror_extra_stats.diff_scan_ns += (uint64_t)dt;
++         }
++         ws->mirror_extra_stats.diff_bos_scanned++;
++      } else {
++         simple_mtx_lock(&bo->mirror_lock);
 +         n = macrdna_mirror_collect_writer_spans(bo->mirror, spans, ARRAY_SIZE(spans), &tmp);
-       simple_mtx_unlock(&bo->mirror_lock);
++         simple_mtx_unlock(&bo->mirror_lock);
++      }
  
+-      simple_mtx_lock(&bo->mirror_lock);
+-      size_t n = macrdna_mirror_collect_writer_spans(bo->mirror, spans, ARRAY_SIZE(spans), &tmp);
+-      simple_mtx_unlock(&bo->mirror_lock);
 +      ws->mirror_stats.diff_pages_scanned += tmp.diff_pages_scanned;
 +      ws->mirror_stats.diff_pages_dirty += tmp.diff_pages_dirty;
-+
+ 
        if (n == 0)
           continue;
+@@ -1644,9 +1758,22 @@ radv_amdgpu_winsys_mirror_collect_dirty(struct radeon_winsys *_ws, radv_mirror_e
+    }
+    simple_mtx_unlock(&ws->mirror_list_lock);
  
++   ws->mirror_extra_stats.live_diff_bos = live_diff_bos;
++   ws->mirror_extra_stats.live_diff_bytes = live_diff_bytes;
++
+    if (total_spans > 0)
+       ws->mirror_stats.sync_submits++;
+ 
++   if (ws->base.macrdna_mirror_stats) {
++      const int64_t now = os_time_get_nano();
++      if (ws->mirror_extra_stats.last_stats_dump_ns == 0) {
++         ws->mirror_extra_stats.last_stats_dump_ns = now;
++      } else if (now - ws->mirror_extra_stats.last_stats_dump_ns >= 5000000000LL) {
++         ws->mirror_extra_stats.last_stats_dump_ns = now;
++         radv_amdgpu_winsys_mirror_dump_stats_locked(ws);
++      }
++   }
++
+    if (need_cache_inv_out)
+       *need_cache_inv_out = need_cache_inv;
+    return total_spans;
+@@ -1654,6 +1781,8 @@ radv_amdgpu_winsys_mirror_collect_dirty(struct radeon_winsys *_ws, radv_mirror_e
+    (void)_ws;
+    (void)emit_cb;
+    (void)cb_ctx;
++   (void)bound_edb_vas;
++   (void)bound_edb_count;
+    if (need_cache_inv_out)
+       *need_cache_inv_out = false;
+    return 0;
+@@ -1699,16 +1828,7 @@ radv_amdgpu_winsys_mirror_dump_stats(struct radeon_winsys *_ws)
+       return;
+ 
+    simple_mtx_lock(&ws->mirror_sync_mtx);
+-   fprintf(stderr,
+-           "radv/macrdna-mirror stats: sync_submits=%" PRIu64 " cp_dma_ranges=%" PRIu64 " cp_dma_packets=%" PRIu64
+-           " cp_dma_bytes=%" PRIu64 " coalesced_spans=%" PRIu64 " inv_ranges=%" PRIu64 " ring_wraps=%" PRIu64
+-           " ring_stalls=%" PRIu64 " xqueue_waits=%" PRIu64 " cp_ctx_submits=%" PRIu64
+-           " diff_pages_scanned=%" PRIu64 " diff_pages_dirty=%" PRIu64 "\n",
+-           ws->mirror_stats.sync_submits, ws->mirror_stats.sdma_ranges, ws->mirror_extra_stats.cp_dma_packets,
+-           ws->mirror_stats.sdma_bytes, ws->mirror_stats.coalesced_spans, ws->mirror_extra_stats.inv_ranges,
+-           ws->mirror_extra_stats.ring_wraps, ws->mirror_extra_stats.ring_stalls,
+-           ws->mirror_extra_stats.xqueue_waits, ws->mirror_extra_stats.cp_ctx_submits,
+-           ws->mirror_stats.diff_pages_scanned, ws->mirror_stats.diff_pages_dirty);
++   radv_amdgpu_winsys_mirror_dump_stats_locked(ws);
+    simple_mtx_unlock(&ws->mirror_sync_mtx);
+ #else
+    (void)_ws;
 diff --git a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.h b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.h
 index 2470b1d..5c0aded 100644
 --- a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.h
@@ -345,7 +687,7 @@ index 2470b1d..5c0aded 100644
     volatile uint32_t *mirror_retire_ptr;
     uint32_t mirror_retire_seq;
 diff --git a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.c b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.c
-index 0e5e2c3..fc8af3f 100644
+index 0e5e2c3..019611d 100644
 --- a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.c
 +++ b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.c
 @@ -249,6 +249,13 @@ radv_macrdna_parse_cache_mode(void)
@@ -362,7 +704,7 @@ index 0e5e2c3..fc8af3f 100644
  #endif
  
  VkResult
-@@ -328,14 +335,14 @@ radv_amdgpu_winsys_create(int fd, const struct radeon_info *info, uint64_t debug
+@@ -328,14 +335,16 @@ radv_amdgpu_winsys_create(int fd, const struct radeon_info *info, uint64_t debug
     memset(&ws->mirror_stats, 0, sizeof(ws->mirror_stats));
     memset(&ws->mirror_extra_stats, 0, sizeof(ws->mirror_extra_stats));
  
@@ -376,10 +718,12 @@ index 0e5e2c3..fc8af3f 100644
     ws->base.macrdna_mirror_border_color =
        mirror_master && radv_macrdna_env_enabled("RADV_MACRDNA_MIRROR_BORDER_COLOR", true);
 +   ws->base.macrdna_mirror_edb = mirror_master && radv_macrdna_env_enabled("RADV_MACRDNA_MIRROR_EDB", true);
++   ws->base.macrdna_mirror_edb_filter =
++      ws->base.macrdna_mirror_edb && radv_macrdna_env_enabled("RADV_MACRDNA_MIRROR_EDB_FILTER", true);
     ws->base.macrdna_mirror_stats = radv_macrdna_env_enabled("RADV_MACRDNA_MIRROR_STATS", false);
     ws->base.macrdna_mirror_cache_mode = radv_macrdna_parse_cache_mode();
     if (ws->base.macrdna_mirror_cache_mode == RADV_MACRDNA_MIRROR_CACHE_L0 && !info->cp_dma_use_L2) {
-@@ -432,6 +439,11 @@ radv_amdgpu_winsys_query_info(int fd, uint64_t debug_flags, bool is_virtio, stru
+@@ -432,6 +441,11 @@ radv_amdgpu_winsys_query_info(int fd, uint64_t debug_flags, bool is_virtio, stru
     info->base.ip[AMD_IP_SDMA].num_queues = MIN2(info->base.ip[AMD_IP_SDMA].num_queues, MAX_RINGS_PER_TYPE);
     info->base.ip[AMD_IP_COMPUTE].num_queues = MIN2(info->base.ip[AMD_IP_COMPUTE].num_queues, MAX_RINGS_PER_TYPE);
  
@@ -391,6 +735,23 @@ index 0e5e2c3..fc8af3f 100644
     info->syncobj_sync_type = vk_drm_syncobj_get_type(fd);
  
     /* Determine which context priorities are supported. */
+diff --git a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.h b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.h
+index c62c224..1a09953 100644
+--- a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.h
++++ b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.h
+@@ -93,6 +93,12 @@ struct radv_amdgpu_winsys {
+       uint64_t ring_stalls;
+       uint64_t xqueue_waits;
+       uint64_t cp_ctx_submits;
++      uint64_t diff_scan_ns;
++      uint64_t diff_bos_scanned;
++      uint64_t diff_bos_skipped;
++      uint64_t live_diff_bos;
++      uint64_t live_diff_bytes;
++      int64_t last_stats_dump_ns;
+    } mirror_extra_stats;
+ #endif
+ };
 diff --git a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys_public.h b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys_public.h
 index cc3a484..8aaf6eb 100644
 --- a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys_public.h

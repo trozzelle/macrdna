@@ -427,6 +427,123 @@ static int test_large_550mib_and_unaligned_tail(void)
 	return 0;
 }
 
+static int test_page_hash_4k_all_offsets_and_unaligned(void)
+{
+	uint64_t null_hash[2] = { 1ULL, 2ULL };
+	macrdna_mirror_page_hash_4k(NULL, null_hash);
+	CHECK(null_hash[0] == 0ULL && null_hash[1] == 0ULL);
+
+	uint8_t *buf = (uint8_t *)malloc(MACRDNA_MIRROR_PAGE_BYTES + 16u);
+	CHECK(buf != NULL);
+
+	for (size_t shift = 0u; shift <= 7u; shift += 3u) {
+		uint8_t *page = buf + shift;
+		for (size_t i = 0u; i < MACRDNA_MIRROR_PAGE_BYTES; i++)
+			page[i] = (uint8_t)((i * 73u + shift * 19u) & 0xFFu);
+
+		uint64_t base[2] = { 0ULL, 0ULL };
+		uint64_t again[2] = { 0ULL, 0ULL };
+		macrdna_mirror_page_hash_4k(page, base);
+		macrdna_mirror_page_hash_4k(page, again);
+		CHECK(base[0] == again[0] && base[1] == again[1]);
+
+		if (shift == 0u || shift == 3u) {
+			for (size_t pos = 0u; pos < MACRDNA_MIRROR_PAGE_BYTES;
+			     pos++) {
+				page[pos] ^= 0x80u;
+				uint64_t mutated[2] = { 0ULL, 0ULL };
+				macrdna_mirror_page_hash_4k(page, mutated);
+				CHECK(mutated[0] != base[0] ||
+				      mutated[1] != base[1]);
+				page[pos] ^= 0x80u;
+				macrdna_mirror_page_hash_4k(page, again);
+				CHECK(again[0] == base[0] &&
+				      again[1] == base[1]);
+			}
+
+			/* Swapping two distinct 64-byte descriptors must change hash. */
+			uint8_t tmp64[64];
+			memcpy(tmp64, page, sizeof(tmp64));
+			memcpy(page, page + 64u, sizeof(tmp64));
+			memcpy(page + 64u, tmp64, sizeof(tmp64));
+			uint64_t swapped[2] = { 0ULL, 0ULL };
+			macrdna_mirror_page_hash_4k(page, swapped);
+			CHECK(swapped[0] != base[0] || swapped[1] != base[1]);
+		}
+	}
+
+	free(buf);
+	return 0;
+}
+
+static int test_diff_scan_striped_boundaries_and_zero_revert(void)
+{
+	/* Exercise both 4-stripe (2 MiB) and 8-stripe (20 MiB) parallel scans. */
+	const size_t size_2m = 2u * 1024u * 1024u;
+	uint8_t *buf2 = (uint8_t *)calloc(1u, size_2m);
+	CHECK(buf2 != NULL);
+
+	struct macrdna_mirror_bo *m2 = macrdna_mirror_bo_create(
+		size_2m, MACRDNA_MIRROR_DIFF_SCAN, true, true);
+	CHECK(m2 != NULL);
+
+	const size_t pages2[5] = { 0u, 63u, 64u, 255u, 511u };
+	for (size_t i = 0u; i < 5u; i++)
+		buf2[pages2[i] * MACRDNA_MIRROR_PAGE_BYTES + i] =
+			(uint8_t)(0x10u + i);
+
+	struct macrdna_mirror_span spans[32];
+	struct macrdna_mirror_stats stats;
+	memset(&stats, 0, sizeof(stats));
+
+	/* Pages 63 and 64 are adjacent and merge into one 8 KiB span. */
+	size_t n = macrdna_mirror_scan_diff_spans(m2, buf2, spans, 32u, &stats);
+	CHECK(n == 4u);
+	CHECK(spans[0].offset == 0u && spans[0].length == 4096u);
+	CHECK(spans[1].offset == 63u * 4096u && spans[1].length == 8192u);
+	CHECK(spans[2].offset == 255u * 4096u && spans[2].length == 4096u);
+	CHECK(spans[3].offset == 511u * 4096u && spans[3].length == 4096u);
+	CHECK(stats.diff_pages_dirty == 5u);
+
+	/* Reverting page 64 back to 0 must be detected as dirty. */
+	buf2[64u * MACRDNA_MIRROR_PAGE_BYTES + 2u] = 0u;
+	n = macrdna_mirror_scan_diff_spans(m2, buf2, spans, 32u, &stats);
+	CHECK(n == 1u);
+	CHECK(spans[0].offset == 64u * 4096u && spans[0].length == 4096u);
+
+	macrdna_mirror_bo_destroy(m2);
+	free(buf2);
+
+	const size_t size_20m = 20u * 1024u * 1024u;
+	uint8_t *buf20 = (uint8_t *)calloc(1u, size_20m);
+	CHECK(buf20 != NULL);
+
+	struct macrdna_mirror_bo *m20 = macrdna_mirror_bo_create(
+		size_20m, MACRDNA_MIRROR_DIFF_SCAN, true, true);
+	CHECK(m20 != NULL);
+
+	const size_t pages20[5] = { 0u, 640u, 2048u, 4095u, 5119u };
+	for (size_t i = 0u; i < 5u; i++)
+		buf20[pages20[i] * MACRDNA_MIRROR_PAGE_BYTES + 4095u] = 0xEEu;
+
+	memset(&stats, 0, sizeof(stats));
+	n = macrdna_mirror_scan_diff_spans(m20, buf20, spans, 32u, &stats);
+	CHECK(n == 5u);
+	for (size_t i = 0u; i < 5u; i++) {
+		CHECK(spans[i].offset ==
+		      (uint64_t)pages20[i] * MACRDNA_MIRROR_PAGE_BYTES);
+		CHECK(spans[i].length == MACRDNA_MIRROR_PAGE_BYTES);
+	}
+	CHECK(stats.diff_pages_scanned == 5120u);
+	CHECK(stats.diff_pages_dirty == 5u);
+	CHECK(macrdna_mirror_scan_diff_spans(m20, buf20, spans, 32u, &stats) ==
+	      0u);
+
+	macrdna_mirror_bo_destroy(m20);
+	free(buf20);
+	return 0;
+}
+
 int main(void)
 {
 	if (test_writer_declared_exact_disjoint() != 0)
@@ -442,6 +559,10 @@ int main(void)
 	if (test_page_diff_4k_all_offsets_parity() != 0)
 		return 1;
 	if (test_large_550mib_and_unaligned_tail() != 0)
+		return 1;
+	if (test_page_hash_4k_all_offsets_and_unaligned() != 0)
+		return 1;
+	if (test_diff_scan_striped_boundaries_and_zero_revert() != 0)
 		return 1;
 
 	printf("PASS: test_macrdna_mirror\n");
