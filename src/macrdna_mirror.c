@@ -8,17 +8,33 @@
 #include "macrdna_mirror.h"
 
 #include <limits.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(__APPLE__)
+#include <dispatch/dispatch.h>
+#endif
 
 #if defined(__aarch64__)
 #include <arm_neon.h>
 #elif defined(__x86_64__)
+#include <cpuid.h>
 #include <emmintrin.h>
+#include <wmmintrin.h>
 #endif
 
 #define MACRDNA_MIRROR_PAGES_PER_BLOCK \
 	(MACRDNA_MIRROR_BLOCK_BYTES / MACRDNA_MIRROR_PAGE_BYTES)
+#define MACRDNA_MIRROR_MAX_STRIPES 4u
+
+_Static_assert(MACRDNA_MIRROR_PAGES_PER_BLOCK == 32u,
+	       "block bitset packing assumes 32 pages per 128 KiB block");
+
+struct macrdna_mirror_page_hash {
+	uint64_t lo;
+	uint64_t hi;
+};
 
 struct macrdna_mirror_bitset {
 	uint64_t *words;
@@ -36,8 +52,229 @@ struct macrdna_mirror_bo {
 	struct macrdna_mirror_bitset dirty_pages;
 	struct macrdna_mirror_bitset dirty_blocks;
 	struct macrdna_mirror_bitset gpu_dirty_pages;
-	uint8_t *shadow;
+	struct macrdna_mirror_page_hash *page_hashes;
 };
+
+#if defined(__aarch64__) && defined(__ARM_FEATURE_CRYPTO)
+static inline uint8x16_t mirror_aes_round(uint8x16_t h, uint8x16_t k)
+{
+	return vaesmcq_u8(vaeseq_u8(h, k));
+}
+
+static struct macrdna_mirror_page_hash mirror_hash_page_4k_aes(const uint8_t *p)
+{
+	static const uint64_t k_init[4][2] = {
+		{ 0x243f6a8885a308d3ULL, 0x13198a2e03707344ULL },
+		{ 0xa4093822299f31d0ULL, 0x082efa98ec4e6c89ULL },
+		{ 0x452821e638d01377ULL, 0xbe5466cf34e90c6cULL },
+		{ 0xc0ac29b7c97c50ddULL, 0x3f84d5b5b5470917ULL },
+	};
+	static const uint64_t k_lane[4][2] = {
+		{ 0x9216d5d98979fb1bULL, 0xd1310ba698dfb5acULL },
+		{ 0x2ffd72dbd01adfb7ULL, 0xb8e1afed6a267e96ULL },
+		{ 0xba7c9045f12c7f99ULL, 0x24a19947b3916cf7ULL },
+		{ 0x0801f2e2858efc16ULL, 0x636920d871574e69ULL },
+	};
+	static const uint64_t k_red[4][2] = {
+		{ 0xa458fea3f4933d7eULL, 0x0d95748f728eb658ULL },
+		{ 0x718bcd5882154aeeULL, 0x7b54a41dc25a59b5ULL },
+		{ 0x9c30d5392af26013ULL, 0xc5d1b023286085f0ULL },
+		{ 0xca417918b8db38efULL, 0x8e79dcb0603a180eULL },
+	};
+
+	uint8x16_t h0 = vreinterpretq_u8_u64(vld1q_u64(k_init[0]));
+	uint8x16_t h1 = vreinterpretq_u8_u64(vld1q_u64(k_init[1]));
+	uint8x16_t h2 = vreinterpretq_u8_u64(vld1q_u64(k_init[2]));
+	uint8x16_t h3 = vreinterpretq_u8_u64(vld1q_u64(k_init[3]));
+	const uint8x16_t k0 = vreinterpretq_u8_u64(vld1q_u64(k_lane[0]));
+	const uint8x16_t k1 = vreinterpretq_u8_u64(vld1q_u64(k_lane[1]));
+	const uint8x16_t k2 = vreinterpretq_u8_u64(vld1q_u64(k_lane[2]));
+	const uint8x16_t k3 = vreinterpretq_u8_u64(vld1q_u64(k_lane[3]));
+
+	for (size_t i = 0u; i < MACRDNA_MIRROR_PAGE_BYTES; i += 64u) {
+		h0 = mirror_aes_round(h0, vld1q_u8(p + i));
+		h1 = mirror_aes_round(h1, vld1q_u8(p + i + 16u));
+		h2 = mirror_aes_round(h2, vld1q_u8(p + i + 32u));
+		h3 = mirror_aes_round(h3, vld1q_u8(p + i + 48u));
+	}
+
+	const uint8x16_t r0 = vreinterpretq_u8_u64(vld1q_u64(k_red[0]));
+	const uint8x16_t r1 = vreinterpretq_u8_u64(vld1q_u64(k_red[1]));
+	const uint8x16_t r2 = vreinterpretq_u8_u64(vld1q_u64(k_red[2]));
+	const uint8x16_t r3 = vreinterpretq_u8_u64(vld1q_u64(k_red[3]));
+	h0 = mirror_aes_round(mirror_aes_round(h0, k0), r0);
+	h1 = mirror_aes_round(mirror_aes_round(h1, k1), r1);
+	h2 = mirror_aes_round(mirror_aes_round(h2, k2), r2);
+	h3 = mirror_aes_round(mirror_aes_round(h3, k3), r3);
+
+	uint8x16_t acc = mirror_aes_round(h0, r1);
+	acc = mirror_aes_round(veorq_u8(acc, h1), r2);
+	acc = mirror_aes_round(acc, r0);
+	acc = mirror_aes_round(veorq_u8(acc, h2), r3);
+	acc = mirror_aes_round(acc, r1);
+	acc = mirror_aes_round(veorq_u8(acc, h3), r0);
+	acc = mirror_aes_round(acc, r2);
+	acc = vaeseq_u8(acc, r3);
+
+	uint64x2_t u = vreinterpretq_u64_u8(acc);
+	struct macrdna_mirror_page_hash out = {
+		.lo = vgetq_lane_u64(u, 0),
+		.hi = vgetq_lane_u64(u, 1),
+	};
+	return out;
+}
+#elif defined(__x86_64__)
+static bool mirror_x86_has_aes(void)
+{
+	static atomic_int cached = 0;
+	int v = atomic_load_explicit(&cached, memory_order_relaxed);
+	if (v != 0)
+		return v == 2;
+
+	unsigned int eax = 0u, ebx = 0u, ecx = 0u, edx = 0u;
+	bool has = false;
+	if (__get_cpuid(1u, &eax, &ebx, &ecx, &edx))
+		has = (ecx & bit_AES) != 0u;
+
+	atomic_store_explicit(&cached, has ? 2 : 1, memory_order_relaxed);
+	return has;
+}
+
+__attribute__((target("aes")))
+static struct macrdna_mirror_page_hash mirror_hash_page_4k_aesni(const uint8_t *p)
+{
+	__m128i h0 = _mm_set_epi64x((long long)0x13198a2e03707344ULL,
+				    (long long)0x243f6a8885a308d3ULL);
+	__m128i h1 = _mm_set_epi64x((long long)0x082efa98ec4e6c89ULL,
+				    (long long)0xa4093822299f31d0ULL);
+	__m128i h2 = _mm_set_epi64x((long long)0xbe5466cf34e90c6cULL,
+				    (long long)0x452821e638d01377ULL);
+	__m128i h3 = _mm_set_epi64x((long long)0x3f84d5b5b5470917ULL,
+				    (long long)0xc0ac29b7c97c50ddULL);
+	const __m128i k0 = _mm_set_epi64x((long long)0xd1310ba698dfb5acULL,
+					  (long long)0x9216d5d98979fb1bULL);
+	const __m128i k1 = _mm_set_epi64x((long long)0xb8e1afed6a267e96ULL,
+					  (long long)0x2ffd72dbd01adfb7ULL);
+	const __m128i k2 = _mm_set_epi64x((long long)0x24a19947b3916cf7ULL,
+					  (long long)0xba7c9045f12c7f99ULL);
+	const __m128i k3 = _mm_set_epi64x((long long)0x636920d871574e69ULL,
+					  (long long)0x0801f2e2858efc16ULL);
+
+	for (size_t i = 0u; i < MACRDNA_MIRROR_PAGE_BYTES; i += 64u) {
+		__m128i d0, d1, d2, d3;
+		memcpy(&d0, p + i, sizeof(d0));
+		memcpy(&d1, p + i + 16u, sizeof(d1));
+		memcpy(&d2, p + i + 32u, sizeof(d2));
+		memcpy(&d3, p + i + 48u, sizeof(d3));
+
+		h0 = _mm_aesenc_si128(h0, d0);
+		h1 = _mm_aesenc_si128(h1, d1);
+		h2 = _mm_aesenc_si128(h2, d2);
+		h3 = _mm_aesenc_si128(h3, d3);
+	}
+
+	const __m128i r0 = _mm_set_epi64x((long long)0x0d95748f728eb658ULL,
+					  (long long)0xa458fea3f4933d7eULL);
+	const __m128i r1 = _mm_set_epi64x((long long)0x7b54a41dc25a59b5ULL,
+					  (long long)0x718bcd5882154aeeULL);
+	const __m128i r2 = _mm_set_epi64x((long long)0xc5d1b023286085f0ULL,
+					  (long long)0x9c30d5392af26013ULL);
+	const __m128i r3 = _mm_set_epi64x((long long)0x8e79dcb0603a180eULL,
+					  (long long)0xca417918b8db38efULL);
+	h0 = _mm_aesenc_si128(_mm_aesenc_si128(h0, k0), r0);
+	h1 = _mm_aesenc_si128(_mm_aesenc_si128(h1, k1), r1);
+	h2 = _mm_aesenc_si128(_mm_aesenc_si128(h2, k2), r2);
+	h3 = _mm_aesenc_si128(_mm_aesenc_si128(h3, k3), r3);
+
+	__m128i acc = _mm_aesenc_si128(h0, r1);
+	acc = _mm_aesenc_si128(_mm_xor_si128(acc, h1), r2);
+	acc = _mm_aesenc_si128(acc, r0);
+	acc = _mm_aesenc_si128(_mm_xor_si128(acc, h2), r3);
+	acc = _mm_aesenc_si128(acc, r1);
+	acc = _mm_aesenc_si128(_mm_xor_si128(acc, h3), r0);
+	acc = _mm_aesenc_si128(acc, r2);
+	acc = _mm_aesenclast_si128(acc, r3);
+
+	struct macrdna_mirror_page_hash out;
+	memcpy(&out, &acc, sizeof(out));
+	return out;
+}
+#endif
+
+#if !(defined(__aarch64__) && defined(__ARM_FEATURE_CRYPTO))
+static struct macrdna_mirror_page_hash mirror_hash_page_4k_portable(const uint8_t *p)
+{
+	uint64_t a = 0x243f6a8885a308d3ULL;
+	uint64_t b = 0x13198a2e03707344ULL;
+
+	for (size_t i = 0u; i < MACRDNA_MIRROR_PAGE_BYTES; i += 16u) {
+		uint64_t w0 = 0ULL;
+		uint64_t w1 = 0ULL;
+		memcpy(&w0, p + i, sizeof(w0));
+		memcpy(&w1, p + i + 8u, sizeof(w1));
+		a ^= w0;
+		a = (a ^ (a >> 30u)) * 0xbf58476d1ce4e5b9ULL;
+		b ^= w1 + a;
+		b = (b ^ (b >> 27u)) * 0x94d049bb133111ebULL;
+		a ^= b ^ (b >> 31u);
+	}
+	a = (a ^ (a >> 30u)) * 0xbf58476d1ce4e5b9ULL;
+	a = (a ^ (a >> 27u)) * 0x94d049bb133111ebULL;
+	b = (b ^ (b >> 30u)) * 0xbf58476d1ce4e5b9ULL;
+	b = (b ^ (b >> 27u)) * 0x94d049bb133111ebULL;
+
+	struct macrdna_mirror_page_hash out = {
+		.lo = a ^ (b >> 31u),
+		.hi = b ^ (a >> 31u),
+	};
+	return out;
+}
+#endif
+
+static inline bool mirror_hash_use_aes(void)
+{
+#if defined(__aarch64__) && defined(__ARM_FEATURE_CRYPTO)
+	return true;
+#elif defined(__x86_64__)
+	return mirror_x86_has_aes();
+#else
+	return false;
+#endif
+}
+
+static inline struct macrdna_mirror_page_hash
+mirror_hash_page_4k_fast(const uint8_t *p, bool use_aes)
+{
+#if defined(__aarch64__) && defined(__ARM_FEATURE_CRYPTO)
+	(void)use_aes;
+	return mirror_hash_page_4k_aes(p);
+#elif defined(__x86_64__)
+	if (use_aes)
+		return mirror_hash_page_4k_aesni(p);
+	return mirror_hash_page_4k_portable(p);
+#else
+	(void)use_aes;
+	return mirror_hash_page_4k_portable(p);
+#endif
+}
+
+static inline struct macrdna_mirror_page_hash
+mirror_hash_page_bytes(const uint8_t *hp, size_t valid_bytes, bool use_aes)
+{
+	if (valid_bytes == MACRDNA_MIRROR_PAGE_BYTES)
+		return mirror_hash_page_4k_fast(hp, use_aes);
+
+	uint8_t pad[MACRDNA_MIRROR_PAGE_BYTES];
+	memcpy(pad, hp, valid_bytes);
+	memset(pad + valid_bytes, 0, MACRDNA_MIRROR_PAGE_BYTES - valid_bytes);
+	return mirror_hash_page_4k_fast(pad, use_aes);
+}
+
+static struct macrdna_mirror_page_hash mirror_zero_page_hash(bool use_aes)
+{
+	static const uint8_t zero_page[MACRDNA_MIRROR_PAGE_BYTES];
+	return mirror_hash_page_4k_fast(zero_page, use_aes);
+}
 
 static bool bitset_init(struct macrdna_mirror_bitset *bs, size_t num_bits)
 {
@@ -447,7 +684,7 @@ void macrdna_mirror_bo_destroy(struct macrdna_mirror_bo *m)
 	bitset_destroy(&m->dirty_pages);
 	bitset_destroy(&m->dirty_blocks);
 	bitset_destroy(&m->gpu_dirty_pages);
-	free(m->shadow);
+	free(m->page_hashes);
 	free(m);
 }
 
@@ -493,6 +730,61 @@ size_t macrdna_mirror_collect_writer_spans(struct macrdna_mirror_bo *m,
 	return n;
 }
 
+struct mirror_diff_stripe_res {
+	size_t dirty_count;
+	uint8_t pad[128u - sizeof(size_t)];
+};
+
+struct mirror_diff_scan_ctx {
+	const uint8_t *src;
+	uint64_t bo_size;
+	size_t num_pages;
+	size_t num_words;
+	size_t nstripes;
+	bool use_aes;
+	struct macrdna_mirror_page_hash *page_hashes;
+	uint64_t *dirty_words;
+	struct mirror_diff_stripe_res stripes[MACRDNA_MIRROR_MAX_STRIPES];
+};
+
+static void mirror_diff_scan_stripe(void *vctx, size_t stripe_idx)
+{
+	struct mirror_diff_scan_ctx *ctx = (struct mirror_diff_scan_ctx *)vctx;
+	const size_t w0 = (stripe_idx * ctx->num_words) / ctx->nstripes;
+	const size_t w1 = ((stripe_idx + 1u) * ctx->num_words) / ctx->nstripes;
+	size_t local_dirty = 0u;
+
+	for (size_t w = w0; w < w1; w++) {
+		const size_t p_base = w * 64u;
+		size_t p_end = p_base + 64u;
+		if (p_end > ctx->num_pages)
+			p_end = ctx->num_pages;
+
+		uint64_t dirty_word = 0ULL;
+		for (size_t p = p_base; p < p_end; p++) {
+			const uint64_t page_off =
+				(uint64_t)p * MACRDNA_MIRROR_PAGE_BYTES;
+			const uint64_t rem = ctx->bo_size - page_off;
+			const size_t valid_bytes =
+				(rem >= MACRDNA_MIRROR_PAGE_BYTES)
+					? MACRDNA_MIRROR_PAGE_BYTES
+					: (size_t)rem;
+			const struct macrdna_mirror_page_hash h =
+				mirror_hash_page_bytes(ctx->src + page_off,
+						       valid_bytes,
+						       ctx->use_aes);
+			if (h.lo != ctx->page_hashes[p].lo ||
+			    h.hi != ctx->page_hashes[p].hi) {
+				ctx->page_hashes[p] = h;
+				dirty_word |= (1ULL << (p - p_base));
+				local_dirty++;
+			}
+		}
+		ctx->dirty_words[w] = dirty_word;
+	}
+	ctx->stripes[stripe_idx].dirty_count = local_dirty;
+}
+
 size_t macrdna_mirror_scan_diff_spans(struct macrdna_mirror_bo *m,
 				      const void *host_ptr,
 				      struct macrdna_mirror_span *out,
@@ -503,54 +795,81 @@ size_t macrdna_mirror_scan_diff_spans(struct macrdna_mirror_bo *m,
 	    m->num_pages == 0u || m->mode != MACRDNA_MIRROR_DIFF_SCAN)
 		return 0u;
 
-	if (m->shadow == NULL) {
-		size_t shadow_bytes = m->num_pages * MACRDNA_MIRROR_PAGE_BYTES;
-		m->shadow = (uint8_t *)calloc(1u, shadow_bytes);
-		if (m->shadow == NULL)
+	const bool use_aes = mirror_hash_use_aes();
+
+	if (m->page_hashes == NULL) {
+		if (m->num_pages > SIZE_MAX / sizeof(*m->page_hashes))
 			return 0u;
+		m->page_hashes = (struct macrdna_mirror_page_hash *)malloc(
+			m->num_pages * sizeof(*m->page_hashes));
+		if (m->page_hashes == NULL)
+			return 0u;
+		const struct macrdna_mirror_page_hash zh =
+			mirror_zero_page_hash(use_aes);
+		for (size_t p = 0u; p < m->num_pages; p++)
+			m->page_hashes[p] = zh;
 	}
 
-	const uint8_t *src = (const uint8_t *)host_ptr;
+	size_t nstripes = 1u;
+#if defined(__APPLE__)
+	if (m->num_pages >= 1024u && m->dirty_pages.num_words >= 4u)
+		nstripes = MACRDNA_MIRROR_MAX_STRIPES;
+	else if (m->num_pages >= 256u && m->dirty_pages.num_words >= 2u)
+		nstripes = 2u;
+#endif
+
+	struct mirror_diff_scan_ctx ctx;
+	ctx.src = (const uint8_t *)host_ptr;
+	ctx.bo_size = m->size;
+	ctx.num_pages = m->num_pages;
+	ctx.num_words = m->dirty_pages.num_words;
+	ctx.nstripes = nstripes;
+	ctx.use_aes = use_aes;
+	ctx.page_hashes = m->page_hashes;
+	ctx.dirty_words = m->dirty_pages.words;
+
+	if (nstripes == 1u) {
+		mirror_diff_scan_stripe(&ctx, 0u);
+	} else {
+#if defined(__APPLE__)
+		dispatch_apply_f(
+			nstripes,
+			dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
+			&ctx, mirror_diff_scan_stripe);
+#endif
+	}
+
 	size_t dirty_count = 0u;
-
-	for (size_t p = 0u; p < m->num_pages; p++) {
-		uint64_t page_off = (uint64_t)p * MACRDNA_MIRROR_PAGE_BYTES;
-		uint64_t rem = m->size - page_off;
-		size_t valid_bytes = (rem >= MACRDNA_MIRROR_PAGE_BYTES)
-					     ? MACRDNA_MIRROR_PAGE_BYTES
-					     : (size_t)rem;
-		const uint8_t *hp = src + page_off;
-		uint8_t *sp = m->shadow + page_off;
-		bool dirty;
-
-		if (valid_bytes == MACRDNA_MIRROR_PAGE_BYTES)
-			dirty = macrdna_mirror_page_diff_4k(hp, sp);
-		else
-			dirty = (memcmp(hp, sp, valid_bytes) != 0);
-
-		if (dirty) {
-			memcpy(sp, hp, valid_bytes);
-			bitset_set_bit(&m->dirty_pages, p);
-			bitset_set_bit(&m->dirty_blocks,
-				       p / MACRDNA_MIRROR_PAGES_PER_BLOCK);
-			dirty_count++;
-		}
-	}
+	for (size_t s = 0u; s < nstripes; s++)
+		dirty_count += ctx.stripes[s].dirty_count;
 
 	if (stats != NULL) {
 		stats->diff_pages_scanned += (uint64_t)m->num_pages;
 		stats->diff_pages_dirty += (uint64_t)dirty_count;
 	}
 
+	if (dirty_count == 0u)
+		return 0u;
+
+	for (size_t w = 0u; w < m->dirty_pages.num_words; w++) {
+		uint64_t bits = m->dirty_pages.words[w];
+		if (bits == 0ULL)
+			continue;
+		if ((bits & 0xFFFFFFFFULL) != 0ULL)
+			bitset_set_bit(&m->dirty_blocks, w * 2u);
+		if ((bits >> 32u) != 0ULL)
+			bitset_set_bit(&m->dirty_blocks, w * 2u + 1u);
+	}
+
 	bool used_coalescing = false;
 	size_t n = mirror_collect_spans_in_range(
 		m, &m->dirty_pages, &m->dirty_blocks, 0u, m->num_pages,
 		m->exact_ranges, out, max_spans, &used_coalescing);
+	bitset_clear_all(&m->dirty_pages);
+	bitset_clear_all(&m->dirty_blocks);
 	if (n == 0u)
 		return 0u;
 
-	bitset_clear_all(&m->dirty_pages);
-	bitset_clear_all(&m->dirty_blocks);
 	mirror_record_submit_stats(stats, out, n, used_coalescing);
 	return n;
 }
@@ -629,6 +948,21 @@ size_t macrdna_mirror_take_gpu_dirty_in_span(struct macrdna_mirror_bo *m,
 	return n;
 }
 
+void macrdna_mirror_page_hash_4k(const void *page, uint64_t out[2])
+{
+	if (out == NULL)
+		return;
+	if (page == NULL) {
+		out[0] = 0ULL;
+		out[1] = 0ULL;
+		return;
+	}
+	const struct macrdna_mirror_page_hash h = mirror_hash_page_4k_fast(
+		(const uint8_t *)page, mirror_hash_use_aes());
+	out[0] = h.lo;
+	out[1] = h.hi;
+}
+
 bool macrdna_mirror_page_diff_4k(const void *a, const void *b)
 {
 	if (a == NULL || b == NULL)
@@ -683,9 +1017,15 @@ bool macrdna_mirror_page_diff_4k(const void *a, const void *b)
 
 		acc0 = _mm_or_si128(acc0, _mm_xor_si128(a0, b0));
 		acc1 = _mm_or_si128(acc1, _mm_xor_si128(a1, b1));
+
+		if ((i & 511u) == 480u) {
+			__m128i combined = _mm_or_si128(acc0, acc1);
+			if (_mm_movemask_epi8(_mm_cmpeq_epi8(combined, zero)) !=
+			    0xffff)
+				return true;
+		}
 	}
-	__m128i combined = _mm_or_si128(acc0, acc1);
-	return _mm_movemask_epi8(_mm_cmpeq_epi8(combined, zero)) != 0xffff;
+	return false;
 #else
 	uint64_t acc = 0ULL;
 	for (size_t i = 0u; i < MACRDNA_MIRROR_PAGE_BYTES; i += sizeof(uint64_t)) {
