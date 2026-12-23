@@ -32,6 +32,7 @@ macrdna is a zero-SIP userspace AMD RDNA GPU driver, multi-runtime SDK, and opt-
 - Every target compiles with `-Wall -Wextra -Werror`; every offline test runs under ASan/UBSan (`make test-asan`).
 - Run `bash tests/test_sdk_consumer.sh`, `make test-macrdna-install`, and `bash tests/test_recipes_offline.sh` when touching the SDK, installers, or recipes.
 - Report each affected surface as **`verified`** (commands and hardware) or **`unrun`**. Unrun is never implied passed. Never claim hardware results without output from the hardware, and name the GPU model.
+- Always render benchmark results and performance numbers in Markdown tables (not inline prose) in responses for human readability.
 - Hardware-verified: AMD Radeon AI PRO R9700 (`1002:7551`, `gfx1201`). Everything else RDNA 3/4 is experimental.
 
 ## GPU coordination
