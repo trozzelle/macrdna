@@ -478,7 +478,7 @@ static int test_page_hash_4k_all_offsets_and_unaligned(void)
 
 static int test_diff_scan_striped_boundaries_and_zero_revert(void)
 {
-	/* Exercise both 4-stripe (2 MiB) and 8-stripe (20 MiB) parallel scans. */
+	/* Exercise both 2-stripe (2 MiB) and 4-stripe (20 MiB) parallel scans. */
 	const size_t size_2m = 2u * 1024u * 1024u;
 	uint8_t *buf2 = (uint8_t *)calloc(1u, size_2m);
 	CHECK(buf2 != NULL);
@@ -541,6 +541,53 @@ static int test_diff_scan_striped_boundaries_and_zero_revert(void)
 
 	macrdna_mirror_bo_destroy(m20);
 	free(buf20);
+
+	/*
+	 * Uneven multi-stripe count with unaligned partial tail page:
+	 * 17 * 64 * 4096 + 904 = 1089 pages -> num_words = 18, nstripes = 4
+	 * yielding stripes [0,4), [4,9), [9,13), [13,18).
+	 */
+	const size_t tail_bytes = 904u;
+	const size_t size_uneven =
+		17u * 64u * MACRDNA_MIRROR_PAGE_BYTES + tail_bytes;
+	uint8_t *buf_u = (uint8_t *)calloc(1u, size_uneven);
+	CHECK(buf_u != NULL);
+
+	struct macrdna_mirror_bo *m_u = macrdna_mirror_bo_create(
+		size_uneven, MACRDNA_MIRROR_DIFF_SCAN, true, true);
+	CHECK(m_u != NULL);
+
+	/* Mutate pages straddling each uneven stripe seam plus partial tail 1088. */
+	buf_u[255u * MACRDNA_MIRROR_PAGE_BYTES + 17u] = 0x11u;
+	buf_u[256u * MACRDNA_MIRROR_PAGE_BYTES + 17u] = 0x22u;
+	buf_u[575u * MACRDNA_MIRROR_PAGE_BYTES + 33u] = 0x33u;
+	buf_u[576u * MACRDNA_MIRROR_PAGE_BYTES + 33u] = 0x44u;
+	buf_u[831u * MACRDNA_MIRROR_PAGE_BYTES + 99u] = 0x55u;
+	buf_u[832u * MACRDNA_MIRROR_PAGE_BYTES + 99u] = 0x66u;
+	buf_u[1088u * MACRDNA_MIRROR_PAGE_BYTES + tail_bytes - 1u] = 0x77u;
+
+	memset(&stats, 0, sizeof(stats));
+	n = macrdna_mirror_scan_diff_spans(m_u, buf_u, spans, 32u, &stats);
+	CHECK(n == 4u);
+	CHECK(spans[0].offset == 255u * 4096u && spans[0].length == 8192u);
+	CHECK(spans[1].offset == 575u * 4096u && spans[1].length == 8192u);
+	CHECK(spans[2].offset == 831u * 4096u && spans[2].length == 8192u);
+	CHECK(spans[3].offset == 1088u * 4096u &&
+	      spans[3].length == tail_bytes);
+	CHECK(stats.diff_pages_scanned == 1089u);
+	CHECK(stats.diff_pages_dirty == 7u);
+	CHECK(macrdna_mirror_scan_diff_spans(m_u, buf_u, spans, 32u, &stats) ==
+	      0u);
+
+	/* Reverting partial tail page back to zero must be detected cleanly. */
+	buf_u[1088u * MACRDNA_MIRROR_PAGE_BYTES + tail_bytes - 1u] = 0u;
+	n = macrdna_mirror_scan_diff_spans(m_u, buf_u, spans, 32u, &stats);
+	CHECK(n == 1u);
+	CHECK(spans[0].offset == 1088u * 4096u &&
+	      spans[0].length == tail_bytes);
+
+	macrdna_mirror_bo_destroy(m_u);
+	free(buf_u);
 	return 0;
 }
 

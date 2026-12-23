@@ -1,5 +1,5 @@
 diff --git a/src/amd/vulkan/meta/radv_meta_buffer.c b/src/amd/vulkan/meta/radv_meta_buffer.c
-index 559272a..dcada89 100644
+index 559272a..ab23c30 100644
 --- a/src/amd/vulkan/meta/radv_meta_buffer.c
 +++ b/src/amd/vulkan/meta/radv_meta_buffer.c
 @@ -396,6 +396,14 @@ radv_CmdCopyBuffer2(VkCommandBuffer commandBuffer, const VkCopyBufferInfo2 *pCop
@@ -17,6 +17,81 @@ index 559272a..dcada89 100644
     for (unsigned r = 0; r < pCopyBufferInfo->regionCount; r++) {
        const VkBufferCopy2 *region = &pCopyBufferInfo->pRegions[r];
        const uint64_t src_va = vk_buffer_address(&src_buffer->vk, region->srcOffset);
+@@ -413,6 +421,9 @@ VKAPI_ATTR void VKAPI_CALL
+ radv_CmdCopyMemoryKHR(VkCommandBuffer commandBuffer, const VkCopyDeviceMemoryInfoKHR *pCopyMemoryInfo)
+ {
+    VK_FROM_HANDLE(radv_cmd_buffer, cmd_buffer, commandBuffer);
++#ifdef __APPLE__
++   const struct radv_physical_device *pdev = radv_device_physical(radv_cmd_buffer_device(cmd_buffer));
++#endif
+ 
+    radv_suspend_conditional_rendering(cmd_buffer);
+ 
+@@ -421,6 +432,11 @@ radv_CmdCopyMemoryKHR(VkCommandBuffer commandBuffer, const VkCopyDeviceMemoryInf
+    for (unsigned r = 0; r < pCopyMemoryInfo->regionCount; r++) {
+       const VkDeviceMemoryCopyKHR *region = &pCopyMemoryInfo->pRegions[r];
+ 
++#ifdef __APPLE__
++      if (region->srcRange.size > 0 && (region->srcRange.address >> 32) == (uint64_t)pdev->info.address32_hi)
++         radv_cmd_buffer_record_edb_va(cmd_buffer, region->srcRange.address);
++#endif
++
+       VkAddressCopyFlagsKHR src_copy_flags = radv_get_copy_flags_from_command_flags(region->srcFlags);
+       VkAddressCopyFlagsKHR dst_copy_flags = radv_get_copy_flags_from_command_flags(region->dstFlags);
+ 
+diff --git a/src/amd/vulkan/meta/radv_meta_copy.c b/src/amd/vulkan/meta/radv_meta_copy.c
+index f1a86da..6468419 100644
+--- a/src/amd/vulkan/meta/radv_meta_copy.c
++++ b/src/amd/vulkan/meta/radv_meta_copy.c
+@@ -312,6 +312,14 @@ radv_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer, const VkCopyBufferToIm
+ 
+    radv_cs_add_buffer(device->ws, cs->b, src_buffer->bo);
+ 
++#ifdef __APPLE__
++   if (src_buffer->bo &&
++       (src_buffer->vk.usage & (VK_BUFFER_USAGE_2_RESOURCE_DESCRIPTOR_BUFFER_BIT_EXT |
++                                VK_BUFFER_USAGE_2_SAMPLER_DESCRIPTOR_BUFFER_BIT_EXT |
++                                VK_BUFFER_USAGE_2_DESCRIPTOR_HEAP_BIT_EXT)))
++      radv_cmd_buffer_record_edb_va(cmd_buffer, src_buffer->bo->va);
++#endif
++
+    for (unsigned r = 0; r < pCopyBufferToImageInfo->regionCount; r++) {
+       const VkBufferImageCopy2 *region = &pCopyBufferToImageInfo->pRegions[r];
+       const VkImageAspectFlags aspect_mask = region->imageSubresource.aspectMask;
+@@ -384,6 +392,11 @@ radv_CmdCopyMemoryToImageKHR(VkCommandBuffer commandBuffer, const VkCopyDeviceMe
+       const VkImageAspectFlags aspect_mask = region->imageSubresource.aspectMask;
+       const unsigned bind_idx = dst_image->disjoint ? radv_plane_from_aspect(aspect_mask) : 0;
+ 
++#ifdef __APPLE__
++      if (region->addressRange.size > 0 && (region->addressRange.address >> 32) == (uint64_t)pdev->info.address32_hi)
++         radv_cmd_buffer_record_edb_va(cmd_buffer, region->addressRange.address);
++#endif
++
+       radv_cs_add_buffer(device->ws, cs->b, dst_image->bindings[bind_idx].bo);
+ 
+       VkAddressCopyFlagsKHR copy_flags = radv_get_copy_flags_from_command_flags(region->addressFlags);
+@@ -883,6 +896,10 @@ radv_CmdCopyMemoryIndirectKHR(VkCommandBuffer commandBuffer, const VkCopyMemoryI
+    if (!pCopyMemoryIndirectInfo->copyCount)
+       return;
+ 
++#ifdef __APPLE__
++   cmd_buffer->macrdna_bound_edb_overflow = true;
++#endif
++
+    assert(!(pCopyMemoryIndirectInfo->copyAddressRange.address & 3));
+    assert(!(pCopyMemoryIndirectInfo->copyAddressRange.stride & 3));
+    assert(pCopyMemoryIndirectInfo->copyAddressRange.stride >= sizeof(VkCopyMemoryIndirectCommandKHR));
+@@ -912,6 +929,10 @@ radv_CmdCopyMemoryToImageIndirectKHR(VkCommandBuffer commandBuffer,
+    if (!pCopyMemoryToImageIndirectInfo->copyCount)
+       return;
+ 
++#ifdef __APPLE__
++   cmd_buffer->macrdna_bound_edb_overflow = true;
++#endif
++
+    radv_suspend_conditional_rendering(cmd_buffer);
+ 
+    radv_meta_begin(cmd_buffer);
 diff --git a/src/amd/vulkan/radv_buffer.c b/src/amd/vulkan/radv_buffer.c
 index 645654f..ed246b2 100644
 --- a/src/amd/vulkan/radv_buffer.c
@@ -37,7 +112,7 @@ index 645654f..ed246b2 100644
     if (flags & VK_BUFFER_CREATE_PROTECTED_BIT)
        pMemoryRequirements->memoryRequirements.memoryTypeBits &= pdev->memory_types_protected;
 diff --git a/src/amd/vulkan/radv_cmd_buffer.c b/src/amd/vulkan/radv_cmd_buffer.c
-index e4e4cf9..9843b80 100644
+index e4e4cf9..89ca317 100644
 --- a/src/amd/vulkan/radv_cmd_buffer.c
 +++ b/src/amd/vulkan/radv_cmd_buffer.c
 @@ -1362,6 +1362,10 @@ radv_reset_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer, UNUSED VkCommandB
@@ -67,7 +142,19 @@ index e4e4cf9..9843b80 100644
        if (!secondary->state.render.has_image_views) {
           if (primary->state.render.active && (primary->state.dirty & RADV_CMD_DIRTY_GFX12_HIZ_WA_STATE)) {
              if (pdev->gfx12_hiz_wa == RADV_GFX12_HIZ_WA_FULL) {
-@@ -16877,6 +16890,9 @@ radv_CmdBindDescriptorBuffersEXT(VkCommandBuffer commandBuffer, uint32_t bufferC
+@@ -14534,6 +14547,11 @@ radv_CmdExecuteGeneratedCommandsEXT(VkCommandBuffer commandBuffer, VkBool32 isPr
+    /* Secondary command buffers are banned. */
+    assert(cmd_buffer->vk.level == VK_COMMAND_BUFFER_LEVEL_PRIMARY);
+ 
++#ifdef __APPLE__
++   if (isPreprocessed || (layout->vk.usage & VK_INDIRECT_COMMANDS_LAYOUT_USAGE_EXPLICIT_PREPROCESS_BIT_EXT))
++      cmd_buffer->macrdna_bound_edb_overflow = true;
++#endif
++
+    if (use_predication) {
+       const uint64_t va = pGeneratedCommandsInfo->sequenceCountAddress;
+       radv_begin_conditional_rendering(cmd_buffer, va, true);
+@@ -16877,6 +16895,9 @@ radv_CmdBindDescriptorBuffersEXT(VkCommandBuffer commandBuffer, uint32_t bufferC
  
     for (uint32_t i = 0; i < bufferCount; i++) {
        cmd_buffer->descriptor_buffers[i] = pBindingInfos[i].address;
@@ -77,7 +164,7 @@ index e4e4cf9..9843b80 100644
     }
  }
  
-@@ -17122,6 +17138,9 @@ radv_bind_descriptor_heap(struct radv_cmd_buffer *cmd_buffer, uint32_t idx, uint
+@@ -17122,6 +17143,9 @@ radv_bind_descriptor_heap(struct radv_cmd_buffer *cmd_buffer, uint32_t idx, uint
     struct radv_descriptor_state *descriptors_state = radv_get_descriptors_state(cmd_buffer, bind_point);
  
     cmd_buffer->descriptor_heaps[idx] = addr;
