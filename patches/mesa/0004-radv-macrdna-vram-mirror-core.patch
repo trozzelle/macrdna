@@ -246,7 +246,7 @@ index 0f81d37..0cb0bdf 100644
  }
  
 diff --git a/src/amd/vulkan/radv_device.c b/src/amd/vulkan/radv_device.c
-index 40002fa..5543427 100644
+index 40002fa..021ece5 100644
 --- a/src/amd/vulkan/radv_device.c
 +++ b/src/amd/vulkan/radv_device.c
 @@ -88,9 +88,12 @@ static VkResult
@@ -264,7 +264,7 @@ index 40002fa..5543427 100644
                             RADV_BO_PRIORITY_SHADER, 0, true, &device->border_color_data.bo);
  
     if (result != VK_SUCCESS)
-@@ -1354,6 +1357,82 @@ radv_create_winsys(struct radv_device *device)
+@@ -1354,6 +1357,83 @@ radv_create_winsys(struct radv_device *device)
  #endif
  }
  
@@ -341,13 +341,14 @@ index 40002fa..5543427 100644
 +   device->mirror_sync_seq = 0;
 +   device->mirror_sync_epoch = 0;
 +   device->has_mirror_producer = false;
++   memset(device->last_mirror_producer, 0, sizeof(device->last_mirror_producer));
 +   return VK_SUCCESS;
 +}
 +
  static void
  radv_destroy_device(struct radv_device *device, const VkAllocationCallbacks *pAllocator)
  {
-@@ -1417,6 +1496,8 @@ radv_destroy_device(struct radv_device *device, const VkAllocationCallbacks *pAl
+@@ -1417,6 +1497,8 @@ radv_destroy_device(struct radv_device *device, const VkAllocationCallbacks *pAl
     if (device->capture_replay_arena_vas)
        _mesa_hash_table_u64_destroy(device->capture_replay_arena_vas);
  
@@ -356,7 +357,7 @@ index 40002fa..5543427 100644
     if (device->ws)
        device->ws->destroy(device->ws);
  
-@@ -1532,6 +1613,10 @@ radv_CreateDevice(VkPhysicalDevice physicalDevice, const VkDeviceCreateInfo *pCr
+@@ -1532,6 +1614,10 @@ radv_CreateDevice(VkPhysicalDevice physicalDevice, const VkDeviceCreateInfo *pCr
        goto fail;
     }
  
@@ -367,7 +368,7 @@ index 40002fa..5543427 100644
     device->overallocation_disallowed = overallocation_disallowed;
     mtx_init(&device->overallocation_mutex, mtx_plain);
  
-@@ -1540,6 +1625,7 @@ radv_CreateDevice(VkPhysicalDevice physicalDevice, const VkDeviceCreateInfo *pCr
+@@ -1540,6 +1626,7 @@ radv_CreateDevice(VkPhysicalDevice physicalDevice, const VkDeviceCreateInfo *pCr
  
     bool video_dec_queue = false;
     bool video_enc_queue = false;
@@ -375,7 +376,7 @@ index 40002fa..5543427 100644
  
     /* Create one context per queue priority. */
     for (unsigned i = 0; i < pCreateInfo->queueCreateInfoCount; i++) {
-@@ -1549,6 +1635,9 @@ radv_CreateDevice(VkPhysicalDevice physicalDevice, const VkDeviceCreateInfo *pCr
+@@ -1549,6 +1636,9 @@ radv_CreateDevice(VkPhysicalDevice physicalDevice, const VkDeviceCreateInfo *pCr
        enum radeon_ctx_priority priority = radv_get_queue_global_priority(global_priority);
        enum radv_queue_family qf = vk_queue_to_radv(pdev, queue_create->queueFamilyIndex);
  
@@ -385,7 +386,7 @@ index 40002fa..5543427 100644
        if (qf == RADV_QUEUE_VIDEO_DEC)
           video_dec_queue = true;
        else if (qf == RADV_QUEUE_VIDEO_ENC)
-@@ -1561,6 +1650,7 @@ radv_CreateDevice(VkPhysicalDevice physicalDevice, const VkDeviceCreateInfo *pCr
+@@ -1561,6 +1651,7 @@ radv_CreateDevice(VkPhysicalDevice physicalDevice, const VkDeviceCreateInfo *pCr
        if (result != VK_SUCCESS)
           goto fail;
     }
@@ -394,10 +395,10 @@ index 40002fa..5543427 100644
     /* Use extra context to allow use of both VCN instances for transcoding. */
     if (video_dec_queue && video_enc_queue && pdev->info.ip[AMD_IP_VCN_ENC].num_instances > 1) {
 diff --git a/src/amd/vulkan/radv_device.h b/src/amd/vulkan/radv_device.h
-index bbd1e11..3dfeb57 100644
+index bbd1e11..2511104 100644
 --- a/src/amd/vulkan/radv_device.h
 +++ b/src/amd/vulkan/radv_device.h
-@@ -329,6 +329,22 @@ struct radv_device {
+@@ -329,6 +329,26 @@ struct radv_device {
        struct u_trace_context *context;
        simple_mtx_t lock;
     } utrace;
@@ -412,16 +413,20 @@ index bbd1e11..3dfeb57 100644
 +   uint64_t mirror_sync_epoch;
 +   bool has_mirror_producer;
 +   enum amd_ip_type last_mirror_producer_ip;
-+   struct radv_queue *last_mirror_producer_queue;
-+   volatile uint32_t *last_mirror_producer_retire_ptr;
-+   uint32_t last_mirror_producer_retire_seq;
++   struct radv_mirror_ip_producer {
++      bool valid;
++      struct radv_queue *queue; /* NULL for mirror_cp_ctx */
++      volatile uint32_t *retire_ptr;
++      uint32_t retire_seq;
++      uint32_t dev_seq;
++   } last_mirror_producer[2]; /* [0]=GFX, [1]=COMPUTE */
 +   struct radeon_winsys_ctx *mirror_cp_ctx;
 +   struct radv_mirror_ring *mirror_cp_ring[2]; /* [0]=GFX, [1]=COMPUTE */
  };
  
  VK_DEFINE_HANDLE_CASTS(radv_device, vk.base, VkDevice, VK_OBJECT_TYPE_DEVICE)
 diff --git a/src/amd/vulkan/radv_queue.c b/src/amd/vulkan/radv_queue.c
-index 44090de..e6097de 100644
+index 44090de..409cb66 100644
 --- a/src/amd/vulkan/radv_queue.c
 +++ b/src/amd/vulkan/radv_queue.c
 @@ -12,16 +12,23 @@
@@ -448,12 +453,28 @@ index 44090de..e6097de 100644
  #include "ac_debug.h"
  #include "ac_descriptors.h"
  
-@@ -1636,6 +1643,881 @@ radv_get_shader_upload_sync_wait(struct radv_device *device, uint64_t shader_upl
+@@ -219,8 +226,11 @@ radv_queue_submit_empty(struct radv_queue *queue, struct vk_queue_submit *submis
+       .secure = submission->is_protected,
+    };
+ 
+-   return device->ws->cs_submit(ctx, &submit, submission->wait_count, submission->waits, submission->signal_count,
+-                                submission->signals);
++   VkResult result = device->ws->cs_submit(ctx, &submit, submission->wait_count, submission->waits,
++                                           submission->signal_count, submission->signals);
++   if (result == VK_SUCCESS && submission->wait_count > 0 && device->mirror_multi_queue)
++      queue->pending_empty_wait = true;
++   return result;
+ }
+ 
+ static void
+@@ -1636,6 +1646,1026 @@ radv_get_shader_upload_sync_wait(struct radv_device *device, uint64_t shader_upl
     };
  }
  
-+#define RADV_MIRROR_STACK_OPS 64u
-+#define RADV_MIRROR_STACK_INV 32u
++#define RADV_MIRROR_STACK_OPS      64u
++#define RADV_MIRROR_STACK_INV      32u
++#define RADV_MIRROR_MAX_SPAN_BYTES (128ull * 1024ull * 1024ull)
++#define RADV_MIRROR_CHUNK_MAX_DW   (RADV_MIRROR_RING_DWORDS / 2u)
 +
 +struct radv_mirror_copy_op {
 +   struct radeon_winsys_bo *bo;
@@ -474,13 +495,7 @@ index 44090de..e6097de 100644
 +   size_t op_count;
 +   size_t op_cap;
 +
-+   struct radv_mirror_inv_range stack_inv[RADV_MIRROR_STACK_INV];
-+   struct radv_mirror_inv_range *inv;
-+   size_t inv_count;
-+   size_t inv_cap;
-+
 +   unsigned max_cp_dma_chunk;
-+   uint64_t est_cp_dma_packets;
 +   bool oom;
 +};
 +
@@ -498,13 +513,23 @@ index 44090de..e6097de 100644
 +   struct radv_mirror_ring_resv primary_resv;
 +   struct ac_cmdbuf *ace_preamble_cs;
 +   struct radv_mirror_ring_resv ace_resv;
++   struct radeon_winsys_bo *stack_dirty_bos[RADV_MIRROR_STACK_INV];
++   struct radeon_winsys_bo **dirty_bos;
++   size_t dirty_bo_count;
 +   uint32_t seq;
 +   uint64_t epoch;
 +   enum amd_ip_type producer_ip;
 +   bool is_producer;
 +   bool record_wait_retire;
++   bool clear_empty_wait;
 +   bool sync_mtx_locked;
 +};
++
++static inline unsigned
++radv_mirror_ip_idx(enum amd_ip_type ip)
++{
++   return ip == AMD_IP_COMPUTE ? 1u : 0u;
++}
 +
 +static void
 +radv_mirror_collect_init(struct radv_mirror_collect_ctx *ctx, unsigned max_cp_dma_chunk)
@@ -512,11 +537,7 @@ index 44090de..e6097de 100644
 +   ctx->ops = ctx->stack_ops;
 +   ctx->op_count = 0;
 +   ctx->op_cap = RADV_MIRROR_STACK_OPS;
-+   ctx->inv = ctx->stack_inv;
-+   ctx->inv_count = 0;
-+   ctx->inv_cap = RADV_MIRROR_STACK_INV;
 +   ctx->max_cp_dma_chunk = max_cp_dma_chunk;
-+   ctx->est_cp_dma_packets = 0;
 +   ctx->oom = false;
 +}
 +
@@ -525,8 +546,6 @@ index 44090de..e6097de 100644
 +{
 +   if (ctx->ops && ctx->ops != ctx->stack_ops)
 +      free(ctx->ops);
-+   if (ctx->inv && ctx->inv != ctx->stack_inv)
-+      free(ctx->inv);
 +}
 +
 +static void
@@ -536,65 +555,37 @@ index 44090de..e6097de 100644
 +   if (ctx->oom || length == 0)
 +      return;
 +
-+   if (ctx->op_count == ctx->op_cap) {
-+      size_t new_cap = ctx->op_cap * 2u;
-+      struct radv_mirror_copy_op *new_ops;
-+      if (ctx->ops == ctx->stack_ops) {
-+         new_ops = malloc(new_cap * sizeof(*new_ops));
-+         if (new_ops)
-+            memcpy(new_ops, ctx->stack_ops, ctx->op_count * sizeof(*new_ops));
-+      } else {
-+         new_ops = realloc(ctx->ops, new_cap * sizeof(*new_ops));
++   /* Split huge spans so every single op fits comfortably inside a ring chunk. */
++   while (length > 0) {
++      const uint64_t seg = MIN2(length, RADV_MIRROR_MAX_SPAN_BYTES);
++      if (ctx->op_count == ctx->op_cap) {
++         size_t new_cap = ctx->op_cap * 2u;
++         struct radv_mirror_copy_op *new_ops;
++         if (ctx->ops == ctx->stack_ops) {
++            new_ops = malloc(new_cap * sizeof(*new_ops));
++            if (new_ops)
++               memcpy(new_ops, ctx->stack_ops, ctx->op_count * sizeof(*new_ops));
++         } else {
++            new_ops = realloc(ctx->ops, new_cap * sizeof(*new_ops));
++         }
++         if (!new_ops) {
++            ctx->oom = true;
++            return;
++         }
++         ctx->ops = new_ops;
++         ctx->op_cap = new_cap;
 +      }
-+      if (!new_ops) {
-+         ctx->oom = true;
-+         return;
-+      }
-+      ctx->ops = new_ops;
-+      ctx->op_cap = new_cap;
++
++      ctx->ops[ctx->op_count++] = (struct radv_mirror_copy_op){
++         .bo = bo,
++         .src_va = src_va,
++         .dst_va = dst_va,
++         .length = seg,
++      };
++      src_va += seg;
++      dst_va += seg;
++      length -= seg;
 +   }
-+
-+   ctx->ops[ctx->op_count++] = (struct radv_mirror_copy_op){
-+      .bo = bo,
-+      .src_va = src_va,
-+      .dst_va = dst_va,
-+      .length = length,
-+   };
-+   ctx->est_cp_dma_packets += (length + ctx->max_cp_dma_chunk - 1u) / ctx->max_cp_dma_chunk;
-+
-+   const uint64_t span_end = dst_va + length;
-+   if (ctx->inv_count > 0 && ctx->inv[ctx->inv_count - 1].bo == bo) {
-+      struct radv_mirror_inv_range *r = &ctx->inv[ctx->inv_count - 1];
-+      if (dst_va < r->va_base)
-+         r->va_base = dst_va;
-+      if (span_end > r->va_end)
-+         r->va_end = span_end;
-+      return;
-+   }
-+
-+   if (ctx->inv_count == ctx->inv_cap) {
-+      size_t new_cap = ctx->inv_cap * 2u;
-+      struct radv_mirror_inv_range *new_inv;
-+      if (ctx->inv == ctx->stack_inv) {
-+         new_inv = malloc(new_cap * sizeof(*new_inv));
-+         if (new_inv)
-+            memcpy(new_inv, ctx->stack_inv, ctx->inv_count * sizeof(*new_inv));
-+      } else {
-+         new_inv = realloc(ctx->inv, new_cap * sizeof(*new_inv));
-+      }
-+      if (!new_inv) {
-+         ctx->oom = true;
-+         return;
-+      }
-+      ctx->inv = new_inv;
-+      ctx->inv_cap = new_cap;
-+   }
-+
-+   ctx->inv[ctx->inv_count++] = (struct radv_mirror_inv_range){
-+      .bo = bo,
-+      .va_base = dst_va,
-+      .va_end = span_end,
-+   };
 +}
 +
 +static uint32_t
@@ -703,6 +694,19 @@ index 44090de..e6097de 100644
 +      }
 +   }
 +   return VK_SUCCESS;
++}
++
++static VkResult
++radv_mirror_drain_same_ip_other_entity(const struct radv_mirror_ip_producer ip_prods[2], enum amd_ip_type target_ip,
++                                       uint32_t target_seq, bool is_ace, struct radv_queue *entity_queue,
++                                       uint64_t *stalls_out)
++{
++   const struct radv_mirror_ip_producer *p = &ip_prods[radv_mirror_ip_idx(target_ip)];
++   if (!p->valid || p->dev_seq > target_seq)
++      return VK_SUCCESS;
++   if (!is_ace && p->queue == entity_queue)
++      return VK_SUCCESS;
++   return radv_mirror_wait_retire_ptr(p->retire_ptr, p->retire_seq, stalls_out);
 +}
 +
 +static void
@@ -863,7 +867,13 @@ index 44090de..e6097de 100644
 +   const uint32_t l0_bits =
 +      S_587_GLK_INV(1) | S_587_GLV_INV(1) | (gfx_level < GFX12 ? S_587_GL1_INV(1) : 0);
 +
-+   if (ws->macrdna_mirror_cache_mode == RADV_MACRDNA_MIRROR_CACHE_L0 || range_count == 0) {
++   /* Consumer-side invalidations (range_count == 0) only need L0 invalidation because the
++    * producer already invalidated GL2. On GFX12 (!cp_dma_use_L2), producer flushes MUST
++    * invalidate GL2 even if L0 mode was requested. */
++   const bool use_l0_only =
++      (range_count == 0) || (ws->macrdna_mirror_cache_mode == RADV_MACRDNA_MIRROR_CACHE_L0 && pdev->info.cp_dma_use_L2);
++
++   if (use_l0_only) {
 +      radeon_check_space(ws, cs->b, 8);
 +      ac_emit_cp_acquire_mem(cs->b, gfx_level, ip, final_engine, l0_bits);
 +      return 1;
@@ -903,26 +913,114 @@ index 44090de..e6097de 100644
 +   ac_emit_cp_wait_mem(cs, radv_buffer_get_va(sync_bo), ref_seq, 0xffffffffu, flags);
 +}
 +
++static size_t
++radv_mirror_next_chunk_end(const struct radv_mirror_copy_op *ops, size_t op_count, size_t op_start,
++                           unsigned max_cp_dma_chunk, enum amd_gfx_level gfx_level,
++                           enum radv_macrdna_mirror_cache_mode cache_mode, uint32_t budget_dw)
++{
++   uint64_t packets = 0;
++   size_t inv_ranges = 0;
++   struct radeon_winsys_bo *last_bo = NULL;
++   size_t i = op_start;
++
++   while (i < op_count) {
++      const uint64_t op_pkts = (ops[i].length + max_cp_dma_chunk - 1u) / max_cp_dma_chunk;
++      const size_t new_inv = (ops[i].bo != last_bo) ? (inv_ranges + 1u) : inv_ranges;
++      const uint64_t inv_dw =
++         gfx_level < GFX10 ? 128u : (cache_mode == RADV_MACRDNA_MIRROR_CACHE_FULL ? 8u : MAX2(1u, new_inv) * 8u);
++      const uint64_t need_dw = (packets + op_pkts) * 7u + inv_dw + 64u;
++      if (i > op_start && need_dw > budget_dw)
++         break;
++      packets += op_pkts;
++      inv_ranges = new_inv;
++      last_bo = ops[i].bo;
++      i++;
++   }
++
++   return i;
++}
++
 +static VkResult
-+radv_mirror_emit_producer_ib(struct radv_device *device, struct radv_mirror_ring *ring,
-+                             struct radeon_winsys_bo *sync_bo, uint32_t prev_seq, bool need_prev_wait,
-+                             uint32_t dev_seq, const struct radv_mirror_collect_ctx *collect, bool need_cache_inv,
-+                             struct radv_mirror_ring_resv *resv, uint64_t *packets_out, uint64_t *inv_ranges_out,
-+                             uint64_t *wraps_out, uint64_t *stalls_out, uint64_t *xqueue_waits_out)
++radv_mirror_emit_producer_chunk(struct radv_device *device, struct radv_mirror_ring *ring,
++                                struct radeon_winsys_bo *sync_bo, uint32_t prev_seq, bool need_prev_wait,
++                                bool emit_sync_write, uint32_t dev_seq, const struct radv_mirror_copy_op *ops,
++                                size_t op_start, size_t op_end, unsigned max_cp_dma_chunk, bool need_cache_inv,
++                                struct radv_mirror_ring_resv *resv, struct radv_mirror_sync_result *save_dirty_bos,
++                                uint64_t *packets_out, uint64_t *inv_ranges_out, uint64_t *wraps_out,
++                                uint64_t *stalls_out, uint64_t *xqueue_waits_out)
 +{
 +   const struct radv_physical_device *pdev = radv_device_physical(device);
 +   struct radeon_winsys *ws = device->ws;
++
++   struct radv_mirror_inv_range stack_inv[RADV_MIRROR_STACK_INV];
++   struct radv_mirror_inv_range *inv = stack_inv;
++   size_t inv_count = 0;
++   size_t inv_cap = RADV_MIRROR_STACK_INV;
++   uint64_t est_packets = 0;
++   VkResult result = VK_SUCCESS;
++
++   for (size_t i = op_start; i < op_end; i++) {
++      est_packets += (ops[i].length + max_cp_dma_chunk - 1u) / max_cp_dma_chunk;
++      const uint64_t span_end = ops[i].dst_va + ops[i].length;
++      if (inv_count > 0 && inv[inv_count - 1].bo == ops[i].bo) {
++         if (ops[i].dst_va < inv[inv_count - 1].va_base)
++            inv[inv_count - 1].va_base = ops[i].dst_va;
++         if (span_end > inv[inv_count - 1].va_end)
++            inv[inv_count - 1].va_end = span_end;
++      } else {
++         if (inv_count == inv_cap) {
++            size_t new_cap = inv_cap * 2u;
++            struct radv_mirror_inv_range *new_inv;
++            if (inv == stack_inv) {
++               new_inv = malloc(new_cap * sizeof(*new_inv));
++               if (new_inv)
++                  memcpy(new_inv, stack_inv, inv_count * sizeof(*new_inv));
++            } else {
++               new_inv = realloc(inv, new_cap * sizeof(*new_inv));
++            }
++            if (!new_inv) {
++               result = VK_ERROR_OUT_OF_HOST_MEMORY;
++               goto out;
++            }
++            inv = new_inv;
++            inv_cap = new_cap;
++         }
++         inv[inv_count++] = (struct radv_mirror_inv_range){
++            .bo = ops[i].bo,
++            .va_base = ops[i].dst_va,
++            .va_end = span_end,
++         };
++      }
++   }
++
 +   const uint64_t inv_dw =
 +      pdev->info.gfx_level < GFX10
 +         ? 128u
-+         : (ws->macrdna_mirror_cache_mode == RADV_MACRDNA_MIRROR_CACHE_RANGED ? MAX2(1u, collect->inv_count) * 8u : 8u);
-+   const uint64_t need_dw_64 = collect->est_cp_dma_packets * 7u + inv_dw + 64u;
-+   if (need_dw_64 > RADV_MIRROR_RING_DWORDS)
-+      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++         : (ws->macrdna_mirror_cache_mode == RADV_MACRDNA_MIRROR_CACHE_FULL ? 8u : MAX2(1u, inv_count) * 8u);
++   const uint64_t need_dw_64 = est_packets * 7u + inv_dw + 64u;
++   if (need_dw_64 > RADV_MIRROR_RING_DWORDS) {
++      result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
++      goto out;
++   }
 +
-+   VkResult result = radv_mirror_ring_reserve(device, ring, (uint32_t)need_dw_64, resv, wraps_out, stalls_out);
++   if (save_dirty_bos && inv_count > 0) {
++      if (inv_count <= RADV_MIRROR_STACK_INV) {
++         save_dirty_bos->dirty_bos = save_dirty_bos->stack_dirty_bos;
++      } else {
++         save_dirty_bos->dirty_bos = malloc(inv_count * sizeof(*save_dirty_bos->dirty_bos));
++         if (!save_dirty_bos->dirty_bos) {
++            result = VK_ERROR_OUT_OF_HOST_MEMORY;
++            goto out;
++         }
++      }
++      for (size_t i = 0; i < inv_count; i++)
++         save_dirty_bos->dirty_bos[i] = inv[i].bo;
++      save_dirty_bos->dirty_bo_count = inv_count;
++   }
++
++   result = radv_mirror_ring_reserve(device, ring, (uint32_t)need_dw_64, resv, wraps_out, stalls_out);
 +   if (result != VK_SUCCESS)
-+      return result;
++      goto out;
 +
 +   struct radv_cmd_stream stream = {
 +      .b = ring->view_cs,
@@ -936,29 +1034,49 @@ index 44090de..e6097de 100644
 +   }
 +
 +   uint64_t packets = 0;
-+   for (size_t i = 0; i < collect->op_count; i++) {
-+      const struct radv_mirror_copy_op *op = &collect->ops[i];
-+      const bool is_last = (i + 1u == collect->op_count);
++   for (size_t i = op_start; i < op_end; i++) {
++      const struct radv_mirror_copy_op *op = &ops[i];
++      const bool is_last = (i + 1u == op_end);
 +      ws->cs_add_buffer(ring->view_cs, op->bo);
-+      ws->bo_set_mirror_retire(ws, op->bo, ring->retire_ptr, resv->seq);
 +      packets += radv_cs_emit_mirror_cp_dma(device, &stream, op->dst_va, op->src_va, op->length, is_last);
 +   }
 +   if (packets_out)
 +      *packets_out += packets;
 +
 +   if (need_cache_inv) {
-+      uint64_t ninv = radv_mirror_emit_cache_inv(device, &stream, collect->inv, collect->inv_count);
++      uint64_t ninv = radv_mirror_emit_cache_inv(device, &stream, inv, inv_count);
 +      if (inv_ranges_out)
 +         *inv_ranges_out += ninv;
 +   }
 +
-+   ws->cs_add_buffer(ring->view_cs, sync_bo);
-+   radeon_check_space(ws, ring->view_cs, 16);
-+   ac_emit_cp_write_data_imm(ring->view_cs, V_371_MICRO_ENGINE, radv_buffer_get_va(sync_bo), dev_seq);
++   if (emit_sync_write) {
++      ws->cs_add_buffer(ring->view_cs, sync_bo);
++      radeon_check_space(ws, ring->view_cs, 16);
++      ac_emit_cp_write_data_imm(ring->view_cs, V_371_MICRO_ENGINE, radv_buffer_get_va(sync_bo), dev_seq);
++   } else {
++      radeon_check_space(ws, ring->view_cs, 8);
++   }
 +   ac_emit_cp_write_data_imm(ring->view_cs, V_371_MICRO_ENGINE, ring->retire_va, resv->seq);
 +
-+   resv->actual_cdw = ws->cs_finalize_ring_view(ring->view_cs);
-+   return VK_SUCCESS;
++   result = ws->cs_finalize_ring_view(ring->view_cs, &resv->actual_cdw);
++
++out:
++   if (inv != stack_inv)
++      free(inv);
++   return result;
++}
++
++static void
++radv_mirror_mark_chunk_bos_retired(struct radeon_winsys *ws, const struct radv_mirror_copy_op *ops, size_t op_start,
++                                   size_t op_end, volatile uint32_t *retire_ptr, uint32_t retire_seq)
++{
++   struct radeon_winsys_bo *last_bo = NULL;
++   for (size_t i = op_start; i < op_end; i++) {
++      if (ops[i].bo != last_bo) {
++         ws->bo_set_mirror_retire(ws, ops[i].bo, retire_ptr, retire_seq);
++         last_bo = ops[i].bo;
++      }
++   }
 +}
 +
 +static VkResult
@@ -995,8 +1113,7 @@ index 44090de..e6097de 100644
 +   radeon_check_space(ws, ring->view_cs, 8);
 +   ac_emit_cp_write_data_imm(ring->view_cs, V_371_MICRO_ENGINE, ring->retire_va, resv->seq);
 +
-+   resv->actual_cdw = ws->cs_finalize_ring_view(ring->view_cs);
-+   return VK_SUCCESS;
++   return ws->cs_finalize_ring_view(ring->view_cs, &resv->actual_cdw);
 +}
 +
 +static VkResult
@@ -1016,8 +1133,9 @@ index 44090de..e6097de 100644
 +   if (result != VK_SUCCESS)
 +      return result;
 +
++   const unsigned max_cp_dma_chunk = radv_cp_dma_max_byte_count(pdev->info.gfx_level);
 +   struct radv_mirror_collect_ctx collect;
-+   radv_mirror_collect_init(&collect, radv_cp_dma_max_byte_count(pdev->info.gfx_level));
++   radv_mirror_collect_init(&collect, max_cp_dma_chunk);
 +
 +   uint64_t stat_packets = 0;
 +   uint64_t stat_inv_ranges = 0;
@@ -1028,16 +1146,15 @@ index 44090de..e6097de 100644
 +
 +   bool need_cache_inv = false;
 +   bool dirty_consumed = false;
++   bool seq_incremented = false;
 +   uint32_t prev_seq = 0;
 +   uint32_t dev_seq = 0;
 +   uint64_t epoch = 0;
 +   struct radeon_winsys_bo *sync_bo = NULL;
 +
 +   bool last_has_prod = false;
-+   enum amd_ip_type last_prod_ip = AMD_IP_GFX;
-+   struct radv_queue *last_prod_queue = NULL;
-+   volatile uint32_t *last_prod_retire_ptr = NULL;
-+   uint32_t last_prod_retire_seq = 0;
++   enum amd_ip_type last_overall_ip = AMD_IP_GFX;
++   struct radv_mirror_ip_producer ip_prods[2];
 +
 +   ws->mirror_sync_lock(ws);
 +   sync_out->sync_mtx_locked = true;
@@ -1065,24 +1182,27 @@ index 44090de..e6097de 100644
 +         device->mirror_sync_epoch++;
 +         device->mirror_sync_seq = 0;
 +         device->has_mirror_producer = false;
++         memset(device->last_mirror_producer, 0, sizeof(device->last_mirror_producer));
 +      }
 +
 +      prev_seq = device->mirror_sync_seq;
 +      dev_seq = ++device->mirror_sync_seq;
++      seq_incremented = true;
 +   } else {
 +      dev_seq = device->mirror_sync_seq;
 +   }
 +   epoch = device->mirror_sync_epoch;
 +   sync_bo = device->mirror_sync_bo;
 +   last_has_prod = device->has_mirror_producer;
-+   last_prod_ip = device->last_mirror_producer_ip;
-+   last_prod_queue = device->last_mirror_producer_queue;
-+   last_prod_retire_ptr = device->last_mirror_producer_retire_ptr;
-+   last_prod_retire_seq = device->last_mirror_producer_retire_seq;
++   last_overall_ip = device->last_mirror_producer_ip;
++   memcpy(ip_prods, device->last_mirror_producer, sizeof(ip_prods));
++
++   const bool effective_has_waits = has_waits || queue->pending_empty_wait;
++   sync_out->clear_empty_wait = queue->pending_empty_wait;
 +
 +   bool queue_blocked_by_wait = false;
 +   if (device->mirror_multi_queue) {
-+      if (has_waits) {
++      if (effective_has_waits) {
 +         queue_blocked_by_wait = true;
 +      } else if (queue->has_wait_retire_seq) {
 +         const uint32_t done = __atomic_load_n(queue->mirror_ring.retire_ptr, __ATOMIC_ACQUIRE);
@@ -1096,14 +1216,24 @@ index 44090de..e6097de 100644
 +   const uint32_t q_seq = (queue->last_mirror_sync_epoch == epoch) ? queue->last_mirror_sync_seq : 0;
 +
 +   if (total_spans > 0) {
++      enum amd_ip_type prod_ip = ip;
++      struct radv_queue *prod_entity_queue = queue;
++      struct radeon_winsys_ctx *prod_ctx = queue->hw_ctx;
++      uint32_t prod_queue_idx = queue->vk.index_in_family;
++      struct radv_mirror_ring *prod_ring = &queue->mirror_ring;
++
 +      if (queue_blocked_by_wait) {
 +         /* Multi-queue submit waiting on a Vulkan semaphore: emit CP_DMA on a zero-wait
-+          * context using the OPPOSITE hardware IP when available so neither Vulkan
++          * context using the opposite hardware IP when available so neither Vulkan
 +          * semaphores nor same-ring WAIT_REG_MEM can ever deadlock. */
-+         const enum amd_ip_type cp_ip =
-+            (ip == AMD_IP_GFX && pdev->info.ip[AMD_IP_COMPUTE].num_queues > 0) ? AMD_IP_COMPUTE : AMD_IP_GFX;
-+         const unsigned cp_idx = cp_ip == AMD_IP_COMPUTE ? 1u : 0u;
++         if (ip == AMD_IP_GFX && pdev->info.ip[AMD_IP_COMPUTE].num_queues > 0)
++            prod_ip = AMD_IP_COMPUTE;
++         else if (ip == AMD_IP_COMPUTE && pdev->info.ip[AMD_IP_GFX].num_queues > 0)
++            prod_ip = AMD_IP_GFX;
++         else
++            prod_ip = ip;
 +
++         const unsigned cp_idx = radv_mirror_ip_idx(prod_ip);
 +         if (!device->mirror_cp_ctx) {
 +            result = ws->ctx_create(ws, RADEON_CTX_PRIORITY_MEDIUM, &device->mirror_cp_ctx);
 +            if (result != VK_SUCCESS)
@@ -1115,7 +1245,7 @@ index 44090de..e6097de 100644
 +               result = VK_ERROR_OUT_OF_HOST_MEMORY;
 +               goto fail;
 +            }
-+            result = radv_mirror_ring_init(device, device->mirror_cp_ring[cp_idx], cp_ip);
++            result = radv_mirror_ring_init(device, device->mirror_cp_ring[cp_idx], prod_ip);
 +            if (result != VK_SUCCESS) {
 +               free(device->mirror_cp_ring[cp_idx]);
 +               device->mirror_cp_ring[cp_idx] = NULL;
@@ -1123,92 +1253,107 @@ index 44090de..e6097de 100644
 +            }
 +         }
 +
-+         struct radv_mirror_ring *cp_ring = device->mirror_cp_ring[cp_idx];
-+         bool need_prev_hw_wait = false;
-+         if (last_has_prod && prev_seq > 0) {
-+            if (last_prod_ip == cp_ip && last_prod_queue == NULL) {
-+               need_prev_hw_wait = false; /* Same mirror_cp_ctx entity: strict FIFO */
-+            } else if (last_prod_ip == cp_ip) {
-+               /* Same IP, different entity: never emit same-ring WAIT_REG_MEM. */
-+               result = radv_mirror_wait_retire_ptr(last_prod_retire_ptr, last_prod_retire_seq, &stat_stalls);
-+               if (result != VK_SUCCESS)
-+                  goto fail;
-+               need_prev_hw_wait = false;
-+            } else {
-+               need_prev_hw_wait = true; /* Different hardware engine: safe WAIT_REG_MEM */
++         prod_entity_queue = NULL;
++         prod_ctx = device->mirror_cp_ctx;
++         prod_queue_idx = 0;
++         prod_ring = device->mirror_cp_ring[cp_idx];
++      }
++
++      /* Drain any earlier different-entity producer on prod_ip before emitting a cross-IP
++       * WAIT_REG_MEM so transitive A -> B -> A cycles cannot occur. */
++      bool need_prev_hw_wait = false;
++      if (last_has_prod && prev_seq > 0) {
++         result = radv_mirror_drain_same_ip_other_entity(ip_prods, prod_ip, prev_seq, false, prod_entity_queue,
++                                                         &stat_stalls);
++         if (result != VK_SUCCESS)
++            goto fail;
++         if (last_overall_ip != prod_ip)
++            need_prev_hw_wait = queue_blocked_by_wait || (q_seq < prev_seq);
++      }
++
++      /* Chunk large bursts (> half ring) into sequential submissions before the final chunk. */
++      size_t op_start = 0;
++      bool first_chunk = true;
++      for (;;) {
++         const size_t op_end = radv_mirror_next_chunk_end(collect.ops, collect.op_count, op_start, max_cp_dma_chunk,
++                                                          pdev->info.gfx_level, ws->macrdna_mirror_cache_mode,
++                                                          RADV_MIRROR_CHUNK_MAX_DW);
++         const bool is_final = (op_end >= collect.op_count);
++         const bool chunk_prev_wait = first_chunk && need_prev_hw_wait;
++         first_chunk = false;
++
++         if (!is_final || queue_blocked_by_wait) {
++            struct radv_mirror_ring_resv chunk_resv = {0};
++            result = radv_mirror_emit_producer_chunk(device, prod_ring, sync_bo, prev_seq, chunk_prev_wait, is_final,
++                                                     dev_seq, collect.ops, op_start, op_end, max_cp_dma_chunk,
++                                                     need_cache_inv, &chunk_resv, NULL, &stat_packets, &stat_inv_ranges,
++                                                     &stat_wraps, &stat_stalls, &stat_xqueue_waits);
++            if (result != VK_SUCCESS)
++               goto fail;
++
++            struct ac_cmdbuf *chunk_cs = prod_ring->view_cs;
++            struct radv_winsys_submit_info chunk_submit = {
++               .ip_type = prod_ip,
++               .queue_index = prod_queue_idx,
++               .cs_array = &chunk_cs,
++               .cs_count = 1,
++            };
++            result = ws->cs_submit(prod_ctx, &chunk_submit, 0, NULL, 0, NULL);
++            if (result != VK_SUCCESS)
++               goto fail;
++
++            radv_mirror_ring_commit(prod_ring, &chunk_resv);
++            radv_mirror_mark_chunk_bos_retired(ws, collect.ops, op_start, op_end, prod_ring->retire_ptr,
++                                               chunk_resv.seq);
++            const unsigned pidx = radv_mirror_ip_idx(prod_ip);
++            device->last_mirror_producer[pidx] = (struct radv_mirror_ip_producer){
++               .valid = true,
++               .queue = prod_entity_queue,
++               .retire_ptr = prod_ring->retire_ptr,
++               .retire_seq = chunk_resv.seq,
++               .dev_seq = is_final ? dev_seq : prev_seq,
++            };
++            if (queue_blocked_by_wait)
++               stat_cp_ctx_submits++;
++
++            if (is_final) {
++               device->has_mirror_producer = true;
++               device->last_mirror_producer_ip = prod_ip;
++               last_has_prod = true;
++               last_overall_ip = prod_ip;
++               memcpy(ip_prods, device->last_mirror_producer, sizeof(ip_prods));
++               ws->mirror_sync_unlock(ws);
++               sync_out->sync_mtx_locked = false;
++               break;
 +            }
++            op_start = op_end;
++         } else {
++            result = radv_mirror_emit_producer_chunk(device, &queue->mirror_ring, sync_bo, prev_seq, chunk_prev_wait,
++                                                     true, dev_seq, collect.ops, op_start, op_end, max_cp_dma_chunk,
++                                                     need_cache_inv, &sync_out->primary_resv, sync_out, &stat_packets,
++                                                     &stat_inv_ranges, &stat_wraps, &stat_stalls, &stat_xqueue_waits);
++            if (result != VK_SUCCESS)
++               goto fail;
++
++            sync_out->preamble_cs = queue->mirror_ring.view_cs;
++            sync_out->seq = dev_seq;
++            sync_out->epoch = epoch;
++            sync_out->producer_ip = ip;
++            sync_out->is_producer = true;
++            sync_out->record_wait_retire = (device->mirror_multi_queue && effective_has_waits);
++            /* Keep mirror_sync_mtx held until cs_submit hands this producer IB to the kernel. */
++            const unsigned pidx = radv_mirror_ip_idx(ip);
++            ip_prods[pidx] = (struct radv_mirror_ip_producer){
++               .valid = true,
++               .queue = queue,
++               .retire_ptr = queue->mirror_ring.retire_ptr,
++               .retire_seq = sync_out->primary_resv.seq,
++               .dev_seq = dev_seq,
++            };
++            last_has_prod = true;
++            last_overall_ip = ip;
++            break;
 +         }
-+
-+         struct radv_mirror_ring_resv cp_resv = {0};
-+         result = radv_mirror_emit_producer_ib(device, cp_ring, sync_bo, prev_seq, need_prev_hw_wait, dev_seq, &collect,
-+                                               need_cache_inv, &cp_resv, &stat_packets, &stat_inv_ranges, &stat_wraps,
-+                                               &stat_stalls, &stat_xqueue_waits);
-+         if (result != VK_SUCCESS)
-+            goto fail;
-+
-+         struct ac_cmdbuf *cp_cs = cp_ring->view_cs;
-+         struct radv_winsys_submit_info cp_submit = {
-+            .ip_type = cp_ip,
-+            .queue_index = 0,
-+            .cs_array = &cp_cs,
-+            .cs_count = 1,
-+         };
-+         result = ws->cs_submit(device->mirror_cp_ctx, &cp_submit, 0, NULL, 0, NULL);
-+         if (result != VK_SUCCESS)
-+            goto fail;
-+
-+         radv_mirror_ring_commit(cp_ring, &cp_resv);
-+         device->has_mirror_producer = true;
-+         device->last_mirror_producer_ip = cp_ip;
-+         device->last_mirror_producer_queue = NULL;
-+         device->last_mirror_producer_retire_ptr = cp_ring->retire_ptr;
-+         device->last_mirror_producer_retire_seq = cp_resv.seq;
-+         stat_cp_ctx_submits++;
-+
-+         last_has_prod = true;
-+         last_prod_ip = cp_ip;
-+         last_prod_queue = NULL;
-+         last_prod_retire_ptr = cp_ring->retire_ptr;
-+         last_prod_retire_seq = cp_resv.seq;
-+
-+         ws->mirror_sync_unlock(ws);
-+         sync_out->sync_mtx_locked = false;
-+      } else {
-+         bool need_prev_hw_wait = false;
-+         if (last_has_prod && prev_seq > 0) {
-+            if (last_prod_ip == ip && last_prod_queue == queue) {
-+               need_prev_hw_wait = false; /* Same queue entity: strict FIFO */
-+            } else if (last_prod_ip == ip) {
-+               /* Same IP, different entity: wait on CPU retire_ptr, never same-ring WAIT_REG_MEM. */
-+               result = radv_mirror_wait_retire_ptr(last_prod_retire_ptr, last_prod_retire_seq, &stat_stalls);
-+               if (result != VK_SUCCESS)
-+                  goto fail;
-+               need_prev_hw_wait = false;
-+            } else {
-+               need_prev_hw_wait = (q_seq < prev_seq);
-+            }
-+         }
-+
-+         result = radv_mirror_emit_producer_ib(device, &queue->mirror_ring, sync_bo, prev_seq, need_prev_hw_wait,
-+                                               dev_seq, &collect, need_cache_inv, &sync_out->primary_resv,
-+                                               &stat_packets, &stat_inv_ranges, &stat_wraps, &stat_stalls,
-+                                               &stat_xqueue_waits);
-+         if (result != VK_SUCCESS)
-+            goto fail;
-+
-+         sync_out->preamble_cs = queue->mirror_ring.view_cs;
-+         sync_out->seq = dev_seq;
-+         sync_out->epoch = epoch;
-+         sync_out->producer_ip = ip;
-+         sync_out->is_producer = true;
-+         sync_out->record_wait_retire = (device->mirror_multi_queue && has_waits);
-+         /* Keep mirror_sync_mtx held until cs_submit hands this producer IB to the kernel
-+          * so no other queue can submit a higher dev_seq ahead of us on the ring. */
-+         last_has_prod = true;
-+         last_prod_ip = ip;
-+         last_prod_queue = queue;
-+         last_prod_retire_ptr = queue->mirror_ring.retire_ptr;
-+         last_prod_retire_seq = sync_out->primary_resv.seq;
 +      }
 +   } else {
 +      ws->mirror_sync_unlock(ws);
@@ -1217,19 +1362,14 @@ index 44090de..e6097de 100644
 +
 +   if (!sync_out->preamble_cs) {
 +      const bool need_sync = (dev_seq > 0 && q_seq < dev_seq);
-+      const bool need_wait_marker = (device->mirror_multi_queue && has_waits);
++      const bool need_wait_marker = (device->mirror_multi_queue && effective_has_waits);
 +      if (need_sync || need_wait_marker) {
 +         bool emit_hw_wait = false;
 +         if (need_sync) {
-+            if (last_has_prod && last_prod_ip == ip && last_prod_queue != queue) {
-+               /* Same IP, different entity: CPU wait on retire_ptr instead of same-ring WAIT_REG_MEM. */
-+               result = radv_mirror_wait_retire_ptr(last_prod_retire_ptr, last_prod_retire_seq, &stat_stalls);
-+               if (result != VK_SUCCESS)
-+                  goto fail;
-+               emit_hw_wait = false;
-+            } else {
-+               emit_hw_wait = true;
-+            }
++            result = radv_mirror_drain_same_ip_other_entity(ip_prods, ip, dev_seq, false, queue, &stat_stalls);
++            if (result != VK_SUCCESS)
++               goto fail;
++            emit_hw_wait = last_has_prod && (last_overall_ip != ip);
 +         }
 +
 +         result = radv_mirror_emit_wait_ib(device, &queue->mirror_ring, sync_bo, dev_seq, emit_hw_wait, need_sync,
@@ -1252,13 +1392,10 @@ index 44090de..e6097de 100644
 +         if (result != VK_SUCCESS)
 +            goto fail;
 +
-+         bool ace_hw_wait = true;
-+         if (last_has_prod && last_prod_ip == AMD_IP_COMPUTE) {
-+            result = radv_mirror_wait_retire_ptr(last_prod_retire_ptr, last_prod_retire_seq, &stat_stalls);
-+            if (result != VK_SUCCESS)
-+               goto fail;
-+            ace_hw_wait = false;
-+         }
++         result = radv_mirror_drain_same_ip_other_entity(ip_prods, AMD_IP_COMPUTE, dev_seq, true, NULL, &stat_stalls);
++         if (result != VK_SUCCESS)
++            goto fail;
++         const bool ace_hw_wait = last_has_prod && (last_overall_ip != AMD_IP_COMPUTE);
 +
 +         result = radv_mirror_emit_wait_ib(device, &queue->mirror_ace_ring, sync_bo, dev_seq, ace_hw_wait, true,
 +                                           &sync_out->ace_resv, &stat_inv_ranges, &stat_wraps, &stat_stalls,
@@ -1282,7 +1419,14 @@ index 44090de..e6097de 100644
 +   return VK_SUCCESS;
 +
 +fail:
++   if (sync_out->dirty_bos && sync_out->dirty_bos != sync_out->stack_dirty_bos)
++      free(sync_out->dirty_bos);
++   sync_out->dirty_bos = NULL;
++   sync_out->dirty_bo_count = 0;
++
 +   if (sync_out->sync_mtx_locked) {
++      if (seq_incremented && device->mirror_sync_seq > 0)
++         device->mirror_sync_seq--;
 +      ws->mirror_sync_unlock(ws);
 +      sync_out->sync_mtx_locked = false;
 +   }
@@ -1298,6 +1442,8 @@ index 44090de..e6097de 100644
 +   struct radv_device *device = radv_queue_device(queue);
 +
 +   if (committed) {
++      if (sync->clear_empty_wait)
++         queue->pending_empty_wait = false;
 +      if (sync->primary_resv.valid) {
 +         radv_mirror_ring_commit(&queue->mirror_ring, &sync->primary_resv);
 +         queue->last_mirror_sync_seq = sync->seq;
@@ -1307,11 +1453,20 @@ index 44090de..e6097de 100644
 +            queue->has_wait_retire_seq = true;
 +         }
 +         if (sync->is_producer) {
++            for (size_t i = 0; i < sync->dirty_bo_count; i++) {
++               device->ws->bo_set_mirror_retire(device->ws, sync->dirty_bos[i], queue->mirror_ring.retire_ptr,
++                                                sync->primary_resv.seq);
++            }
++            const unsigned pidx = radv_mirror_ip_idx(sync->producer_ip);
 +            device->has_mirror_producer = true;
 +            device->last_mirror_producer_ip = sync->producer_ip;
-+            device->last_mirror_producer_queue = queue;
-+            device->last_mirror_producer_retire_ptr = queue->mirror_ring.retire_ptr;
-+            device->last_mirror_producer_retire_seq = sync->primary_resv.seq;
++            device->last_mirror_producer[pidx] = (struct radv_mirror_ip_producer){
++               .valid = true,
++               .queue = queue,
++               .retire_ptr = queue->mirror_ring.retire_ptr,
++               .retire_seq = sync->primary_resv.seq,
++               .dev_seq = sync->seq,
++            };
 +         }
 +      }
 +      if (sync->ace_resv.valid) {
@@ -1319,7 +1474,16 @@ index 44090de..e6097de 100644
 +         queue->last_ace_mirror_sync_seq = sync->seq;
 +         queue->last_ace_mirror_sync_epoch = sync->epoch;
 +      }
++   } else if (sync->is_producer) {
++      if (sync->sync_mtx_locked && device->mirror_sync_seq > 0)
++         device->mirror_sync_seq--;
++      vk_device_set_lost(&device->vk, "macrdna mirror sync submit failed");
 +   }
++
++   if (sync->dirty_bos && sync->dirty_bos != sync->stack_dirty_bos)
++      free(sync->dirty_bos);
++   sync->dirty_bos = NULL;
++   sync->dirty_bo_count = 0;
 +
 +   if (sync->sync_mtx_locked) {
 +      device->ws->mirror_sync_unlock(device->ws);
@@ -1330,7 +1494,7 @@ index 44090de..e6097de 100644
  static VkResult
  radv_queue_submit_normal(struct radv_queue *queue, struct vk_queue_submit *submission)
  {
-@@ -1811,14 +2693,41 @@ radv_queue_submit_normal(struct radv_queue *queue, struct vk_queue_submit *submi
+@@ -1811,14 +2841,41 @@ radv_queue_submit_normal(struct radv_queue *queue, struct vk_queue_submit *submi
           chainable = can_chain_next ? cs->b : NULL;
        }
  
@@ -1374,14 +1538,14 @@ index 44090de..e6097de 100644
        if (result != VK_SUCCESS)
           goto fail;
  
-@@ -1941,18 +2850,25 @@ radv_queue_internal_submit(struct radv_queue *queue, struct ac_cmdbuf *cs)
+@@ -1941,18 +2998,25 @@ radv_queue_internal_submit(struct radv_queue *queue, struct ac_cmdbuf *cs)
  {
     struct radv_device *device = radv_queue_device(queue);
     struct radeon_winsys_ctx *ctx = queue->hw_ctx;
 +   const enum amd_ip_type ip = radv_queue_ring(queue);
 +   struct radv_mirror_sync_result mirror_sync = {0};
 +
-+   if (radv_queue_sync_mirrors(queue, ip, false, false, &mirror_sync) != VK_SUCCESS)
++   if (radv_queue_sync_mirrors(queue, ip, false, queue->pending_empty_wait, &mirror_sync) != VK_SUCCESS)
 +      return false;
 +
 +   struct ac_cmdbuf *preamble_cs = mirror_sync.preamble_cs;
@@ -1405,7 +1569,7 @@ index 44090de..e6097de 100644
  }
  
  int
-@@ -2092,6 +3008,9 @@ radv_queue_finish(struct radv_queue *queue)
+@@ -2092,6 +3156,9 @@ radv_queue_finish(struct radv_queue *queue)
        free(queue->follower_state);
     }
  
@@ -1416,7 +1580,7 @@ index 44090de..e6097de 100644
        radv_bo_destroy(device, &queue->vk.base, queue->gang_sem_bo);
  
 diff --git a/src/amd/vulkan/radv_queue.h b/src/amd/vulkan/radv_queue.h
-index c9865f4..0fb8f47 100644
+index c9865f4..5d46f37 100644
 --- a/src/amd/vulkan/radv_queue.h
 +++ b/src/amd/vulkan/radv_queue.h
 @@ -15,10 +15,37 @@
@@ -1457,7 +1621,7 @@ index c9865f4..0fb8f47 100644
  struct radv_queue_ring_info {
     uint32_t scratch_size_per_wave;
     uint32_t scratch_waves;
-@@ -93,6 +120,15 @@ struct radv_queue {
+@@ -93,6 +120,16 @@ struct radv_queue {
     bool sqtt_present;
  
     VkCommandPool utrace_command_pool;
@@ -1470,10 +1634,11 @@ index c9865f4..0fb8f47 100644
 +   uint64_t last_ace_mirror_sync_epoch;
 +   uint32_t last_wait_retire_seq;
 +   bool has_wait_retire_seq;
++   bool pending_empty_wait;
  };
  
  VK_DEFINE_HANDLE_CASTS(radv_queue, vk.base, VkQueue, VK_OBJECT_TYPE_QUEUE)
-@@ -109,6 +145,8 @@ int radv_queue_init(struct radv_device *device, struct radv_queue *queue, int id
+@@ -109,6 +146,8 @@ int radv_queue_init(struct radv_device *device, struct radv_queue *queue, int id
  
  void radv_queue_finish(struct radv_queue *queue);
  
@@ -1483,7 +1648,7 @@ index c9865f4..0fb8f47 100644
  
  void radv_emit_graphics(struct radv_device *device, struct radv_cmd_stream *cs);
 diff --git a/src/amd/vulkan/radv_radeon_winsys.h b/src/amd/vulkan/radv_radeon_winsys.h
-index 632f8c9..ba31086 100644
+index 632f8c9..c8135ea 100644
 --- a/src/amd/vulkan/radv_radeon_winsys.h
 +++ b/src/amd/vulkan/radv_radeon_winsys.h
 @@ -54,6 +54,9 @@ enum radeon_bo_flag { /* bitfield */
@@ -1541,7 +1706,7 @@ index 632f8c9..ba31086 100644
 +   struct ac_cmdbuf *(*cs_create_ring_view)(struct radeon_winsys *ws, enum amd_ip_type amd_ip_type);
 +   void (*cs_reset_ring_view)(struct ac_cmdbuf *cs, struct radeon_winsys_bo *ring_bo, uint32_t *ring_ptr,
 +                              uint32_t start_dw, uint32_t max_dw);
-+   uint32_t (*cs_finalize_ring_view)(struct ac_cmdbuf *cs);
++   VkResult (*cs_finalize_ring_view)(struct ac_cmdbuf *cs, uint32_t *cdw_out);
  };
  
  static inline uint64_t
@@ -2079,7 +2244,7 @@ index 5458cf0..2470b1d 100644
  
  static inline struct radv_amdgpu_winsys_bo *
 diff --git a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_cs.c b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_cs.c
-index ad28354..4b9183d 100644
+index ad28354..f2d982e 100644
 --- a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_cs.c
 +++ b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_cs.c
 @@ -77,6 +77,7 @@ struct radv_amdgpu_cs {
@@ -2179,28 +2344,43 @@ index ad28354..4b9183d 100644
     if (cs->status != VK_SUCCESS) {
        cs->base.cdw = 0;
        return;
-@@ -480,6 +540,20 @@ radv_amdgpu_winsys_cs_pad(struct ac_cmdbuf *_cs, unsigned leave_dw_space)
+@@ -480,6 +540,35 @@ radv_amdgpu_winsys_cs_pad(struct ac_cmdbuf *_cs, unsigned leave_dw_space)
     assert(((cs->base.cdw + leave_dw_space) & pad_dw_mask) == 0);
  }
  
-+static uint32_t
-+radv_amdgpu_cs_finalize_ring_view(struct ac_cmdbuf *_cs)
++static VkResult
++radv_amdgpu_cs_finalize_ring_view(struct ac_cmdbuf *_cs, uint32_t *cdw_out)
 +{
 +   struct radv_amdgpu_cs *cs = radv_amdgpu_cs(_cs);
 +   assert(cs->is_ring_view);
++
++   if (cs->status != VK_SUCCESS)
++      return cs->status;
++
 +   assert(cs->base.cdw <= cs->base.reserved_dw);
 +
++   const uint32_t pad_dw_mask = cs->ws->info.ip[cs->hw_ip].ib_pad_dw_mask;
++   const uint32_t pad_dw =
++      cs->base.cdw == 0 ? (pad_dw_mask + 1u) : ((pad_dw_mask + 1u - (cs->base.cdw & pad_dw_mask)) & pad_dw_mask);
++   if (cs->base.cdw + pad_dw > cs->base.max_dw) {
++      cs->status = VK_ERROR_OUT_OF_HOST_MEMORY;
++      return cs->status;
++   }
++
 +   radv_amdgpu_winsys_cs_pad(_cs, 0);
-+   assert(cs->base.cdw <= cs->base.max_dw);
++   if (cs->status != VK_SUCCESS)
++      return cs->status;
 +
 +   cs->ib_buffers[0].cdw = cs->base.cdw;
-+   return cs->base.cdw;
++   if (cdw_out)
++      *cdw_out = cs->base.cdw;
++   return VK_SUCCESS;
 +}
 +
  static VkResult
  radv_amdgpu_cs_finalize(struct ac_cmdbuf *_cs)
  {
-@@ -662,6 +736,10 @@ radv_amdgpu_cs_add_buffer(struct ac_cmdbuf *_cs, struct radeon_winsys_bo *_bo)
+@@ -662,6 +751,10 @@ radv_amdgpu_cs_add_buffer(struct ac_cmdbuf *_cs, struct radeon_winsys_bo *_bo)
        return;
  
     radv_amdgpu_cs_add_buffer_internal(cs, bo->bo_handle, bo->priority);
@@ -2211,7 +2391,15 @@ index ad28354..4b9183d 100644
  }
  
  /**
-@@ -1972,6 +2050,9 @@ radv_amdgpu_cs_init_functions(struct radv_amdgpu_winsys *ws)
+@@ -1453,6 +1546,7 @@ radv_amdgpu_winsys_cs_dump(struct ac_cmdbuf *_cs, FILE *file, const int *trace_i
+          mapped = radv_buffer_map(&ws->base, ib->bo);
+          if (!mapped)
+             continue;
++         mapped = (uint8_t *)mapped + (ib->va - ib->bo->va);
+ 
+          if (cs->num_ib_buffers > 1) {
+             snprintf(name, sizeof(name), "%s IB (chunk %d)", radv_amdgpu_get_dump_ibs_str(type), i);
+@@ -1972,6 +2066,9 @@ radv_amdgpu_cs_init_functions(struct radv_amdgpu_winsys *ws)
     ws->base.ctx_set_pstate = radv_amdgpu_ctx_set_pstate;
     ws->base.cs_domain = radv_amdgpu_cs_domain;
     ws->base.cs_create = radv_amdgpu_cs_create;
@@ -2222,7 +2410,7 @@ index ad28354..4b9183d 100644
     ws->base.cs_grow = radv_amdgpu_cs_grow;
     ws->base.cs_finalize = radv_amdgpu_cs_finalize;
 diff --git a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.c b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.c
-index ebdcfbf..9607e73 100644
+index ebdcfbf..0e5e2c3 100644
 --- a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.c
 +++ b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.c
 @@ -182,6 +182,11 @@ radv_amdgpu_winsys_destroy(struct radeon_winsys *rws)
@@ -2272,7 +2460,7 @@ index ebdcfbf..9607e73 100644
  VkResult
  radv_amdgpu_winsys_create(int fd, const struct radeon_info *info, uint64_t debug_flags, uint64_t perftest_flags,
                            bool is_virtio, struct radeon_winsys **winsys)
-@@ -288,6 +321,25 @@ radv_amdgpu_winsys_create(int fd, const struct radeon_info *info, uint64_t debug
+@@ -288,6 +321,29 @@ radv_amdgpu_winsys_create(int fd, const struct radeon_info *info, uint64_t debug
     if (ws->info.compiler_info.has_smem_with_null_prt_bug)
        simple_mtx_init(&ws->null_prt_bug.lock, mtx_plain);
  
@@ -2293,6 +2481,10 @@ index ebdcfbf..9607e73 100644
 +      mirror_master && radv_macrdna_env_enabled("RADV_MACRDNA_MIRROR_BORDER_COLOR", true);
 +   ws->base.macrdna_mirror_stats = radv_macrdna_env_enabled("RADV_MACRDNA_MIRROR_STATS", false);
 +   ws->base.macrdna_mirror_cache_mode = radv_macrdna_parse_cache_mode();
++   if (ws->base.macrdna_mirror_cache_mode == RADV_MACRDNA_MIRROR_CACHE_L0 && !info->cp_dma_use_L2) {
++      /* CP_DMA bypasses GL2 on GFX12+; producer flushes require GL2 invalidation. */
++      ws->base.macrdna_mirror_cache_mode = RADV_MACRDNA_MIRROR_CACHE_RANGED;
++   }
 +#endif
 +
     *winsys = &ws->base;

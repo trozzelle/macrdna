@@ -114,7 +114,7 @@ index b2b681c..b3adab2 100644
     int available_nodes;
     drmPciBusInfo bus_info;
 diff --git a/src/amd/vulkan/radv_radeon_winsys.h b/src/amd/vulkan/radv_radeon_winsys.h
-index ba31086..3eee353 100644
+index c8135ea..7539970 100644
 --- a/src/amd/vulkan/radv_radeon_winsys.h
 +++ b/src/amd/vulkan/radv_radeon_winsys.h
 @@ -57,6 +57,7 @@ enum radeon_bo_flag { /* bitfield */
@@ -345,7 +345,7 @@ index 2470b1d..5c0aded 100644
     volatile uint32_t *mirror_retire_ptr;
     uint32_t mirror_retire_seq;
 diff --git a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.c b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.c
-index 9607e73..aa8d276 100644
+index 0e5e2c3..fc8af3f 100644
 --- a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.c
 +++ b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.c
 @@ -249,6 +249,13 @@ radv_macrdna_parse_cache_mode(void)
@@ -378,8 +378,8 @@ index 9607e73..aa8d276 100644
 +   ws->base.macrdna_mirror_edb = mirror_master && radv_macrdna_env_enabled("RADV_MACRDNA_MIRROR_EDB", true);
     ws->base.macrdna_mirror_stats = radv_macrdna_env_enabled("RADV_MACRDNA_MIRROR_STATS", false);
     ws->base.macrdna_mirror_cache_mode = radv_macrdna_parse_cache_mode();
- #endif
-@@ -428,6 +435,11 @@ radv_amdgpu_winsys_query_info(int fd, uint64_t debug_flags, bool is_virtio, stru
+    if (ws->base.macrdna_mirror_cache_mode == RADV_MACRDNA_MIRROR_CACHE_L0 && !info->cp_dma_use_L2) {
+@@ -432,6 +439,11 @@ radv_amdgpu_winsys_query_info(int fd, uint64_t debug_flags, bool is_virtio, stru
     info->base.ip[AMD_IP_SDMA].num_queues = MIN2(info->base.ip[AMD_IP_SDMA].num_queues, MAX_RINGS_PER_TYPE);
     info->base.ip[AMD_IP_COMPUTE].num_queues = MIN2(info->base.ip[AMD_IP_COMPUTE].num_queues, MAX_RINGS_PER_TYPE);
  
