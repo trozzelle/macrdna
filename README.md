@@ -7,9 +7,9 @@
 
 **A userspace AMD RDNA GPU driver and SDK for Apple Silicon Macs over Thunderbolt, with System Integrity Protection enabled.**
 
-macrdna runs the upstream Linux `amdgpu` and `amdkfd` drivers in a macOS userspace daemon (`macrdnad`) on top of the stock, Apple-signed `TinyGPU.app` DriverKit extension. No kernel extension, no patched DriverKit extension, and no SIP changes. On top of the daemon it ships a relocatable SDK: Mesa RADV Vulkan, native HIP 7 with a local `hipcc`, HSA, a Linux DRM/KFD client transport, and a zero-copy Metal ↔ AMD memory fabric.
+macrdna runs the upstream Linux `amdgpu` and `amdkfd` drivers in a macOS userspace daemon (`macrdnad`) on top of the stock, Apple-signed `TinyGPU.app` DriverKit extension. No kernel extension, no patched DriverKit extension, and no SIP changes. On top of the daemon it ships a relocatable SDK: Mesa RADV Vulkan, native HIP 7 with a local `hipcc`, HSA, a Linux DRM/KFD client transport, and a zero-copy Metal ↔ AMD memory fabric. See [Acknowledgments](#acknowledgments) for the upstream projects and libraries macrdna builds on.
 
-[Hardware support](#hardware-support) · [Install](#install) · [Quick start](#quick-start) · [SDK](#sdk-quickstart) · [Opt-in apps](#opt-in-app-recipes) · [Documentation](#documentation)
+[Hardware support](#hardware-support) · [Install](#install) · [Quick start](#quick-start) · [SDK](#sdk-quickstart) · [Opt-in apps](#opt-in-app-recipes) · [Documentation](#documentation) · [Acknowledgments](#acknowledgments)
 
 ---
 
@@ -199,3 +199,13 @@ Details: [docs/RECIPES.md](docs/RECIPES.md).
 ## License
 
 macrdna's own source is MIT-licensed ([LICENSE](LICENSE)). Prebuilt `macrdnad` binaries combine GPL-2.0-only Linux kernel code, and the SDK bundles Apache-2.0 WITH LLVM-exception, MIT Mesa RADV, NCSA, and redistributable AMD firmware components. See [LICENSES/THIRD_PARTY_LICENSES.md](LICENSES/THIRD_PARTY_LICENSES.md).
+
+## Acknowledgments
+
+macrdna builds on these projects:
+
+- **[TinyGPU](https://github.com/tinygrad/tinygpu_releases)** from [tinygrad](https://github.com/tinygrad/tinygrad): the unmodified, Apple-signed PCIDriverKit extension (`TinyGPU.app`) that gives `macrdnad` PCIe access over Thunderbolt with SIP enabled.
+- **[mac_linuxgpu](https://github.com/lemonade-sdk/mac_linuxgpu)** by Geramy Loveless (`lemonade-sdk`): the unmodified userspace host library that builds upstream Linux `amdgpu` and `amdkfd` on macOS, along with its ROCR/HSA runtime sources and Apple Silicon RADV patches.
+- **[Linux `amdgpu` / `amdkfd`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git)** and **[`linux-firmware`](https://gitlab.com/kernel-firmware/linux-firmware)**: the upstream kernel GPU driver compiled into `macrdnad` and the AMD microcode firmware loaded at runtime.
+- **[ROCm `hrx-system`](https://github.com/ROCm/hrx-system)** and **[ROCm](https://github.com/ROCm/ROCm)** (`hip-dev`, `rocm-device-libs`): the `libamdf` / `libhrx` (`libamdhip64`) HIP 7 runtime, `hrx-info`, `loom-serve`, and the HIP headers and device bitcode used by `macrdna hipcc`.
+- **[Mesa RADV](https://mesa3d.org)** ([GitLab](https://gitlab.freedesktop.org/mesa/mesa)): the open-source AMD Vulkan driver (`libvulkan_radeon`), built for macOS over `macrdna`'s DRM transport.
