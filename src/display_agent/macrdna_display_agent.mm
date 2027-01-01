@@ -566,7 +566,7 @@ struct Agent;
 
 struct Slot {
 	Agent *agent = nullptr;
-	struct macrdna_disp_surface surf{};
+	struct macrdna_disp_surface surf = {};
 	macrdna_display_blit_target_t *blit = nullptr;
 };
 
@@ -583,7 +583,7 @@ struct Agent {
 	uint32_t session_epoch = 0;
 
 	Slot slots[kRingSlots];
-	struct macrdna_display_ring ring{}; /* damage each slot owes, daemon in-flight tracking */
+	struct macrdna_display_ring ring = {}; /* damage each slot owes, daemon in-flight tracking */
 	bool need_full_present = true;
 	uint64_t presents = 0;
 

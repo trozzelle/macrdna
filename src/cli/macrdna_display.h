@@ -34,7 +34,7 @@ struct DisplayCliParsed {
 	Action action = Action::Status;
 	std::string socket_path;
 	bool json_out = false;
-	struct macrdna_display_ctrl_req req{};
+	struct macrdna_display_ctrl_req req = {};
 };
 
 /* Parse "<W>x<H>[@<Hz>]" (e.g. "3840x2160@60", "2560x1440@144.0", "1920x1080").

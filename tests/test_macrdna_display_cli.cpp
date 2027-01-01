@@ -431,7 +431,7 @@ static void test_unterminated_wire_strings()
 /* What the fake daemon observed, as seen by both the wire handler and its hardware ops. */
 struct Seen {
 	uint32_t requests = 0u;
-	struct macrdna_display_ctrl_req last_req{};
+	struct macrdna_display_ctrl_req last_req = {};
 	uint32_t on_calls = 0u, on_w = 0u, on_h = 0u, on_hz = 0u;
 	char on_conn[MACRDNA_SCANOUT_NAME_BYTES] = {};
 	uint32_t off_calls = 0u;
