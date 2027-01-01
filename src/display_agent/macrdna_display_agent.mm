@@ -583,7 +583,8 @@ struct Agent {
 	uint32_t session_epoch = 0;
 
 	Slot slots[kRingSlots];
-	struct macrdna_display_ring ring = {}; /* damage each slot owes, daemon in-flight tracking */
+	/* damage each slot owes, daemon in-flight tracking */
+	struct macrdna_display_ring ring = {};
 	bool need_full_present = true;
 	uint64_t presents = 0;
 
