@@ -39,7 +39,7 @@ fi
 
 STAMP_DATA="$(
   printf 'upstream=%s\n' "$UPSTREAM_HEAD"
-  for p in "${PATCHES[@]}"; do
+  for p in ${PATCHES[@]+"${PATCHES[@]}"}; do
     printf 'patch=%s\n' "$(basename "$p")"
     shasum -a 256 "$p" | awk '{print $1}'
   done
@@ -82,7 +82,7 @@ mkdir -p "$TMP_STAGE/build/setup"
 NEW_PATCHED_FILE="$TMP_STAGE/.patched-files"
 : > "$NEW_PATCHED_FILE"
 
-for p in "${PATCHES[@]}"; do
+for p in ${PATCHES[@]+"${PATCHES[@]}"}; do
   printf 'stage-mac-linuxgpu: applying %s\n' "$(basename "$p")"
   patch -d "$TMP_STAGE" -p1 --forward --batch --reject-file=- < "$p"
   awk '/^\+\+\+ /{sub(/^\+\+\+ [^\/\t]+\//, ""); sub(/\t.*$/, ""); if ($0 != "dev/null" && $0 != "/dev/null" && NF) print}' "$p" >> "$NEW_PATCHED_FILE"
