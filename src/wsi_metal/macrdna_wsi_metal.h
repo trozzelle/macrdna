@@ -33,20 +33,20 @@ extern "C" {
 
 enum macrdna_wsi_present_mode {
 	/* Every frame is shown in order; vsync-locked. */
-	MACRDNA_WSI_PRESENT_FIFO      = 0,
+	MACRDNA_WSI_PRESENT_FIFO = 0,
 	/* Only the newest not-yet-started frame is kept; older ones are dropped. */
-	MACRDNA_WSI_PRESENT_MAILBOX   = 1,
+	MACRDNA_WSI_PRESENT_MAILBOX = 1,
 	/* Every frame is shown in order; not vsync-locked. */
 	MACRDNA_WSI_PRESENT_IMMEDIATE = 2,
 };
 
 /* Supported formats (values match VkFormat). */
 enum macrdna_wsi_format {
-	MACRDNA_WSI_FMT_R8G8B8A8_UNORM      = 37,
-	MACRDNA_WSI_FMT_R8G8B8A8_SRGB       = 43,
-	MACRDNA_WSI_FMT_B8G8R8A8_UNORM      = 44,
-	MACRDNA_WSI_FMT_B8G8R8A8_SRGB       = 50,
-	MACRDNA_WSI_FMT_A2B10G10R10_UNORM   = 64,
+	MACRDNA_WSI_FMT_R8G8B8A8_UNORM = 37,
+	MACRDNA_WSI_FMT_R8G8B8A8_SRGB = 43,
+	MACRDNA_WSI_FMT_B8G8R8A8_UNORM = 44,
+	MACRDNA_WSI_FMT_B8G8R8A8_SRGB = 50,
+	MACRDNA_WSI_FMT_A2B10G10R10_UNORM = 64,
 	MACRDNA_WSI_FMT_R16G16B16A16_SFLOAT = 97,
 };
 
@@ -57,8 +57,8 @@ enum macrdna_wsi_format {
  * most 16384 (the 2D texture edge every supported GPU is guaranteed to accept).
  */
 struct macrdna_wsi_image_desc {
-	void    *cpu_ptr;
-	size_t   map_size;
+	void *cpu_ptr;
+	size_t map_size;
 	uint32_t width;
 	uint32_t height;
 	uint32_t bytes_per_row;
@@ -66,12 +66,12 @@ struct macrdna_wsi_image_desc {
 };
 
 struct macrdna_wsi_stats {
-	uint64_t frames_enqueued;   /* accepted by present() */
-	uint64_t frames_presented;  /* completed on the GPU and handed to the layer */
-	uint64_t frames_dropped;    /* superseded in MAILBOX mode before pickup */
-	uint64_t fence_timeouts;    /* wait_fn reported a non-zero result */
-	uint64_t drawable_misses;   /* frame skipped: no drawable or submission failure */
-	bool     all_zero_copy;     /* every image is a linear texture over its slab */
+	uint64_t frames_enqueued;  /* accepted by present() */
+	uint64_t frames_presented; /* completed on the GPU and handed to the layer */
+	uint64_t frames_dropped;   /* superseded in MAILBOX mode before pickup */
+	uint64_t fence_timeouts;   /* wait_fn reported a non-zero result */
+	uint64_t drawable_misses;  /* frame skipped: no drawable or submission failure */
+	bool all_zero_copy;        /* every image is a linear texture over its slab */
 };
 
 /*
@@ -79,8 +79,7 @@ struct macrdna_wsi_stats {
  * timeout_ns elapses. Returns 0 when signalled, non-zero on timeout/error.
  * Called from the presenter's worker thread.
  */
-typedef int (*macrdna_wsi_wait_fence_fn)(void *ctx, uint64_t fence_token,
-					 uint64_t timeout_ns);
+typedef int (*macrdna_wsi_wait_fence_fn)(void *ctx, uint64_t fence_token, uint64_t timeout_ns);
 
 /*
  * Called exactly once for every frame accepted by present(), when the
@@ -101,10 +100,8 @@ uint32_t macrdna_wsi_metal_abi_version(void);
  * contentsScale when drawableSize is unset) and its contentsScale.
  * scale_out may be NULL.
  */
-int macrdna_wsi_metal_query_layer_extent(const void *ca_metal_layer,
-					 uint32_t *width_out,
-					 uint32_t *height_out,
-					 float *scale_out);
+int macrdna_wsi_metal_query_layer_extent(const void *ca_metal_layer, uint32_t *width_out,
+                                         uint32_t *height_out, float *scale_out);
 
 /*
  * Create a presenter bound to ca_metal_layer (retained). present_mode is a
@@ -132,13 +129,10 @@ int macrdna_wsi_metal_query_layer_extent(const void *ca_metal_layer,
  * destroyed.
  */
 int macrdna_wsi_metal_create(const void *ca_metal_layer,
-			     const struct macrdna_wsi_image_desc *images,
-			     uint32_t image_count,
-			     uint32_t present_mode,
-			     macrdna_wsi_wait_fence_fn wait_fn,
-			     macrdna_wsi_release_image_fn release_fn,
-			     void *cb_ctx,
-			     struct macrdna_wsi_metal **out_wsi);
+                             const struct macrdna_wsi_image_desc *images, uint32_t image_count,
+                             uint32_t present_mode, macrdna_wsi_wait_fence_fn wait_fn,
+                             macrdna_wsi_release_image_fn release_fn, void *cb_ctx,
+                             struct macrdna_wsi_metal **out_wsi);
 
 /*
  * Queue image_index for presentation once fence_token is signalled.
@@ -148,12 +142,10 @@ int macrdna_wsi_metal_create(const void *ca_metal_layer,
  * moment return -ESHUTDOWN too, and destroy() waits for every thread still
  * inside present() before it frees wsi.
  */
-int macrdna_wsi_metal_present(struct macrdna_wsi_metal *wsi,
-			      uint32_t image_index,
-			      uint64_t fence_token);
+int macrdna_wsi_metal_present(struct macrdna_wsi_metal *wsi, uint32_t image_index,
+                              uint64_t fence_token);
 
-int macrdna_wsi_metal_get_stats(const struct macrdna_wsi_metal *wsi,
-				struct macrdna_wsi_stats *out);
+int macrdna_wsi_metal_get_stats(const struct macrdna_wsi_metal *wsi, struct macrdna_wsi_stats *out);
 
 /*
  * Strict reverse teardown: discard unstarted frames (release_fn each), join

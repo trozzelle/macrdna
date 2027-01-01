@@ -31,13 +31,12 @@
 #include <unistd.h>
 #include <atomic>
 
-#define CHECK(cond)                                                             \
-	do {                                                                    \
-		if (!(cond)) {                                                  \
-			fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, \
-				#cond);                                         \
-			return 1;                                               \
-		}                                                               \
+#define CHECK(cond)                                                                                \
+	do {                                                                                       \
+		if (!(cond)) {                                                                     \
+			fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);            \
+			return 1;                                                                  \
+		}                                                                                  \
 	} while (0)
 
 static const size_t kPage = 16384u;
@@ -65,20 +64,20 @@ static void *alloc_shm_slab(size_t size)
 /* Mock producer/consumer shared by wait_fn and release_fn. */
 struct mock {
 	pthread_mutex_t mu;
-	pthread_cond_t  cv;
-	uint64_t        waited[64];
-	uint32_t        n_waited;
-	uint32_t        released[64];
-	uint32_t        n_released;
-	bool            block_enabled;
-	uint64_t        block_token;
-	bool            block_entered;
-	bool            block_open;
+	pthread_cond_t cv;
+	uint64_t waited[64];
+	uint32_t n_waited;
+	uint32_t released[64];
+	uint32_t n_released;
+	bool block_enabled;
+	uint64_t block_token;
+	bool block_entered;
+	bool block_open;
 	/* release_fn parks its caller while it reports release_block_idx. */
-	bool            release_block_enabled;
-	uint32_t        release_block_idx;
-	bool            release_block_entered;
-	bool            release_block_open;
+	bool release_block_enabled;
+	uint32_t release_block_idx;
+	bool release_block_entered;
+	bool release_block_open;
 };
 
 static void mock_init(mock *m)
@@ -202,9 +201,9 @@ static CAMetalLayer *make_layer(uint32_t w, uint32_t h)
 }
 
 struct slabs {
-	void    *ptr[16];
+	void *ptr[16];
 	uint32_t n;
-	size_t   size;
+	size_t size;
 };
 
 static bool slabs_alloc(slabs *s, uint32_t n, uint32_t w, uint32_t h, uint32_t bpr)
@@ -231,7 +230,7 @@ static void slabs_free(slabs *s)
 }
 
 static void fill_descs(macrdna_wsi_image_desc *d, const slabs *s, uint32_t w, uint32_t h,
-		       uint32_t bpr, uint32_t fmt)
+                       uint32_t bpr, uint32_t fmt)
 {
 	for (uint32_t i = 0; i < s->n; i++) {
 		d[i].cpu_ptr = s->ptr[i];
@@ -283,40 +282,52 @@ static int test_invalid_args(void)
 	macrdna_wsi_image_desc bad[3];
 	auto reset = [&]() { memcpy(bad, d, sizeof(bad)); };
 
-	reset(); bad[1].width = 0;
+	reset();
+	bad[1].width = 0;
 	CHECK(macrdna_wsi_metal_create(layer, bad, 3, fifo, mock_wait, mock_release, &m, &w) ==
 	      -EINVAL);
-	reset(); bad[1].height = 0;
+	reset();
+	bad[1].height = 0;
 	CHECK(macrdna_wsi_metal_create(layer, bad, 3, fifo, mock_wait, mock_release, &m, &w) ==
 	      -EINVAL);
-	reset(); bad[1].bytes_per_row = 0;
+	reset();
+	bad[1].bytes_per_row = 0;
 	CHECK(macrdna_wsi_metal_create(layer, bad, 3, fifo, mock_wait, mock_release, &m, &w) ==
 	      -EINVAL);
-	reset(); bad[0].bytes_per_row = 512; /* < width * 4 */
+	reset();
+	bad[0].bytes_per_row = 512; /* < width * 4 */
 	CHECK(macrdna_wsi_metal_create(layer, bad, 3, fifo, mock_wait, mock_release, &m, &w) ==
 	      -EINVAL);
-	reset(); bad[2].cpu_ptr = (uint8_t *)s.ptr[2] + 4096;
+	reset();
+	bad[2].cpu_ptr = (uint8_t *)s.ptr[2] + 4096;
 	CHECK(macrdna_wsi_metal_create(layer, bad, 3, fifo, mock_wait, mock_release, &m, &w) ==
 	      -EINVAL);
-	reset(); bad[2].cpu_ptr = nullptr;
+	reset();
+	bad[2].cpu_ptr = nullptr;
 	CHECK(macrdna_wsi_metal_create(layer, bad, 3, fifo, mock_wait, mock_release, &m, &w) ==
 	      -EINVAL);
-	reset(); bad[1].map_size = s.size - 4096;
+	reset();
+	bad[1].map_size = s.size - 4096;
 	CHECK(macrdna_wsi_metal_create(layer, bad, 3, fifo, mock_wait, mock_release, &m, &w) ==
 	      -EINVAL);
-	reset(); bad[1].map_size = 0;
+	reset();
+	bad[1].map_size = 0;
 	CHECK(macrdna_wsi_metal_create(layer, bad, 3, fifo, mock_wait, mock_release, &m, &w) ==
 	      -EINVAL);
-	reset(); bad[1].map_size = kPage; /* aligned but < bytes_per_row * height */
+	reset();
+	bad[1].map_size = kPage; /* aligned but < bytes_per_row * height */
 	CHECK(macrdna_wsi_metal_create(layer, bad, 3, fifo, mock_wait, mock_release, &m, &w) ==
 	      -EINVAL);
-	reset(); bad[1].vk_format = 9999;
+	reset();
+	bad[1].vk_format = 9999;
 	CHECK(macrdna_wsi_metal_create(layer, bad, 3, fifo, mock_wait, mock_release, &m, &w) ==
 	      -EINVAL);
-	reset(); bad[0].vk_format = 9999;
+	reset();
+	bad[0].vk_format = 9999;
 	CHECK(macrdna_wsi_metal_create(layer, bad, 3, fifo, mock_wait, mock_release, &m, &w) ==
 	      -EINVAL);
-	reset(); bad[2].width = 128; /* mixed extents */
+	reset();
+	bad[2].width = 128; /* mixed extents */
 	CHECK(macrdna_wsi_metal_create(layer, bad, 3, fifo, mock_wait, mock_release, &m, &w) ==
 	      -EINVAL);
 	CHECK(w == nullptr);
@@ -383,7 +394,7 @@ static int test_fifo_zero_copy(void)
 	mock_init(&m);
 	macrdna_wsi_metal *w = nullptr;
 	CHECK(macrdna_wsi_metal_create(layer, d, 3, MACRDNA_WSI_PRESENT_FIFO, mock_wait,
-				       mock_release, &m, &w) == 0);
+	                               mock_release, &m, &w) == 0);
 
 	macrdna_wsi_stats st;
 	CHECK(macrdna_wsi_metal_get_stats(w, &st) == 0);
@@ -440,7 +451,7 @@ static int test_mailbox_supersede(void)
 
 	macrdna_wsi_metal *w = nullptr;
 	CHECK(macrdna_wsi_metal_create(layer, d, 3, MACRDNA_WSI_PRESENT_MAILBOX, mock_wait,
-				       mock_release, &m, &w) == 0);
+	                               mock_release, &m, &w) == 0);
 	CHECK(layer.displaySyncEnabled == NO);
 
 	CHECK(macrdna_wsi_metal_present(w, 0, 100u) == 0);
@@ -484,7 +495,7 @@ static int test_mailbox_supersede(void)
 }
 
 static int run_mismatch(uint32_t layer_w, uint32_t layer_h, uint32_t img_w, uint32_t img_h,
-			uint32_t fmt, MTLPixelFormat expect_layer_fmt)
+                        uint32_t fmt, MTLPixelFormat expect_layer_fmt)
 {
 	CAMetalLayer *layer = make_layer(layer_w, layer_h);
 	const uint32_t bpr = img_w * 4u;
@@ -497,7 +508,7 @@ static int run_mismatch(uint32_t layer_w, uint32_t layer_h, uint32_t img_w, uint
 	mock_init(&m);
 	macrdna_wsi_metal *w = nullptr;
 	CHECK(macrdna_wsi_metal_create(layer, d, 2, MACRDNA_WSI_PRESENT_IMMEDIATE, mock_wait,
-				       mock_release, &m, &w) == 0);
+	                               mock_release, &m, &w) == 0);
 	CHECK(layer.pixelFormat == expect_layer_fmt);
 	CHECK(layer.displaySyncEnabled == NO);
 
@@ -525,21 +536,21 @@ static int test_render_pass_fallback(void)
 {
 	/* 512x512 source onto a 256x256 layer: scaled draw. */
 	CHECK(run_mismatch(256, 256, 512, 512, MACRDNA_WSI_FMT_B8G8R8A8_UNORM,
-			   MTLPixelFormatBGRA8Unorm) == 0);
+	                   MTLPixelFormatBGRA8Unorm) == 0);
 	/* Same extent but RGBA8 source on a BGRA layer: swizzling draw. */
 	CHECK(run_mismatch(256, 256, 256, 256, MACRDNA_WSI_FMT_R8G8B8A8_UNORM,
-			   MTLPixelFormatBGRA8Unorm) == 0);
+	                   MTLPixelFormatBGRA8Unorm) == 0);
 	CHECK(run_mismatch(256, 256, 256, 256, MACRDNA_WSI_FMT_R8G8B8A8_SRGB,
-			   MTLPixelFormatBGRA8Unorm_sRGB) == 0);
+	                   MTLPixelFormatBGRA8Unorm_sRGB) == 0);
 	return 0;
 }
 
 static int test_other_formats(void)
 {
 	CHECK(run_mismatch(64, 64, 64, 64, MACRDNA_WSI_FMT_B8G8R8A8_SRGB,
-			   MTLPixelFormatBGRA8Unorm_sRGB) == 0);
+	                   MTLPixelFormatBGRA8Unorm_sRGB) == 0);
 	CHECK(run_mismatch(64, 64, 64, 64, MACRDNA_WSI_FMT_A2B10G10R10_UNORM,
-			   MTLPixelFormatRGB10A2Unorm) == 0);
+	                   MTLPixelFormatRGB10A2Unorm) == 0);
 	return 0;
 }
 
@@ -588,7 +599,7 @@ static int test_rapid_teardown(void)
 		mock_init(&m);
 		macrdna_wsi_metal *w = nullptr;
 		CHECK(macrdna_wsi_metal_create(layer, d, 3, mode, mock_wait, mock_release, &m,
-					       &w) == 0);
+		                               &w) == 0);
 		/* In MAILBOX mode only the newest frame survives; others are dropped. */
 		for (uint32_t i = 0; i < 3; i++)
 			CHECK(macrdna_wsi_metal_present(w, i, 50u + i) == 0);
@@ -619,7 +630,7 @@ static int test_rapid_teardown(void)
 		m.block_token = 1u;
 		macrdna_wsi_metal *w = nullptr;
 		CHECK(macrdna_wsi_metal_create(layer, d, 3, MACRDNA_WSI_PRESENT_FIFO, mock_wait,
-					       mock_release, &m, &w) == 0);
+		                               mock_release, &m, &w) == 0);
 		CHECK(macrdna_wsi_metal_present(w, 0, 1u) == 0);
 		CHECK(wait_blocked(&m));
 		CHECK(macrdna_wsi_metal_present(w, 1, 2u) == 0);
@@ -641,13 +652,13 @@ static int test_texture_dimension_cap(void)
 	const uint32_t cap = 16384u;
 	struct shape {
 		uint32_t w, h, bpr;
-		bool     valid;
+		bool valid;
 	};
 	const shape shapes[] = {
-		{ cap + 1u, 1u, 65792u, false },
-		{ 1u, cap + 1u, 256u, false },
-		{ cap, 1u, cap * 4u, true },
-		{ 1u, cap, 256u, true },
+		{cap + 1u, 1u, 65792u, false},
+		{1u, cap + 1u, 256u, false},
+		{cap, 1u, cap * 4u, true},
+		{1u, cap, 256u, true},
 	};
 
 	CAMetalLayer *layer = make_layer(256, 256);
@@ -662,7 +673,7 @@ static int test_texture_dimension_cap(void)
 
 		macrdna_wsi_metal *w = nullptr;
 		const int rc = macrdna_wsi_metal_create(layer, d, 2, MACRDNA_WSI_PRESENT_FIFO,
-							mock_wait, mock_release, &m, &w);
+		                                        mock_wait, mock_release, &m, &w);
 		if (sh.valid) {
 			CHECK(rc == 0);
 			CHECK(w != nullptr);
@@ -683,12 +694,12 @@ static int test_texture_dimension_cap(void)
 
 struct present_job {
 	macrdna_wsi_metal *w = nullptr;
-	uint32_t           idx = 0;
-	uint64_t           token = 0;
-	pthread_t          th{};
-	std::atomic<bool>  started{false};
-	std::atomic<bool>  done{false};
-	int                rc = 0;
+	uint32_t idx = 0;
+	uint64_t token = 0;
+	pthread_t th{};
+	std::atomic<bool> started{false};
+	std::atomic<bool> done{false};
+	int rc = 0;
 };
 
 static void *present_job_main(void *arg)
@@ -702,8 +713,8 @@ static void *present_job_main(void *arg)
 
 struct destroy_job {
 	macrdna_wsi_metal *w = nullptr;
-	pthread_t          th{};
-	std::atomic<bool>  done{false};
+	pthread_t th{};
+	std::atomic<bool> done{false};
 };
 
 static void *destroy_job_main(void *arg)
@@ -717,15 +728,15 @@ static void *destroy_job_main(void *arg)
 }
 
 struct create_job {
-	CAMetalLayer                 *layer = nullptr;
+	CAMetalLayer *layer = nullptr;
 	const macrdna_wsi_image_desc *descs = nullptr;
-	uint32_t                      count = 0;
-	uint32_t                      mode = 0;
-	mock                         *m = nullptr;
-	macrdna_wsi_metal            *w = nullptr;
-	int                           rc = -1;
-	pthread_t                     th{};
-	std::atomic<bool>             done{false};
+	uint32_t count = 0;
+	uint32_t mode = 0;
+	mock *m = nullptr;
+	macrdna_wsi_metal *w = nullptr;
+	int rc = -1;
+	pthread_t th{};
+	std::atomic<bool> done{false};
 };
 
 static void *create_job_main(void *arg)
@@ -733,7 +744,7 @@ static void *create_job_main(void *arg)
 	auto *j = static_cast<create_job *>(arg);
 	@autoreleasepool {
 		j->rc = macrdna_wsi_metal_create(j->layer, j->descs, j->count, j->mode, mock_wait,
-						 mock_release, j->m, &j->w);
+		                                 mock_release, j->m, &j->w);
 	}
 	j->done.store(true, std::memory_order_release);
 	return nullptr;
@@ -756,7 +767,7 @@ static bool thread_is_parked(pthread_t th)
 	mach_msg_type_number_t n = THREAD_BASIC_INFO_COUNT;
 
 	if (thread_info(pthread_mach_thread_np(th), THREAD_BASIC_INFO,
-			reinterpret_cast<thread_info_t>(&info), &n) != KERN_SUCCESS)
+	                reinterpret_cast<thread_info_t>(&info), &n) != KERN_SUCCESS)
 		return false;
 	return info.run_state == TH_STATE_WAITING;
 }
@@ -789,7 +800,7 @@ static int test_destroy_drains_blocked_producers(void)
 	m.block_token = 1u;
 	macrdna_wsi_metal *w = nullptr;
 	CHECK(macrdna_wsi_metal_create(layer, d, 2, MACRDNA_WSI_PRESENT_FIFO, mock_wait,
-				       mock_release, &m, &w) == 0);
+	                               mock_release, &m, &w) == 0);
 
 	/* Park the worker in its fence wait and fill the queue: later producers block. */
 	CHECK(macrdna_wsi_metal_present(w, 0, 1u) == 0);
@@ -857,7 +868,7 @@ static int test_destroy_waits_for_mailbox_drop_release(void)
 	m.release_block_idx = 1u;
 	macrdna_wsi_metal *w = nullptr;
 	CHECK(macrdna_wsi_metal_create(layer, d, 3, MACRDNA_WSI_PRESENT_MAILBOX, mock_wait,
-				       mock_release, &m, &w) == 0);
+	                               mock_release, &m, &w) == 0);
 
 	CHECK(macrdna_wsi_metal_present(w, 0, 100u) == 0);
 	CHECK(wait_blocked(&m)); /* worker parked in the fence wait with frame 0 */
@@ -908,7 +919,7 @@ static int run_replace_on_same_layer(bool destroy_old_first)
 
 	macrdna_wsi_metal *old_w = nullptr;
 	CHECK(macrdna_wsi_metal_create(layer, da, 3, MACRDNA_WSI_PRESENT_FIFO, mock_wait,
-				       mock_release, &m_old, &old_w) == 0);
+	                               mock_release, &m_old, &old_w) == 0);
 	CHECK(layer.pixelFormat == MTLPixelFormatBGRA8Unorm);
 	CHECK(layer.displaySyncEnabled == YES);
 
@@ -1043,10 +1054,10 @@ static int test_failed_create_keeps_layer_and_presenter(void)
 	mock_init(&m_failed);
 	macrdna_wsi_metal *live = nullptr, *failed = nullptr;
 	CHECK(macrdna_wsi_metal_create(layer, dg, 2, MACRDNA_WSI_PRESENT_FIFO, mock_wait,
-				       mock_release, &m_live, &live) == 0);
+	                               mock_release, &m_live, &live) == 0);
 
 	CHECK(macrdna_wsi_metal_create(layer, db, 2, MACRDNA_WSI_PRESENT_IMMEDIATE, mock_wait,
-				       mock_release, &m_failed, &failed) == -EINVAL);
+	                               mock_release, &m_failed, &failed) == -EINVAL);
 	CHECK(failed == nullptr);
 	CHECK(layer.pixelFormat == MTLPixelFormatBGRA8Unorm);
 	CHECK(layer.displaySyncEnabled == YES);
@@ -1083,7 +1094,7 @@ static int test_recreate_after_destroy_on_same_layer(void)
 		mock_init(&m);
 		macrdna_wsi_metal *w = nullptr;
 		CHECK(macrdna_wsi_metal_create(layer, d, 2, MACRDNA_WSI_PRESENT_FIFO, mock_wait,
-					       mock_release, &m, &w) == 0);
+		                               mock_release, &m, &w) == 0);
 		CHECK(macrdna_wsi_metal_present(w, 0, 1u + round) == 0);
 		CHECK(wait_released(&m, 1));
 		macrdna_wsi_metal_destroy(w);
@@ -1113,9 +1124,9 @@ static int test_other_layers_keep_their_presenters(void)
 	mock_init(&m_b);
 	macrdna_wsi_metal *a = nullptr, *b = nullptr;
 	CHECK(macrdna_wsi_metal_create(layer_a, da, 2, MACRDNA_WSI_PRESENT_FIFO, mock_wait,
-				       mock_release, &m_a, &a) == 0);
+	                               mock_release, &m_a, &a) == 0);
 	CHECK(macrdna_wsi_metal_create(layer_b, db, 2, MACRDNA_WSI_PRESENT_IMMEDIATE, mock_wait,
-				       mock_release, &m_b, &b) == 0);
+	                               mock_release, &m_b, &b) == 0);
 
 	CHECK(layer_a.pixelFormat == MTLPixelFormatBGRA8Unorm);
 	CHECK(layer_a.displaySyncEnabled == YES);
@@ -1185,7 +1196,7 @@ static int test_wsi_shm_publish_and_ring(void)
 	mock_init(&m);
 	macrdna_wsi_metal *w = nullptr;
 	CHECK(macrdna_wsi_metal_create(layer, d, 3, MACRDNA_WSI_PRESENT_FIFO, mock_wait,
-				       mock_release, &m, &w) == 0);
+	                               mock_release, &m, &w) == 0);
 
 	const macrdna_wsi_shm_stats *shm = open_wsi_shm();
 	CHECK(shm != nullptr);
@@ -1257,7 +1268,7 @@ static int test_wsi_shm_multilayer_refcount_and_disable(void)
 	macrdna_wsi_metal *b = nullptr;
 
 	CHECK(macrdna_wsi_metal_create(layer_a, da, 2, MACRDNA_WSI_PRESENT_FIFO, mock_wait,
-				       mock_release, &ma, &a) == 0);
+	                               mock_release, &ma, &a) == 0);
 	const macrdna_wsi_shm_stats *shm = open_wsi_shm();
 	CHECK(shm != nullptr);
 	const uint32_t gen_a = __atomic_load_n(&shm->generation, __ATOMIC_ACQUIRE);
@@ -1269,7 +1280,7 @@ static int test_wsi_shm_multilayer_refcount_and_disable(void)
 	CHECK(__atomic_load_n(&shm->frames_presented, __ATOMIC_ACQUIRE) == 1u);
 
 	CHECK(macrdna_wsi_metal_create(layer_b, db, 2, MACRDNA_WSI_PRESENT_IMMEDIATE, mock_wait,
-				       mock_release, &mb, &b) == 0);
+	                               mock_release, &mb, &b) == 0);
 	CHECK(__atomic_load_n(&shm->generation, __ATOMIC_ACQUIRE) == gen_a + 2u);
 	CHECK(shm->width == 128u && shm->height == 64u);
 	CHECK(shm->present_mode == MACRDNA_WSI_PRESENT_IMMEDIATE);
@@ -1298,7 +1309,7 @@ static int test_wsi_shm_multilayer_refcount_and_disable(void)
 	CHECK(setenv("MACRDNA_WSI_STATS_SHM", "0", 1) == 0);
 	macrdna_wsi_metal *c = nullptr;
 	int rc = macrdna_wsi_metal_create(layer_a, da, 2, MACRDNA_WSI_PRESENT_FIFO, mock_wait,
-					  mock_release, &ma, &c);
+	                                  mock_release, &ma, &c);
 	unsetenv("MACRDNA_WSI_STATS_SHM");
 	CHECK(rc == 0);
 	CHECK(!wsi_shm_exists());
@@ -1344,7 +1355,7 @@ static int test_wsi_shm_replaces_stale_object(void)
 	mock_init(&m);
 	macrdna_wsi_metal *w = nullptr;
 	CHECK(macrdna_wsi_metal_create(layer, d, 2, MACRDNA_WSI_PRESENT_FIFO, mock_wait,
-				       mock_release, &m, &w) == 0);
+	                               mock_release, &m, &w) == 0);
 
 	int fd = shm_open(name, O_RDONLY, 0);
 	CHECK(fd >= 0);
@@ -1388,7 +1399,7 @@ static int test_wsi_shm_mailbox_drop(void)
 	m.block_token = 1u;
 	macrdna_wsi_metal *w = nullptr;
 	CHECK(macrdna_wsi_metal_create(layer, d, 3, MACRDNA_WSI_PRESENT_MAILBOX, mock_wait,
-				       mock_release, &m, &w) == 0);
+	                               mock_release, &m, &w) == 0);
 	const macrdna_wsi_shm_stats *shm = open_wsi_shm();
 	CHECK(shm != nullptr);
 
@@ -1414,17 +1425,17 @@ static int test_wsi_shm_mailbox_drop(void)
 
 static const char *g_filter;
 
-#define RUN(fn)                                                         \
-	do {                                                            \
-		if (g_filter && !strstr(#fn, g_filter))                 \
-			break;                                          \
-		@autoreleasepool {                                      \
-			if (fn() != 0) {                                \
-				fprintf(stderr, "FAILED: %s\n", #fn);   \
-				return 1;                               \
-			}                                               \
-		}                                                       \
-		printf("PASS %s\n", #fn);                               \
+#define RUN(fn)                                                                                    \
+	do {                                                                                       \
+		if (g_filter && !strstr(#fn, g_filter))                                            \
+			break;                                                                     \
+		@autoreleasepool {                                                                 \
+			if (fn() != 0) {                                                           \
+				fprintf(stderr, "FAILED: %s\n", #fn);                              \
+				return 1;                                                          \
+			}                                                                          \
+		}                                                                                  \
+		printf("PASS %s\n", #fn);                                                          \
 	} while (0)
 
 int main(int argc, char **argv)

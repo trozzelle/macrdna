@@ -48,7 +48,7 @@ struct fixed_map_rec {
 
 struct client_session {
 	struct macrdna_client *cli;
-	unsigned int           refs;
+	unsigned int refs;
 };
 
 static pthread_mutex_t       g_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -57,17 +57,17 @@ static char                  g_mlg_bar_ctx;
 
 static pthread_mutex_t      g_fixed_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct fixed_map_rec *g_fixed_maps = NULL;
-static int                  *g_open_dev_fds = NULL;
-static size_t               g_open_dev_fd_count = 0;
-static size_t               g_open_dev_fd_cap = 0;
-static atomic_int           g_latched_err = 0;
+static int *g_open_dev_fds = NULL;
+static size_t g_open_dev_fd_count = 0;
+static size_t g_open_dev_fd_cap = 0;
+static atomic_int g_latched_err = 0;
 
 /* Bound concurrent daemon async calls per client to MLG_LX_MAX_ASYNC, matching
  * mlg_transport_iokit.c's slot gate so high-thread-count apps (e.g. DXVK with
  * 36 compiler threads) queue cleanly instead of receiving -EAGAIN. */
-static pthread_mutex_t      g_slots_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t       g_slots_free = PTHREAD_COND_INITIALIZER;
-static unsigned int         g_slots_used = 0;
+static pthread_mutex_t g_slots_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_slots_free = PTHREAD_COND_INITIALIZER;
+static unsigned int g_slots_used = 0;
 
 static void async_slot_take(void)
 {
@@ -87,9 +87,8 @@ static void async_slot_put(void)
 	pthread_mutex_unlock(&g_slots_lock);
 }
 
-static int32_t client_call_async_slot(struct macrdna_client *cli, uint32_t op,
-				      const void *req, uint32_t req_len,
-				      void *resp, uint32_t resp_cap)
+static int32_t client_call_async_slot(struct macrdna_client *cli, uint32_t op, const void *req,
+                                      uint32_t req_len, void *resp, uint32_t resp_cap)
 {
 	async_slot_take();
 	int32_t r = macrdna_client_call(cli, op, req, req_len, resp, resp_cap);
@@ -98,8 +97,8 @@ static int32_t client_call_async_slot(struct macrdna_client *cli, uint32_t op,
 }
 
 static int32_t client_call_ex_async_slot(struct macrdna_client *cli,
-					 const struct macrdna_rpc_req *rpc,
-					 struct macrdna_rpc_reply *rep)
+                                         const struct macrdna_rpc_req *rpc,
+                                         struct macrdna_rpc_reply *rep)
 {
 	async_slot_take();
 	int32_t r = macrdna_client_call_ex(cli, rpc, rep);
@@ -114,9 +113,8 @@ static void latch_client_err(const struct client_session *sess, int err)
 	pthread_mutex_lock(&g_lock);
 	if (sess == g_session) {
 		int expected = 0;
-		(void)atomic_compare_exchange_strong_explicit(&g_latched_err, &expected, err,
-		                                              memory_order_acq_rel,
-		                                              memory_order_acquire);
+		(void)atomic_compare_exchange_strong_explicit(
+			&g_latched_err, &expected, err, memory_order_acq_rel, memory_order_acquire);
 	}
 	pthread_mutex_unlock(&g_lock);
 }
@@ -264,8 +262,8 @@ static int bar_rw_rpc(void *ctx, uint32_t bar, uint64_t offset,
 /* ------------------------------------------------------------------------- */
 
 static int macrdna_mmap_with_cli(struct macrdna_client *cli, void *fixed_target, int fd,
-				 uint64_t offset, uint64_t length, uint32_t linux_prot,
-				 uint32_t linux_flags, void **addr_out, uint64_t *handle_out)
+                                 uint64_t offset, uint64_t length, uint32_t linux_prot,
+                                 uint32_t linux_flags, void **addr_out, uint64_t *handle_out)
 {
 
 	struct macrdna_lx_mmap_req req = {
@@ -312,7 +310,7 @@ static int macrdna_mmap_with_cli(struct macrdna_client *cli, void *fixed_target,
 	 * address space is reserved and hand the driver's mapping back. */
 	if (resp.backing == MACRDNA_RANGE_BAR) {
 		free(rep.part0);
-		struct macrdna_lx_munmap_req un = { .handle = resp.handle };
+		struct macrdna_lx_munmap_req un = {.handle = resp.handle};
 		(void)client_call_async_slot(cli, MACRDNA_OP_LX_MUNMAP, &un, sizeof(un), NULL, 0);
 		return -MACRDNA_LX_EOPNOTSUPP;
 	}
@@ -342,7 +340,7 @@ static int macrdna_mmap_with_cli(struct macrdna_client *cli, void *fixed_target,
 		void *base = MAP_FAILED;
 		if (fixed_target) {
 			base = mmap(fixed_target, (size_t)length, PROT_NONE,
-				    MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
+			            MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
 		} else {
 			/* Page aligned like every other unplaced client mapping. */
 			void *va = NULL;
@@ -394,7 +392,7 @@ static int macrdna_mmap_with_cli(struct macrdna_client *cli, void *fixed_target,
 	r = macrdna_client_call(cli, MACRDNA_OP_LX_MMAP_COMMIT, &commit, sizeof(commit), NULL, 0);
 	if (r != 0) {
 		macrdna_bar_trap_unregister(resp.handle, &g_mlg_bar_ctx, NULL, NULL);
-		struct macrdna_lx_munmap_req un = { .handle = resp.handle };
+		struct macrdna_lx_munmap_req un = {.handle = resp.handle};
 		(void)client_call_async_slot(cli, MACRDNA_OP_LX_MUNMAP, &un, sizeof(un), NULL, 0);
 		if (fixed_target != NULL) {
 			(void)mmap(mapped, (size_t)length, PROT_NONE,
@@ -411,15 +409,15 @@ static int macrdna_mmap_with_cli(struct macrdna_client *cli, void *fixed_target,
 }
 
 static int macrdna_mmap_impl(void *fixed_target, int fd, uint64_t offset, uint64_t length,
-			    uint32_t linux_prot, uint32_t linux_flags,
-			    void **addr_out, uint64_t *handle_out)
+                             uint32_t linux_prot, uint32_t linux_flags, void **addr_out,
+                             uint64_t *handle_out)
 {
 	int err = 0;
 	struct client_session *sess = acquire_client(&err);
 	if (!sess)
 		return err;
-	int r = macrdna_mmap_with_cli(sess->cli, fixed_target, fd, offset, length,
-				      linux_prot, linux_flags, addr_out, handle_out);
+	int r = macrdna_mmap_with_cli(sess->cli, fixed_target, fd, offset, length, linux_prot,
+	                              linux_flags, addr_out, handle_out);
 	release_client(sess);
 	return r;
 }
@@ -438,8 +436,8 @@ static int macrdna_open(void *ctx, uint32_t dev, uint32_t linux_flags)
 
 	struct macrdna_lx_open_req req = { .dev = dev, .linux_flags = linux_flags };
 	struct macrdna_lx_open_resp resp = {0};
-	int32_t r = client_call_async_slot(sess->cli, MACRDNA_OP_LX_OPEN,
-					   &req, sizeof(req), &resp, sizeof(resp));
+	int32_t r = client_call_async_slot(sess->cli, MACRDNA_OP_LX_OPEN, &req, sizeof(req), &resp,
+	                                   sizeof(resp));
 	if (r < 0) {
 		release_client(sess);
 		return r;
@@ -451,9 +449,9 @@ static int macrdna_open(void *ctx, uint32_t dev, uint32_t linux_flags)
 			added = open_dev_fd_add_locked(resp.fd);
 		pthread_mutex_unlock(&g_lock);
 		if (!added) {
-			struct macrdna_lx_close_req creq = { .fd = resp.fd, .reserved = 0 };
-			(void)client_call_async_slot(sess->cli, MACRDNA_OP_LX_CLOSE,
-						     &creq, sizeof(creq), NULL, 0);
+			struct macrdna_lx_close_req creq = {.fd = resp.fd, .reserved = 0};
+			(void)client_call_async_slot(sess->cli, MACRDNA_OP_LX_CLOSE, &creq,
+			                             sizeof(creq), NULL, 0);
 			release_client(sess);
 			return -MACRDNA_LX_ENOMEM;
 		}
@@ -469,8 +467,9 @@ static int macrdna_close(void *ctx, int fd)
 
 	int r = -MACRDNA_LX_ENODEV;
 	if (sess && !macrdna_client_is_gone(sess->cli)) {
-		struct macrdna_lx_close_req req = { .fd = fd, .reserved = 0 };
-		r = client_call_async_slot(sess->cli, MACRDNA_OP_LX_CLOSE, &req, sizeof(req), NULL, 0);
+		struct macrdna_lx_close_req req = {.fd = fd, .reserved = 0};
+		r = client_call_async_slot(sess->cli, MACRDNA_OP_LX_CLOSE, &req, sizeof(req), NULL,
+		                           0);
 	}
 	release_client(sess);
 
@@ -522,7 +521,7 @@ static int macrdna_ioctl(void *ctx, int fd, uint32_t cmd, const void *frame, siz
 	 * ioctls (e.g. DRM_IOCTL_SYNCOBJ_SIGNAL) run inline via rt_lx_ioctl_nosleep
 	 * and must bypass the slot gate so saturated waiters cannot deadlock a signaler. */
 	int32_t r = async ? client_call_ex_async_slot(sess->cli, &rpc, &rep)
-			  : macrdna_client_call_ex(sess->cli, &rpc, &rep);
+	                  : macrdna_client_call_ex(sess->cli, &rpc, &rep);
 	if (r != 0) {
 		if (macrdna_client_is_gone(sess->cli) || r == -MACRDNA_LX_ENODEV ||
 		    r == -MACRDNA_LX_ECONNRESET || r == -MACRDNA_LX_EPROTO ||
@@ -711,8 +710,9 @@ static int macrdna_munmap(void *ctx, uint64_t handle, void *addr, uint64_t lengt
 	if (!sess) {
 		r = err;
 	} else {
-		struct macrdna_lx_munmap_req req = { .handle = handle };
-		r = client_call_async_slot(sess->cli, MACRDNA_OP_LX_MUNMAP, &req, sizeof(req), NULL, 0);
+		struct macrdna_lx_munmap_req req = {.handle = handle};
+		r = client_call_async_slot(sess->cli, MACRDNA_OP_LX_MUNMAP, &req, sizeof(req), NULL,
+		                           0);
 		if (r != 0 && !macrdna_client_is_gone(sess->cli))
 			keep_va_reserved = true;
 		release_client(sess);
@@ -736,8 +736,8 @@ static int macrdna_identity(void *ctx, struct mlg_pci_identity *out)
 		return err;
 
 	struct macrdna_lx_identity_resp resp = {0};
-	int32_t r = macrdna_client_call(sess->cli, MACRDNA_OP_LX_IDENTITY,
-					NULL, 0, &resp, sizeof(resp));
+	int32_t r = macrdna_client_call(sess->cli, MACRDNA_OP_LX_IDENTITY, NULL, 0, &resp,
+	                                sizeof(resp));
 	release_client(sess);
 	if (r != 0)
 		return r;
@@ -766,7 +766,7 @@ static int macrdna_gone(void *ctx)
 }
 
 static int macrdna_scanout(void *ctx, const struct mlg_lx_scanout *req,
-			   struct mlg_lx_scanout_state *state, int64_t *result)
+                           struct mlg_lx_scanout_state *state, int64_t *result)
 {
 	(void)ctx;
 	if (!req || !state || !result)
@@ -783,9 +783,8 @@ static int macrdna_scanout(void *ctx, const struct mlg_lx_scanout *req,
 	struct macrdna_lx_scanout_resp wresp;
 	memset(&wresp, 0, sizeof(wresp));
 	_Static_assert(sizeof(wresp.state) == sizeof(*state), "scanout state layout mismatch");
-	int32_t r = macrdna_client_call(sess->cli, MACRDNA_OP_LX_SCANOUT,
-					&wreq, (uint32_t)sizeof(wreq),
-					&wresp, (uint32_t)sizeof(wresp));
+	int32_t r = macrdna_client_call(sess->cli, MACRDNA_OP_LX_SCANOUT, &wreq,
+	                                (uint32_t)sizeof(wreq), &wresp, (uint32_t)sizeof(wresp));
 	release_client(sess);
 	if (r != 0)
 		return r;
@@ -842,9 +841,9 @@ static void release_fixed_maps_in_range(uintptr_t start, uintptr_t end)
 			detached = cur->next;
 			macrdna_bar_trap_unregister(cur->handle, &g_mlg_bar_ctx, NULL, NULL);
 			if (sess) {
-				struct macrdna_lx_munmap_req req = { .handle = cur->handle };
-				(void)client_call_async_slot(sess->cli, MACRDNA_OP_LX_MUNMAP,
-							     &req, sizeof(req), NULL, 0);
+				struct macrdna_lx_munmap_req req = {.handle = cur->handle};
+				(void)client_call_async_slot(sess->cli, MACRDNA_OP_LX_MUNMAP, &req,
+				                             sizeof(req), NULL, 0);
 			}
 			free(cur);
 		}
@@ -927,12 +926,12 @@ void *macrdna_mlg_mmap(void *addr, size_t length, int prot, int flags, int fd, o
 			struct client_session *sess = acquire_client(&cerr);
 			if (sess) {
 				struct macrdna_lx_munmap_req un = { .handle = handle };
-				(void)client_call_async_slot(sess->cli, MACRDNA_OP_LX_MUNMAP,
-							     &un, sizeof(un), NULL, 0);
+				(void)client_call_async_slot(sess->cli, MACRDNA_OP_LX_MUNMAP, &un,
+				                             sizeof(un), NULL, 0);
 				release_client(sess);
 			}
 			(void)mmap(mapped, (size_t)span, PROT_NONE,
-				   MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
+			           MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
 		} else {
 			(void)macrdna_munmap(NULL, handle, mapped, span);
 		}
@@ -1026,7 +1025,7 @@ int macrdna_mlg_munmap(void *addr, size_t length)
 			if (sess) {
 				struct macrdna_lx_munmap_req req = { .handle = cur->handle };
 				int32_t r = client_call_async_slot(sess->cli, MACRDNA_OP_LX_MUNMAP,
-								   &req, sizeof(req), NULL, 0);
+				                                   &req, sizeof(req), NULL, 0);
 				if (r != 0 && !macrdna_client_is_gone(sess->cli))
 					keep_va_reserved = true;
 				if (!err)
@@ -1067,7 +1066,7 @@ static uint64_t monotonic_ns(void)
 
 static void sync_destroy(int dev, uint32_t handle)
 {
-	struct drm_syncobj_destroy ds = { .handle = handle };
+	struct drm_syncobj_destroy ds = {.handle = handle};
 	(void)mlg_ioctl(dev, DRM_IOCTL_SYNCOBJ_DESTROY, &ds);
 }
 
@@ -1113,10 +1112,10 @@ static int emulate_sync_file_info(int sync_fd, struct sync_file_info *info)
 	}
 
 	struct drm_syncobj_wait w = {
-		.handles       = (uintptr_t)&handle,
-		.timeout_nsec  = 0,
+		.handles = (uintptr_t)&handle,
+		.timeout_nsec = 0,
 		.count_handles = 1,
-		.flags         = DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL,
+		.flags = DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL,
 	};
 	int r = mlg_ioctl(dev, DRM_IOCTL_SYNCOBJ_WAIT, &w);
 	int wait_err = (r == 0) ? 0 : errno;
@@ -1179,9 +1178,9 @@ int macrdna_mlg_ioctl_noreply(int fd, uint32_t cmd, const void *frame, size_t fr
 #define SYNC_WATCH_RETRY_NS (2L * 1000000L)
 
 struct sync_watch {
-	uint32_t handle;        /* syncobj on the shared watch device */
-	int      wake_write_fd; /* the reader's pipe, owned by the watch until it ends */
-	uint64_t deadline_ns;   /* CLOCK_MONOTONIC; UINT64_MAX never expires */
+	uint32_t handle;      /* syncobj on the shared watch device */
+	int wake_write_fd;    /* the reader's pipe, owned by the watch until it ends */
+	uint64_t deadline_ns; /* CLOCK_MONOTONIC; UINT64_MAX never expires */
 };
 
 /* All armed watches share one render-node descriptor and one thread, started
@@ -1190,16 +1189,16 @@ struct sync_watch {
  * the application's slots; this takes one, however many watches are armed.
  * Only the watcher removes a watch; registrations append. */
 static struct {
-	pthread_mutex_t    lock;
-	pthread_cond_t     armed;   /* a watch was added */
-	int                dev;     /* the shared descriptor, -1 until first used */
-	bool               started; /* the watcher thread exists */
+	pthread_mutex_t lock;
+	pthread_cond_t armed; /* a watch was added */
+	int dev;              /* the shared descriptor, -1 until first used */
+	bool started;         /* the watcher thread exists */
 	struct sync_watch *watch;
-	size_t             count, cap;
+	size_t count, cap;
 } g_sync = {
-	.lock  = PTHREAD_MUTEX_INITIALIZER,
+	.lock = PTHREAD_MUTEX_INITIALIZER,
 	.armed = PTHREAD_COND_INITIALIZER,
-	.dev   = -1,
+	.dev = -1,
 };
 
 /* g_sync.lock held. End watch i and remove it: the reader gets a wake byte if
@@ -1208,7 +1207,7 @@ static void sync_watch_end(size_t i, bool signaled)
 {
 	const struct sync_watch w = g_sync.watch[i];
 	memmove(&g_sync.watch[i], &g_sync.watch[i + 1],
-		(g_sync.count - i - 1) * sizeof(g_sync.watch[0]));
+	        (g_sync.count - i - 1) * sizeof(g_sync.watch[0]));
 	g_sync.count--;
 
 	if (signaled) {
@@ -1216,7 +1215,8 @@ static void sync_watch_end(size_t i, bool signaled)
 		ssize_t n;
 		do {
 			n = write(w.wake_write_fd, &byte, 1);
-		} while (n < 0 && errno == EINTR); /* EPIPE: the reader just left, nothing to wake */
+		} while (n < 0 &&
+		         errno == EINTR); /* EPIPE: the reader just left, nothing to wake */
 	}
 	(void)close(w.wake_write_fd);
 	sync_destroy(g_sync.dev, w.handle);
@@ -1227,7 +1227,7 @@ static void sync_watch_end(size_t i, bool signaled)
 static void sync_watch_reap_readers(void)
 {
 	for (size_t i = 0; i < g_sync.count;) {
-		struct pollfd p = { .fd = g_sync.watch[i].wake_write_fd, .events = POLLOUT };
+		struct pollfd p = {.fd = g_sync.watch[i].wake_write_fd, .events = POLLOUT};
 		if (poll(&p, 1, 0) > 0 && (p.revents & (POLLHUP | POLLERR)))
 			sync_watch_end(i, false);
 		else
@@ -1251,8 +1251,8 @@ static void sync_watch_expire(uint64_t now)
 static int sync_poll(int dev, uint32_t handle)
 {
 	struct drm_syncobj_wait one = {
-		.handles       = (uintptr_t)&handle,
-		.timeout_nsec  = 0,
+		.handles = (uintptr_t)&handle,
+		.timeout_nsec = 0,
 		.count_handles = 1,
 	};
 	for (;;) {
@@ -1284,7 +1284,7 @@ static void sync_wait_failed(void)
 {
 	sync_watch_settle(monotonic_ns());
 	pthread_mutex_unlock(&g_sync.lock);
-	(void)nanosleep(&(struct timespec){ .tv_nsec = SYNC_WATCH_RETRY_NS }, NULL);
+	(void)nanosleep(&(struct timespec){.tv_nsec = SYNC_WATCH_RETRY_NS}, NULL);
 	pthread_mutex_lock(&g_sync.lock);
 }
 
@@ -1292,7 +1292,7 @@ static void *sync_watch_thread(void *unused)
 {
 	(void)unused;
 	uint32_t *handles = NULL; /* the armed syncobjs, copied for one wait */
-	size_t    room    = 0;
+	size_t room = 0;
 
 	pthread_mutex_lock(&g_sync.lock);
 	for (;;) {
@@ -1310,26 +1310,26 @@ static void *sync_watch_thread(void *unused)
 				continue;
 			}
 			handles = grown;
-			room    = g_sync.cap;
+			room = g_sync.cap;
 		}
 
-		const int    dev   = g_sync.dev;
-		const size_t n     = g_sync.count;
-		uint64_t     until = monotonic_ns() + SYNC_WATCH_SLICE_NS;
+		const int dev = g_sync.dev;
+		const size_t n = g_sync.count;
+		uint64_t until = monotonic_ns() + SYNC_WATCH_SLICE_NS;
 		for (size_t i = 0; i < n; i++) {
 			handles[i] = g_sync.watch[i].handle;
 			if (g_sync.watch[i].deadline_ns < until)
 				until = g_sync.watch[i].deadline_ns;
 		}
 		struct drm_syncobj_wait w = {
-			.handles       = (uintptr_t)handles,
-			.timeout_nsec  = (int64_t)until,
+			.handles = (uintptr_t)handles,
+			.timeout_nsec = (int64_t)until,
 			.count_handles = (uint32_t)n,
-			.flags         = 0, /* return when any one signals */
+			.flags = 0, /* return when any one signals */
 		};
 
 		pthread_mutex_unlock(&g_sync.lock);
-		int r   = mlg_ioctl(dev, DRM_IOCTL_SYNCOBJ_WAIT, &w);
+		int r = mlg_ioctl(dev, DRM_IOCTL_SYNCOBJ_WAIT, &w);
 		int err = (r == 0) ? 0 : errno;
 		pthread_mutex_lock(&g_sync.lock);
 
@@ -1352,7 +1352,7 @@ static bool sync_watch_grow(void)
 	if (!grown)
 		return false;
 	g_sync.watch = grown;
-	g_sync.cap   = cap;
+	g_sync.cap = cap;
 	return true;
 }
 
@@ -1373,7 +1373,7 @@ static int sync_watch_arm(int sync_fd, struct sync_watch *w)
 		err = ENOMEM;
 	} else if (!g_sync.started) {
 		pthread_attr_t attr;
-		pthread_t      th;
+		pthread_t th;
 		pthread_attr_init(&attr);
 		pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
 		err = pthread_create(&th, &attr, sync_watch_thread, NULL);
@@ -1404,10 +1404,10 @@ int macrdna_mlg_sync_file_watch(int driver_sync_fd, int wake_write_fd, uint64_t 
 	const uint64_t now = monotonic_ns();
 	struct sync_watch w = {
 		.wake_write_fd = wake_write_fd,
-		.deadline_ns   = (timeout_ns >= UINT64_MAX - now) ? UINT64_MAX : now + timeout_ns,
+		.deadline_ns = (timeout_ns >= UINT64_MAX - now) ? UINT64_MAX : now + timeout_ns,
 	};
 	pthread_mutex_lock(&g_sync.lock);
-	int rc    = sync_watch_arm(driver_sync_fd, &w);
+	int rc = sync_watch_arm(driver_sync_fd, &w);
 	int saved = errno;
 	pthread_mutex_unlock(&g_sync.lock);
 	errno = saved;

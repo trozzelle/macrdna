@@ -1742,13 +1742,13 @@ int32_t macrdna_client_reserve_va(size_t length, void **base_out)
 	if (keep > SIZE_MAX - MACRDNA_CLIENT_PAGE_SIZE)
 		return -MACRDNA_LX_ENOMEM;
 
-	void *raw = mmap(NULL, keep + MACRDNA_CLIENT_PAGE_SIZE, PROT_NONE,
-			 MAP_PRIVATE | MAP_ANON, -1, 0);
+	void *raw = mmap(NULL, keep + MACRDNA_CLIENT_PAGE_SIZE, PROT_NONE, MAP_PRIVATE | MAP_ANON,
+	                 -1, 0);
 	if (raw == MAP_FAILED)
 		return wire_err_from_sys(errno, false);
 
 	uint8_t *base = (uint8_t *)(((uintptr_t)raw + (MACRDNA_CLIENT_PAGE_SIZE - 1u)) &
-				    ~(uintptr_t)(MACRDNA_CLIENT_PAGE_SIZE - 1u));
+	                            ~(uintptr_t)(MACRDNA_CLIENT_PAGE_SIZE - 1u));
 	const size_t head = (size_t)(base - (uint8_t *)raw);
 	if (head > 0u)
 		(void)munmap(raw, head);
@@ -1798,7 +1798,7 @@ static int32_t client_map_impl(struct macrdna_client *cli,
 		if (host_page >= (long)MACRDNA_CLIENT_PAGE_SIZE) {
 			const struct macrdna_mmap_extent *e = &req->extents[0];
 			void *p = mmap(NULL, (size_t)req->length, req->prot, MAP_SHARED,
-				       fds[e->slab_or_bar], (off_t)e->offset);
+			               fds[e->slab_or_bar], (off_t)e->offset);
 			if (p == MAP_FAILED)
 				return wire_err_from_sys(errno, false);
 			if (((uintptr_t)p & (MACRDNA_CLIENT_PAGE_SIZE - 1u)) == 0u) {

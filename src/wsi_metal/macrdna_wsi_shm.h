@@ -17,10 +17,10 @@
 extern "C" {
 #endif
 
-#define MACRDNA_WSI_SHM_MAGIC    0x4D575349u /* "MWSI" */
-#define MACRDNA_WSI_SHM_VERSION  1u
+#define MACRDNA_WSI_SHM_MAGIC 0x4D575349u /* "MWSI" */
+#define MACRDNA_WSI_SHM_VERSION 1u
 #define MACRDNA_WSI_SHM_RING_LEN 1024u
-#define MACRDNA_WSI_SHM_FMT      "/macrdna_wsi_stats_%d"
+#define MACRDNA_WSI_SHM_FMT "/macrdna_wsi_stats_%d"
 
 /*
  * Process-wide WSI frame telemetry published at MACRDNA_WSI_SHM_FMT while at
@@ -56,48 +56,45 @@ struct macrdna_wsi_shm_stats {
 
 #ifdef __cplusplus
 #define MACRDNA_WSI_SHM_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
-#define MACRDNA_WSI_SHM_ALIGNOF(type)            alignof(type)
+#define MACRDNA_WSI_SHM_ALIGNOF(type) alignof(type)
 #else
 #define MACRDNA_WSI_SHM_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
-#define MACRDNA_WSI_SHM_ALIGNOF(type)            _Alignof(type)
+#define MACRDNA_WSI_SHM_ALIGNOF(type) _Alignof(type)
 #endif
 
 MACRDNA_WSI_SHM_STATIC_ASSERT(MACRDNA_WSI_SHM_ALIGNOF(struct macrdna_wsi_shm_stats) == 8u,
-				"macrdna_wsi_shm_stats alignment");
-MACRDNA_WSI_SHM_STATIC_ASSERT(offsetof(struct macrdna_wsi_shm_stats, magic) == 0u,
-				"magic offset");
+                              "macrdna_wsi_shm_stats alignment");
+MACRDNA_WSI_SHM_STATIC_ASSERT(offsetof(struct macrdna_wsi_shm_stats, magic) == 0u, "magic offset");
 MACRDNA_WSI_SHM_STATIC_ASSERT(offsetof(struct macrdna_wsi_shm_stats, version) == 4u,
-				"version offset");
-MACRDNA_WSI_SHM_STATIC_ASSERT(offsetof(struct macrdna_wsi_shm_stats, pid) == 8u,
-				"pid offset");
+                              "version offset");
+MACRDNA_WSI_SHM_STATIC_ASSERT(offsetof(struct macrdna_wsi_shm_stats, pid) == 8u, "pid offset");
 MACRDNA_WSI_SHM_STATIC_ASSERT(offsetof(struct macrdna_wsi_shm_stats, generation) == 12u,
-				"generation offset");
-MACRDNA_WSI_SHM_STATIC_ASSERT(offsetof(struct macrdna_wsi_shm_stats, width) == 16u,
-				"width offset");
+                              "generation offset");
+MACRDNA_WSI_SHM_STATIC_ASSERT(offsetof(struct macrdna_wsi_shm_stats, width) == 16u, "width offset");
 MACRDNA_WSI_SHM_STATIC_ASSERT(offsetof(struct macrdna_wsi_shm_stats, height) == 20u,
-				"height offset");
+                              "height offset");
 MACRDNA_WSI_SHM_STATIC_ASSERT(offsetof(struct macrdna_wsi_shm_stats, present_mode) == 24u,
-				"present_mode offset");
+                              "present_mode offset");
 MACRDNA_WSI_SHM_STATIC_ASSERT(offsetof(struct macrdna_wsi_shm_stats, all_zero_copy) == 28u,
-				"all_zero_copy offset");
+                              "all_zero_copy offset");
 MACRDNA_WSI_SHM_STATIC_ASSERT(offsetof(struct macrdna_wsi_shm_stats, frames_enqueued) == 32u,
-				"frames_enqueued offset");
+                              "frames_enqueued offset");
 MACRDNA_WSI_SHM_STATIC_ASSERT(offsetof(struct macrdna_wsi_shm_stats, frames_presented) == 40u,
-				"frames_presented offset");
+                              "frames_presented offset");
 MACRDNA_WSI_SHM_STATIC_ASSERT(offsetof(struct macrdna_wsi_shm_stats, frames_dropped) == 48u,
-				"frames_dropped offset");
+                              "frames_dropped offset");
 MACRDNA_WSI_SHM_STATIC_ASSERT(offsetof(struct macrdna_wsi_shm_stats, fence_timeouts) == 56u,
-				"fence_timeouts offset");
+                              "fence_timeouts offset");
 MACRDNA_WSI_SHM_STATIC_ASSERT(offsetof(struct macrdna_wsi_shm_stats, drawable_misses) == 64u,
-				"drawable_misses offset");
+                              "drawable_misses offset");
 MACRDNA_WSI_SHM_STATIC_ASSERT(offsetof(struct macrdna_wsi_shm_stats, ring_head) == 72u,
-				"ring_head offset");
+                              "ring_head offset");
 MACRDNA_WSI_SHM_STATIC_ASSERT(offsetof(struct macrdna_wsi_shm_stats, present_ns) == 80u,
-				"present_ns offset");
+                              "present_ns offset");
 MACRDNA_WSI_SHM_STATIC_ASSERT(sizeof(struct macrdna_wsi_shm_stats) == 8272u,
-				"macrdna_wsi_shm_stats size");
+                              "macrdna_wsi_shm_stats size");
 MACRDNA_WSI_SHM_STATIC_ASSERT(sizeof(struct macrdna_wsi_shm_stats) <= 16384u,
-				"macrdna_wsi_shm_stats must fit in one 16 KiB page");
+                              "macrdna_wsi_shm_stats must fit in one 16 KiB page");
 
 #ifdef __cplusplus
 }

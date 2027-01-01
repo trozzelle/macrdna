@@ -66,38 +66,54 @@ std::string target_sdk_prefix()
 void print_usage()
 {
 	std::printf(
-		"macrdna — zero-SIP userspace AMD RDNA driver, multi-runtime SDK & app recipes for macOS\n"
+		"macrdna — zero-SIP userspace AMD RDNA driver, multi-runtime SDK & app recipes for "
+		"macOS\n"
 		"\n"
 		"Usage: macrdna <command> [args...]\n"
 		"\n"
 		"Daemon, Hardware & Operations:\n"
-		"  setup   [options]              Guided first-run setup (TinyGPU.app, GPU check, service)\n"
-		"  uninstall [options]            Remove macrdna cleanly (.pkg, Homebrew guidance, or prefix)\n"
+		"  setup   [options]              Guided first-run setup (TinyGPU.app, GPU check, "
+		"service)\n"
+		"  uninstall [options]            Remove macrdna cleanly (.pkg, Homebrew guidance, "
+		"or prefix)\n"
 		"  daemon  [flags...]             Run macrdnad userspace GPU daemon in foreground\n"
-		"  status  [flags...]             Show live GPU sensors, VRAM, DART & clients (alias: stat)\n"
-		"  doctor  [--json]               Verify SIP, TinyGPU.app, PCIe/TB5, firmware, macrdnad, and prefix\n"
-		"  power   [show|set|reset] ...   View or set GPU power cap and OverDrive fan/acoustic limits\n"
-		"  display <status|probe|...>     Inspect or drive monitors attached to the AMD GPU\n"
-		"  gpu     <status|run|submit|...> Schedule Metal & AMD GPU workloads (FIFO + auto-yield)\n"
+		"  status  [flags...]             Show live GPU sensors, VRAM, DART & clients "
+		"(alias: stat)\n"
+		"  doctor  [--json]               Verify SIP, TinyGPU.app, PCIe/TB5, firmware, "
+		"macrdnad, and prefix\n"
+		"  power   [show|set|reset] ...   View or set GPU power cap and OverDrive "
+		"fan/acoustic limits\n"
+		"  display <status|probe|...>     Inspect or drive monitors attached to the AMD "
+		"GPU\n"
+		"  gpu     <status|run|submit|...> Schedule Metal & AMD GPU workloads (FIFO + "
+		"auto-yield)\n"
 		"  service <install|status|...>   Manage macOS launchd LaunchAgents\n"
-		"  logs    [service] [-n N] [-f]  View LaunchAgent logs under ~/Library/Logs/macrdna\n"
+		"  logs    [service] [-n N] [-f]  View LaunchAgent logs under "
+		"~/Library/Logs/macrdna\n"
 		"\n"
 		"Runtimes & SDK:\n"
-		"  runtime <list|install|remove>  Manage runtimes (tinygpu, hip, radv, hsa, firmware-all)\n"
-		"  hipcc   [args...]              Compile AMDGPU HSACO kernels locally via LLVM + ROCm sysroot\n"
+		"  runtime <list|install|remove>  Manage runtimes (tinygpu, hip, radv, hsa, "
+		"firmware-all)\n"
+		"  hipcc   [args...]              Compile AMDGPU HSACO kernels locally via LLVM + "
+		"ROCm sysroot\n"
 		"  exec    <vulkan|hip|hsa> -- <cmd...>\n"
-		"                                 Run an external command with macrdna runtime env configured\n"
+		"                                 Run an external command with macrdna runtime env "
+		"configured\n"
 		"  sdk     <prefix|env|info|register|unregister>\n"
-		"                                 Inspect SDK paths/status or manage Vulkan & sdk.json discovery\n"
+		"                                 Inspect SDK paths/status or manage Vulkan & "
+		"sdk.json discovery\n"
 		"\n"
 		"Opt-In App Recipes:\n"
 		"  app     <list|install|run|serve|bench|remove> <llama|sd|loom|gaming> [args...]\n"
-		"                                 Install and run isolated apps on top of the SDK prefix\n"
+		"                                 Install and run isolated apps on top of the SDK "
+		"prefix\n"
 		"  gaming  <install|bottle|run|bench> [args...]\n"
-		"                                 Shortcut for the gaming recipe (install, CrossOver bottles, run, bench)\n"
+		"                                 Shortcut for the gaming recipe (install, "
+		"CrossOver bottles, run, bench)\n"
 		"\n"
 		"Info:\n"
-		"  version [--json]               Print version, build ID, install prefix, and installed runtimes\n"
+		"  version [--json]               Print version, build ID, install prefix, and "
+		"installed runtimes\n"
 		"\n"
 		"Run `macrdna <command> --help` for command-specific options.\n");
 }
@@ -127,7 +143,8 @@ void print_exec_usage()
 		"Usage: macrdna exec <vulkan|hip|hsa|drm> [options] -- <command> [args...]\n"
 		"\n"
 		"Vulkan options (before --):\n"
-		"  --output <DP-1|auto>   Present directly on an AMD GPU display connector (MLG_WSI_OUTPUT)\n"
+		"  --output <DP-1|auto>   Present directly on an AMD GPU display connector "
+		"(MLG_WSI_OUTPUT)\n"
 		"  --mode <fullscreen|windowed>\n"
 		"                         Force direct-scanout presentation mode (MLG_WSI_MODE)\n");
 }
@@ -153,20 +170,23 @@ int cmd_exec(const InstallPaths &paths, const std::vector<std::string> &args)
 		}
 		if (rt == "vulkan" && args[cmd_idx] == "--output") {
 			if (cmd_idx + 1u >= args.size()) {
-				std::fprintf(stderr, "macrdna exec vulkan: --output requires a connector name\n");
+				std::fprintf(stderr, "macrdna exec vulkan: --output requires a "
+				                     "connector name\n");
 				return 2;
 			}
 			const std::string &conn = args[cmd_idx + 1u];
 			if (conn.empty() || conn[0] == '-') {
 				std::fprintf(stderr,
-					     "macrdna exec vulkan: --output requires a connector name (got '%s')\n",
-					     conn.c_str());
+				             "macrdna exec vulkan: --output requires a connector "
+				             "name (got '%s')\n",
+				             conn.c_str());
 				return 2;
 			}
 			if (conn.size() >= MACRDNA_SCANOUT_NAME_BYTES) {
 				std::fprintf(stderr,
-					     "macrdna exec vulkan: --output connector name is too long (max %u characters)\n",
-					     MACRDNA_SCANOUT_NAME_BYTES - 1u);
+				             "macrdna exec vulkan: --output connector name is too "
+				             "long (max %u characters)\n",
+				             MACRDNA_SCANOUT_NAME_BYTES - 1u);
 				return 2;
 			}
 			wsi_output = conn;
@@ -175,14 +195,16 @@ int cmd_exec(const InstallPaths &paths, const std::vector<std::string> &args)
 		}
 		if (rt == "vulkan" && args[cmd_idx] == "--mode") {
 			if (cmd_idx + 1u >= args.size()) {
-				std::fprintf(stderr, "macrdna exec vulkan: --mode requires fullscreen or windowed\n");
+				std::fprintf(stderr, "macrdna exec vulkan: --mode requires "
+				                     "fullscreen or windowed\n");
 				return 2;
 			}
 			wsi_mode = args[cmd_idx + 1u];
 			if (wsi_mode != "fullscreen" && wsi_mode != "windowed") {
 				std::fprintf(stderr,
-					     "macrdna exec vulkan: invalid --mode '%s' (expected fullscreen or windowed)\n",
-					     wsi_mode.c_str());
+				             "macrdna exec vulkan: invalid --mode '%s' (expected "
+				             "fullscreen or windowed)\n",
+				             wsi_mode.c_str());
 				return 2;
 			}
 			cmd_idx += 2u;
@@ -190,8 +212,9 @@ int cmd_exec(const InstallPaths &paths, const std::vector<std::string> &args)
 		}
 		if (!args[cmd_idx].empty() && args[cmd_idx][0] == '-') {
 			std::fprintf(stderr,
-				     "macrdna exec %s: unknown option '%s' (run `macrdna exec --help`)\n",
-				     rt.c_str(), args[cmd_idx].c_str());
+			             "macrdna exec %s: unknown option '%s' (run `macrdna exec "
+			             "--help`)\n",
+			             rt.c_str(), args[cmd_idx].c_str());
 			return 2;
 		}
 		break;
@@ -202,7 +225,8 @@ int cmd_exec(const InstallPaths &paths, const std::vector<std::string> &args)
 	}
 
 	/* Capture caller's MACRDNA_HOME / ~/.local/macrdna target before defaulting MACRDNA_HOME. */
-	const std::string target_prefix = (paths.mode == LayoutMode::InTree) ? target_sdk_prefix() : std::string{};
+	const std::string target_prefix =
+		(paths.mode == LayoutMode::InTree) ? target_sdk_prefix() : std::string{};
 
 	::setenv("MACRDNA_SOCKET", default_socket_path().c_str(), 0);
 	::setenv("MACRDNA_HOME", paths.root.c_str(), 0);
@@ -299,16 +323,19 @@ int cmd_exec(const InstallPaths &paths, const std::vector<std::string> &args)
 
 void print_gaming_usage(std::FILE *out)
 {
-	std::fprintf(out,
-		"Usage: macrdna gaming <command> [args...]\n"
-		"\n"
-		"Commands:\n"
-		"  install [args...]                         Install the gaming recipe (same as: macrdna app install gaming)\n"
-		"  bottle <list|status|enable|disable> ...   Manage CrossOver bottles for RADV Vulkan games\n"
-		"  run [args...]                             Run a command with the gaming environment (same as: macrdna app run gaming)\n"
-		"  bench [args...]                           Run unattended gaming benchmark or compare reports\n"
-		"\n"
-		"Run `macrdna gaming <command> --help` for command-specific options.\n");
+	std::fprintf(out, "Usage: macrdna gaming <command> [args...]\n"
+	                  "\n"
+	                  "Commands:\n"
+	                  "  install [args...]                         Install the gaming recipe "
+	                  "(same as: macrdna app install gaming)\n"
+	                  "  bottle <list|status|enable|disable> ...   Manage CrossOver bottles "
+	                  "for RADV Vulkan games\n"
+	                  "  run [args...]                             Run a command with the "
+	                  "gaming environment (same as: macrdna app run gaming)\n"
+	                  "  bench [args...]                           Run unattended gaming "
+	                  "benchmark or compare reports\n"
+	                  "\n"
+	                  "Run `macrdna gaming <command> --help` for command-specific options.\n");
 }
 
 int cmd_gaming(const InstallPaths &paths, const std::vector<std::string> &args)
@@ -327,13 +354,15 @@ int cmd_gaming(const InstallPaths &paths, const std::vector<std::string> &args)
 	if (sub == "bottle") {
 		const std::string recipe_dir = find_app_recipe_dir(paths, "gaming");
 		if (recipe_dir.empty()) {
-			std::fprintf(stderr, "macrdna gaming: gaming recipe directory not found under %s\n",
-				     paths.root.c_str());
+			std::fprintf(stderr,
+			             "macrdna gaming: gaming recipe directory not found under %s\n",
+			             paths.root.c_str());
 			return 1;
 		}
 		const std::string script = recipe_dir + "/bottle.sh";
 		if (::access(script.c_str(), R_OK) != 0) {
-			std::fprintf(stderr, "macrdna gaming: bottle helper not found: %s\n", script.c_str());
+			std::fprintf(stderr, "macrdna gaming: bottle helper not found: %s\n",
+			             script.c_str());
 			return 1;
 		}
 		std::vector<std::string> bash_args = {script};
@@ -346,7 +375,8 @@ int cmd_gaming(const InstallPaths &paths, const std::vector<std::string> &args)
 		return exec_binary("/bin/bash", bash_args);
 	}
 	if (sub == "bench") {
-		std::string prefix = (paths.mode == LayoutMode::Installed) ? paths.root : target_sdk_prefix();
+		std::string prefix =
+			(paths.mode == LayoutMode::Installed) ? paths.root : target_sdk_prefix();
 		if (prefix.empty()) {
 			std::fprintf(stderr, "macrdna gaming bench: cannot determine SDK prefix\n");
 			return 1;
@@ -354,9 +384,9 @@ int cmd_gaming(const InstallPaths &paths, const std::vector<std::string> &args)
 		const std::string bench_py = prefix + "/apps/gaming/bench/bench.py";
 		if (!is_readable_regular_file(bench_py)) {
 			std::fprintf(stderr,
-				     "macrdna gaming bench: benchmark harness not found at %s\n"
-				     "Install it first with: macrdna app install gaming\n",
-				     bench_py.c_str());
+			             "macrdna gaming bench: benchmark harness not found at %s\n"
+			             "Install it first with: macrdna app install gaming\n",
+			             bench_py.c_str());
 			return 1;
 		}
 		::setenv("MACRDNA_HOME", prefix.c_str(), 0);
@@ -374,8 +404,8 @@ int cmd_gaming(const InstallPaths &paths, const std::vector<std::string> &args)
 			cargv.push_back(const_cast<char *>(a.c_str()));
 		cargv.push_back(nullptr);
 		::execvp(py_bin, cargv.data());
-		std::fprintf(stderr, "macrdna gaming bench: failed to exec %s: %s\n",
-			     py_bin, std::strerror(errno));
+		std::fprintf(stderr, "macrdna gaming bench: failed to exec %s: %s\n", py_bin,
+		             std::strerror(errno));
 		return 127;
 	}
 	std::fprintf(stderr, "macrdna gaming: unknown command '%s'\n", sub.c_str());

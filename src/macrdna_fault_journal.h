@@ -17,17 +17,17 @@
 extern "C" {
 #endif
 
-#define MACRDNA_FAULT_VA_RING_CAP   256u
-#define MACRDNA_FAULT_CS_RING_CAP   64u
-#define MACRDNA_FAULT_NEAR_BYTES    65536ULL
+#define MACRDNA_FAULT_VA_RING_CAP 256u
+#define MACRDNA_FAULT_CS_RING_CAP 64u
+#define MACRDNA_FAULT_NEAR_BYTES 65536ULL
 
 /* Linux UAPI ioctl numbers and AMDGPU_VA_OP_* constants (pinned in tests). */
 #define MACRDNA_DRM_IOCTL_AMDGPU_GEM_VA 0x40406448u
 #define MACRDNA_DRM_IOCTL_AMDGPU_CS_CMD 0xc0186444u
 
-#define MACRDNA_VA_OP_MAP     1u
-#define MACRDNA_VA_OP_UNMAP   2u
-#define MACRDNA_VA_OP_CLEAR   3u
+#define MACRDNA_VA_OP_MAP 1u
+#define MACRDNA_VA_OP_UNMAP 2u
+#define MACRDNA_VA_OP_CLEAR 3u
 #define MACRDNA_VA_OP_REPLACE 4u
 
 enum macrdna_va_verdict {
@@ -42,7 +42,7 @@ struct macrdna_fault_event {
 	uint64_t size;
 	uint64_t seq;
 	uint64_t timestamp_ns;
-	bool     is_map;
+	bool is_map;
 };
 
 struct macrdna_fault_cs_event {
@@ -60,15 +60,13 @@ void macrdna_fault_journal_destroy(struct macrdna_fault_journal *j);
 void macrdna_fault_journal_set_pasid(struct macrdna_fault_journal *j, uint32_t pasid);
 uint32_t macrdna_fault_journal_get_pasid(const struct macrdna_fault_journal *j);
 
-void macrdna_fault_journal_record_va(struct macrdna_fault_journal *j,
-				     uint64_t va, uint64_t size, bool is_map);
-void macrdna_fault_journal_record_cs(struct macrdna_fault_journal *j,
-				     uint32_t ctx_id, uint32_t ip_type, uint64_t seq);
+void macrdna_fault_journal_record_va(struct macrdna_fault_journal *j, uint64_t va, uint64_t size,
+                                     bool is_map);
+void macrdna_fault_journal_record_cs(struct macrdna_fault_journal *j, uint32_t ctx_id,
+                                     uint32_t ip_type, uint64_t seq);
 
-enum macrdna_va_verdict macrdna_fault_journal_lookup(struct macrdna_fault_journal *j,
-						     uint64_t addr,
-						     char *summary_out,
-						     size_t summary_cap);
+enum macrdna_va_verdict macrdna_fault_journal_lookup(struct macrdna_fault_journal *j, uint64_t addr,
+                                                     char *summary_out, size_t summary_cap);
 
 const char *macrdna_va_verdict_name(enum macrdna_va_verdict verdict);
 
@@ -82,7 +80,7 @@ struct macrdna_fault_cs_info {
 	uint32_t ctx_id;
 	uint32_t ip_type; /* AMDGPU_HW_IP_* from first IB chunk, or UINT32_MAX if unknown */
 	uint32_t reply_offset;
-	bool     has_reply_offset;
+	bool has_reply_offset;
 };
 
 /*
@@ -90,10 +88,8 @@ struct macrdna_fault_cs_info {
  * Returns true if cmd == MACRDNA_DRM_IOCTL_AMDGPU_GEM_VA and the frame is
  * valid and contains the full 64-byte drm_amdgpu_gem_va IN payload at arg.
  */
-bool macrdna_fault_decode_gem_va(uint32_t cmd,
-				 const void *req_frame,
-				 size_t req_len,
-				 struct macrdna_fault_gem_va_info *out);
+bool macrdna_fault_decode_gem_va(uint32_t cmd, const void *req_frame, size_t req_len,
+                                 struct macrdna_fault_gem_va_info *out);
 
 /*
  * Map AMDGPU_VA_OP_* to is_map (true for MAP/REPLACE, false for UNMAP/CLEAR).
@@ -107,10 +103,8 @@ bool macrdna_fault_va_op_is_map(uint32_t operation, bool *is_map_out);
  * frame. Returns true if cmd == MACRDNA_DRM_IOCTL_AMDGPU_CS_CMD and the frame
  * is valid and contains the 24-byte drm_amdgpu_cs_in IN payload at arg.
  */
-bool macrdna_fault_decode_cs(uint32_t cmd,
-			     const void *req_frame,
-			     size_t req_len,
-			     struct macrdna_fault_cs_info *out);
+bool macrdna_fault_decode_cs(uint32_t cmd, const void *req_frame, size_t req_len,
+                             struct macrdna_fault_cs_info *out);
 
 /*
  * Extract drm_amdgpu_cs_out.handle from a completed MLGR reply frame using
@@ -118,8 +112,7 @@ bool macrdna_fault_decode_cs(uint32_t cmd,
  * unavailable or malformed.
  */
 uint64_t macrdna_fault_decode_cs_reply_seq(const struct macrdna_fault_cs_info *cs_info,
-					   const void *reply_frame,
-					   size_t reply_len);
+                                           const void *reply_frame, size_t reply_len);
 
 #ifdef __cplusplus
 }

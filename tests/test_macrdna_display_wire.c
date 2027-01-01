@@ -16,35 +16,35 @@
 
 struct fake_hw {
 	pthread_mutex_t lock;
-	pthread_cond_t  cv;
-	bool            block_scanout;
-	bool            scanout_entered;
-	bool            allow_scanout_exit;
-	uint32_t        stop_calls;
-	uint32_t        attach_calls;
-	uint32_t        output_on_w;
-	uint32_t        output_on_h;
-	uint32_t        output_on_hz;
-	char            output_on_conn[32];
-	uint32_t        last_pattern;
-	char            last_pattern_conn[32];
-	uint64_t        scanout_calls;
-	void           *watch_lx;       /* count scanout calls made for this client */
-	uint64_t        watch_lx_calls;
-	uint32_t        output_on_calls;
+	pthread_cond_t cv;
+	bool block_scanout;
+	bool scanout_entered;
+	bool allow_scanout_exit;
+	uint32_t stop_calls;
+	uint32_t attach_calls;
+	uint32_t output_on_w;
+	uint32_t output_on_h;
+	uint32_t output_on_hz;
+	char output_on_conn[32];
+	uint32_t last_pattern;
+	char last_pattern_conn[32];
+	uint64_t scanout_calls;
+	void *watch_lx; /* count scanout calls made for this client */
+	uint64_t watch_lx_calls;
+	uint32_t output_on_calls;
 
 	/*
 	 * Cold display driver: until probe() runs, DP-1 reports connector status
 	 * "unknown" with no modes, like a connector that was never detected.
 	 */
-	bool            cold_until_probed;
-	bool            probed;
-	uint32_t        probe_calls;
-	int             probe_rc;       /* non-zero: probe() fails with this error */
+	bool cold_until_probed;
+	bool probed;
+	uint32_t probe_calls;
+	int probe_rc; /* non-zero: probe() fails with this error */
 
 	/* When set, replaces the default DP-1 mode list. */
 	const struct macrdna_display_mode_wire *modes;
-	uint32_t        mode_count;
+	uint32_t mode_count;
 };
 
 static int fake_status(void *ctx, struct macrdna_display_report_wire *out)
@@ -124,8 +124,8 @@ static int fake_monitor(void *ctx, const char *connector, struct macrdna_display
 	return 0;
 }
 
-static int fake_output_on(void *ctx, const char *connector, uint32_t w, uint32_t h,
-			  uint32_t hz, struct macrdna_display_report_wire *out)
+static int fake_output_on(void *ctx, const char *connector, uint32_t w, uint32_t h, uint32_t hz,
+                          struct macrdna_display_report_wire *out)
 {
 	struct fake_hw *hw = (struct fake_hw *)ctx;
 	hw->output_on_calls++;
@@ -151,12 +151,12 @@ static int fake_output_off(void *ctx, struct macrdna_display_report_wire *out)
 }
 
 static int fake_show_pattern(void *ctx, const char *connector, uint32_t pattern,
-			     struct macrdna_display_report_wire *out)
+                             struct macrdna_display_report_wire *out)
 {
 	struct fake_hw *hw = (struct fake_hw *)ctx;
 	hw->last_pattern = pattern;
 	snprintf(hw->last_pattern_conn, sizeof(hw->last_pattern_conn), "%s",
-		 connector ? connector : "<auto>");
+	         connector ? connector : "<auto>");
 	(void)fake_status(ctx, out);
 	out->showing = 1;
 	out->pattern = pattern;
@@ -186,9 +186,8 @@ static void fake_attach(void *ctx, void *lx)
 	hw->attach_calls++;
 }
 
-static int fake_scanout(void *ctx, void *lx,
-			const struct macrdna_lx_scanout_req *req,
-			struct macrdna_lx_scanout_state *state)
+static int fake_scanout(void *ctx, void *lx, const struct macrdna_lx_scanout_req *req,
+                        struct macrdna_lx_scanout_state *state)
 {
 	struct fake_hw *hw = (struct fake_hw *)ctx;
 	pthread_mutex_lock(&hw->lock);
@@ -216,40 +215,42 @@ static int fake_scanout(void *ctx, void *lx,
 }
 
 static const struct macrdnad_display_ops g_fake_ops = {
-	.status        = fake_status,
-	.probe         = fake_probe,
-	.modes         = fake_modes,
-	.monitor       = fake_monitor,
-	.output_on     = fake_output_on,
-	.output_off    = fake_output_off,
-	.show_pattern  = fake_show_pattern,
-	.stats         = fake_stats,
-	.stop          = fake_stop,
+	.status = fake_status,
+	.probe = fake_probe,
+	.modes = fake_modes,
+	.monitor = fake_monitor,
+	.output_on = fake_output_on,
+	.output_off = fake_output_off,
+	.show_pattern = fake_show_pattern,
+	.stats = fake_stats,
+	.stop = fake_stop,
 	.attach_client = fake_attach,
-	.scanout       = fake_scanout,
+	.scanout = fake_scanout,
 };
 
 struct server_ctx {
-	int                      fd;
+	int fd;
 	struct macrdnad_display *disp;
-	void                    *fake_lx;
-	atomic_uint              scanout_dispatched; /* LX_SCANOUT requests handed to the display */
-	atomic_uint              drained;            /* disconnect drains that returned */
-	atomic_bool              display_gone;       /* display destroyed before this peer left */
+	void *fake_lx;
+	atomic_uint scanout_dispatched; /* LX_SCANOUT requests handed to the display */
+	atomic_uint drained;            /* disconnect drains that returned */
+	atomic_bool display_gone;       /* display destroyed before this peer left */
 };
 
 static void on_req(struct macrdna_peer *peer, const struct macrdna_msg_hdr *hdr,
-		   const uint8_t *payload, void *user_ctx)
+                   const uint8_t *payload, void *user_ctx)
 {
 	struct server_ctx *sc = (struct server_ctx *)user_ctx;
 	if (hdr->op == MACRDNA_OP_DISPLAY_CTRL) {
-		macrdnad_display_handle_ctrl(sc->disp, peer, hdr->req_id, payload, hdr->payload_len);
+		macrdnad_display_handle_ctrl(sc->disp, peer, hdr->req_id, payload,
+		                             hdr->payload_len);
 	} else if (hdr->op == MACRDNA_OP_LX_SCANOUT) {
-		macrdnad_display_handle_scanout(sc->disp, peer, sc->fake_lx, hdr->req_id,
-						payload, hdr->payload_len);
+		macrdnad_display_handle_scanout(sc->disp, peer, sc->fake_lx, hdr->req_id, payload,
+		                                hdr->payload_len);
 		atomic_fetch_add(&sc->scanout_dispatched, 1u);
 	} else {
-		(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, -MACRDNA_LX_ENOTTY, NULL, 0);
+		(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, -MACRDNA_LX_ENOTTY,
+		                                NULL, 0);
 	}
 }
 
@@ -267,7 +268,7 @@ static void *server_main(void *arg)
 {
 	struct server_ctx *sc = (struct server_ctx *)arg;
 	struct macrdna_peer_callbacks cb = {
-		.on_request    = on_req,
+		.on_request = on_req,
 		.on_disconnect = on_disc,
 	};
 	(void)macrdna_peer_serve(sc->fd, NULL, &cb, sc);
@@ -290,7 +291,7 @@ static void test_disabled_returns_enodev(void)
 
 	int sv[2];
 	assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
-	struct server_ctx sc = { .fd = sv[0], .disp = disp, .fake_lx = &dummy_lx };
+	struct server_ctx sc = {.fd = sv[0], .disp = disp, .fake_lx = &dummy_lx};
 	pthread_t th;
 	assert(pthread_create(&th, NULL, server_main, &sc) == 0);
 
@@ -302,15 +303,15 @@ static void test_disabled_returns_enodev(void)
 	struct macrdna_client *cli = NULL;
 	assert(macrdna_client_open(&opts, &cli) == 0);
 
-	struct macrdna_display_ctrl_req creq = { .subop = MACRDNA_DISP_STATUS };
+	struct macrdna_display_ctrl_req creq = {.subop = MACRDNA_DISP_STATUS};
 	struct macrdna_display_ctrl_resp cresp = {0};
-	assert(macrdna_client_call(cli, MACRDNA_OP_DISPLAY_CTRL,
-				   &creq, sizeof(creq), &cresp, sizeof(cresp)) == -MACRDNA_LX_ENODEV);
+	assert(macrdna_client_call(cli, MACRDNA_OP_DISPLAY_CTRL, &creq, sizeof(creq), &cresp,
+	                           sizeof(cresp)) == -MACRDNA_LX_ENODEV);
 
-	struct macrdna_lx_scanout_req sreq = { .version = 1, .op = 5 };
+	struct macrdna_lx_scanout_req sreq = {.version = 1, .op = 5};
 	struct macrdna_lx_scanout_resp sresp = {0};
-	assert(macrdna_client_call(cli, MACRDNA_OP_LX_SCANOUT,
-				   &sreq, sizeof(sreq), &sresp, sizeof(sresp)) == -MACRDNA_LX_ENODEV);
+	assert(macrdna_client_call(cli, MACRDNA_OP_LX_SCANOUT, &sreq, sizeof(sreq), &sresp,
+	                           sizeof(sresp)) == -MACRDNA_LX_ENODEV);
 
 	macrdna_client_close(cli);
 	pthread_join(th, NULL);
@@ -337,7 +338,7 @@ static void test_enabled_ctrl_and_scanout(void)
 
 	int sv[2];
 	assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
-	struct server_ctx sc = { .fd = sv[0], .disp = disp, .fake_lx = &dummy_lx };
+	struct server_ctx sc = {.fd = sv[0], .disp = disp, .fake_lx = &dummy_lx};
 	pthread_t th;
 	assert(pthread_create(&th, NULL, server_main, &sc) == 0);
 
@@ -350,10 +351,10 @@ static void test_enabled_ctrl_and_scanout(void)
 	assert(macrdna_client_open(&opts, &cli) == 0);
 
 	/* 1. STATUS + PROBE */
-	struct macrdna_display_ctrl_req creq = { .subop = MACRDNA_DISP_PROBE };
+	struct macrdna_display_ctrl_req creq = {.subop = MACRDNA_DISP_PROBE};
 	struct macrdna_display_ctrl_resp cresp = {0};
-	assert(macrdna_client_call(cli, MACRDNA_OP_DISPLAY_CTRL,
-				   &creq, sizeof(creq), &cresp, sizeof(cresp)) == 0);
+	assert(macrdna_client_call(cli, MACRDNA_OP_DISPLAY_CTRL, &creq, sizeof(creq), &cresp,
+	                           sizeof(cresp)) == 0);
 	assert(cresp.u.report.connectors == 2);
 	assert(strcmp(cresp.u.report.connector[1].name, "DP-1") == 0);
 
@@ -361,24 +362,24 @@ static void test_enabled_ctrl_and_scanout(void)
 	memset(&creq, 0, sizeof(creq));
 	creq.subop = MACRDNA_DISP_MODES;
 	snprintf(creq.connector, sizeof(creq.connector), "auto");
-	assert(macrdna_client_call(cli, MACRDNA_OP_DISPLAY_CTRL,
-				   &creq, sizeof(creq), &cresp, sizeof(cresp)) == 0);
+	assert(macrdna_client_call(cli, MACRDNA_OP_DISPLAY_CTRL, &creq, sizeof(creq), &cresp,
+	                           sizeof(cresp)) == 0);
 	assert(cresp.u.modes.count == 2);
 	assert(cresp.u.modes.mode[1].width == 3840);
 
 	/* 3. MONITOR */
 	memset(&creq, 0, sizeof(creq));
 	creq.subop = MACRDNA_DISP_MONITOR;
-	assert(macrdna_client_call(cli, MACRDNA_OP_DISPLAY_CTRL,
-				   &creq, sizeof(creq), &cresp, sizeof(cresp)) == 0);
+	assert(macrdna_client_call(cli, MACRDNA_OP_DISPLAY_CTRL, &creq, sizeof(creq), &cresp,
+	                           sizeof(cresp)) == 0);
 	assert(strcmp(cresp.u.monitor.name, "TEST4K") == 0);
 
 	/* 4. OUTPUT_ON auto with preferred mode resolution */
 	memset(&creq, 0, sizeof(creq));
 	creq.subop = MACRDNA_DISP_OUTPUT_ON;
 	snprintf(creq.connector, sizeof(creq.connector), "auto");
-	assert(macrdna_client_call(cli, MACRDNA_OP_DISPLAY_CTRL,
-				   &creq, sizeof(creq), &cresp, sizeof(cresp)) == 0);
+	assert(macrdna_client_call(cli, MACRDNA_OP_DISPLAY_CTRL, &creq, sizeof(creq), &cresp,
+	                           sizeof(cresp)) == 0);
 	assert(strcmp(hw.output_on_conn, "DP-1") == 0);
 	assert(hw.output_on_w == 3840 && hw.output_on_h == 2160 && hw.output_on_hz == 60000);
 
@@ -386,42 +387,42 @@ static void test_enabled_ctrl_and_scanout(void)
 	memset(&creq, 0, sizeof(creq));
 	creq.subop = MACRDNA_DISP_SHOW_PATTERN;
 	creq.pattern = 2;
-	assert(macrdna_client_call(cli, MACRDNA_OP_DISPLAY_CTRL,
-				   &creq, sizeof(creq), &cresp, sizeof(cresp)) == 0);
+	assert(macrdna_client_call(cli, MACRDNA_OP_DISPLAY_CTRL, &creq, sizeof(creq), &cresp,
+	                           sizeof(cresp)) == 0);
 	assert(hw.last_pattern == 2 && strcmp(hw.last_pattern_conn, "<auto>") == 0);
 
 	creq.pattern = 9;
-	assert(macrdna_client_call(cli, MACRDNA_OP_DISPLAY_CTRL,
-				   &creq, sizeof(creq), &cresp, sizeof(cresp)) == -MACRDNA_LX_EINVAL);
+	assert(macrdna_client_call(cli, MACRDNA_OP_DISPLAY_CTRL, &creq, sizeof(creq), &cresp,
+	                           sizeof(cresp)) == -MACRDNA_LX_EINVAL);
 
 	/* 6. STATS & OUTPUT_OFF */
 	memset(&creq, 0, sizeof(creq));
 	creq.subop = MACRDNA_DISP_STATS;
-	assert(macrdna_client_call(cli, MACRDNA_OP_DISPLAY_CTRL,
-				   &creq, sizeof(creq), &cresp, sizeof(cresp)) == 0);
+	assert(macrdna_client_call(cli, MACRDNA_OP_DISPLAY_CTRL, &creq, sizeof(creq), &cresp,
+	                           sizeof(cresp)) == 0);
 	assert(cresp.u.stats.frames_flipped == 41);
 
 	memset(&creq, 0, sizeof(creq));
 	creq.subop = MACRDNA_DISP_OUTPUT_OFF;
-	assert(macrdna_client_call(cli, MACRDNA_OP_DISPLAY_CTRL,
-				   &creq, sizeof(creq), &cresp, sizeof(cresp)) == 0);
+	assert(macrdna_client_call(cli, MACRDNA_OP_DISPLAY_CTRL, &creq, sizeof(creq), &cresp,
+	                           sizeof(cresp)) == 0);
 
 	/* 7. Truncated payload rejected */
 	uint8_t tiny[4] = {0};
-	assert(macrdna_client_call(cli, MACRDNA_OP_DISPLAY_CTRL,
-				   tiny, sizeof(tiny), &cresp, sizeof(cresp)) == -MACRDNA_LX_EINVAL);
+	assert(macrdna_client_call(cli, MACRDNA_OP_DISPLAY_CTRL, tiny, sizeof(tiny), &cresp,
+	                           sizeof(cresp)) == -MACRDNA_LX_EINVAL);
 
 	/* 8. Async LX_SCANOUT success + driver error propagation */
-	struct macrdna_lx_scanout_req sreq = { .version = 1, .op = 3, .layer = 1 };
+	struct macrdna_lx_scanout_req sreq = {.version = 1, .op = 3, .layer = 1};
 	struct macrdna_lx_scanout_resp sresp = {0};
-	assert(macrdna_client_call(cli, MACRDNA_OP_LX_SCANOUT,
-				   &sreq, sizeof(sreq), &sresp, sizeof(sresp)) == 0);
+	assert(macrdna_client_call(cli, MACRDNA_OP_LX_SCANOUT, &sreq, sizeof(sreq), &sresp,
+	                           sizeof(sresp)) == 0);
 	assert(sresp.driver_result == 0);
 	assert(sresp.state.width == 3840 && strcmp(sresp.state.connector, "DP-1") == 0);
 
 	sreq.op = 99u;
-	assert(macrdna_client_call(cli, MACRDNA_OP_LX_SCANOUT,
-				   &sreq, sizeof(sreq), &sresp, sizeof(sresp)) == 0);
+	assert(macrdna_client_call(cli, MACRDNA_OP_LX_SCANOUT, &sreq, sizeof(sreq), &sresp,
+	                           sizeof(sresp)) == 0);
 	assert(sresp.driver_result == -MACRDNA_LX_EINVAL);
 
 	macrdna_client_close(cli);
@@ -435,16 +436,16 @@ static void test_enabled_ctrl_and_scanout(void)
 
 struct blocked_scanout_args {
 	struct macrdna_client *cli;
-	int32_t                rc;
+	int32_t rc;
 };
 
 static void *blocked_scanout_caller(void *arg)
 {
 	struct blocked_scanout_args *a = (struct blocked_scanout_args *)arg;
-	struct macrdna_lx_scanout_req sreq = { .version = 1, .op = 3, .layer = 1 };
+	struct macrdna_lx_scanout_req sreq = {.version = 1, .op = 3, .layer = 1};
 	struct macrdna_lx_scanout_resp sresp = {0};
-	a->rc = macrdna_client_call(a->cli, MACRDNA_OP_LX_SCANOUT,
-				    &sreq, sizeof(sreq), &sresp, sizeof(sresp));
+	a->rc = macrdna_client_call(a->cli, MACRDNA_OP_LX_SCANOUT, &sreq, sizeof(sreq), &sresp,
+	                            sizeof(sresp));
 	return NULL;
 }
 
@@ -462,7 +463,7 @@ static void test_disconnect_drains_inflight_scanout(void)
 	int sv[2];
 	assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
 	int dummy_lx = 3;
-	struct server_ctx sc = { .fd = sv[0], .disp = disp, .fake_lx = &dummy_lx };
+	struct server_ctx sc = {.fd = sv[0], .disp = disp, .fake_lx = &dummy_lx};
 	pthread_t srv_th;
 	assert(pthread_create(&srv_th, NULL, server_main, &sc) == 0);
 
@@ -474,7 +475,7 @@ static void test_disconnect_drains_inflight_scanout(void)
 	struct macrdna_client *cli = NULL;
 	assert(macrdna_client_open(&opts, &cli) == 0);
 
-	struct blocked_scanout_args call = { .cli = cli, .rc = 0 };
+	struct blocked_scanout_args call = {.cli = cli, .rc = 0};
 	pthread_t cli_th;
 	assert(pthread_create(&cli_th, NULL, blocked_scanout_caller, &call) == 0);
 
@@ -558,16 +559,16 @@ static void hw_release_scanout(struct fake_hw *hw)
 
 /* One wire connection to the display dispatcher, served on its own thread. */
 struct test_conn {
-	struct server_ctx      sc;
-	pthread_t              srv;
+	struct server_ctx sc;
+	pthread_t srv;
 	struct macrdna_client *cli;
-	int                    lx; /* its address identifies this client to the display */
+	int lx; /* its address identifies this client to the display */
 };
 
 static void conn_open(struct test_conn *c, struct macrdnad_display *disp, uint32_t timeout_ms)
 {
 	memset(c, 0, sizeof(*c));
-	c->sc.disp    = disp;
+	c->sc.disp = disp;
 	c->sc.fake_lx = &c->lx;
 	atomic_init(&c->sc.scanout_dispatched, 0u);
 	atomic_init(&c->sc.drained, 0u);
@@ -606,10 +607,10 @@ static bool wait_for_count(atomic_uint *counter, unsigned want, unsigned timeout
 /* One LX_SCANOUT request with a valid payload; returns the call's status. */
 static int32_t scanout_call(struct macrdna_client *cli)
 {
-	struct macrdna_lx_scanout_req sreq = { .version = 1, .op = 3, .layer = 1 };
+	struct macrdna_lx_scanout_req sreq = {.version = 1, .op = 3, .layer = 1};
 	struct macrdna_lx_scanout_resp sresp = {0};
-	return macrdna_client_call(cli, MACRDNA_OP_LX_SCANOUT,
-				   &sreq, sizeof(sreq), &sresp, sizeof(sresp));
+	return macrdna_client_call(cli, MACRDNA_OP_LX_SCANOUT, &sreq, sizeof(sreq), &sresp,
+	                           sizeof(sresp));
 }
 
 /* ------------------------------------------------------------------------- */
@@ -618,44 +619,52 @@ static int32_t scanout_call(struct macrdna_client *cli)
 
 /* The connector's preferred mode is interlaced; progressive modes follow it. */
 static const struct macrdna_display_mode_wire k_modes_interlaced_preferred[] = {
-	{ .width = 1920, .height = 1080, .refresh_mhz = 120000,
-	  .flags = MACRDNA_DISPLAY_MODE_PREFERRED | MACRDNA_DISPLAY_MODE_INTERLACE },
-	{ .width = 1280, .height = 720, .refresh_mhz = 60000 },
-	{ .width = 1920, .height = 1200, .refresh_mhz = 75000 },
-	{ .width = 1920, .height = 1080, .refresh_mhz = 60000 },
+	{.width = 1920,
+         .height = 1080,
+         .refresh_mhz = 120000,
+         .flags = MACRDNA_DISPLAY_MODE_PREFERRED | MACRDNA_DISPLAY_MODE_INTERLACE},
+	{.width = 1280, .height = 720, .refresh_mhz = 60000},
+	{.width = 1920, .height = 1200, .refresh_mhz = 75000},
+	{.width = 1920, .height = 1080, .refresh_mhz = 60000},
 };
 
 /* Progressive modes of one size; the preferred one is not listed first. */
 static const struct macrdna_display_mode_wire k_modes_preferred_not_first[] = {
-	{ .width = 1920, .height = 1080, .refresh_mhz = 144000 },
-	{ .width = 1920, .height = 1080, .refresh_mhz = 60000,
-	  .flags = MACRDNA_DISPLAY_MODE_PREFERRED },
-	{ .width = 1920, .height = 1080, .refresh_mhz = 30000 },
+	{.width = 1920, .height = 1080, .refresh_mhz = 144000},
+	{.width = 1920,
+         .height = 1080,
+         .refresh_mhz = 60000,
+         .flags = MACRDNA_DISPLAY_MODE_PREFERRED},
+	{.width = 1920, .height = 1080, .refresh_mhz = 30000},
 };
 
 /* A connector that offers interlaced modes only. */
 static const struct macrdna_display_mode_wire k_modes_interlaced_only[] = {
-	{ .width = 1920, .height = 1080, .refresh_mhz = 60000,
-	  .flags = MACRDNA_DISPLAY_MODE_PREFERRED | MACRDNA_DISPLAY_MODE_INTERLACE },
-	{ .width = 720, .height = 480, .refresh_mhz = 60000,
-	  .flags = MACRDNA_DISPLAY_MODE_INTERLACE },
+	{.width = 1920,
+         .height = 1080,
+         .refresh_mhz = 60000,
+         .flags = MACRDNA_DISPLAY_MODE_PREFERRED | MACRDNA_DISPLAY_MODE_INTERLACE},
+	{.width = 720,
+         .height = 480,
+         .refresh_mhz = 60000,
+         .flags = MACRDNA_DISPLAY_MODE_INTERLACE},
 };
 
 /* Control-plane fixture: one connection to a display backed by the fake hardware. */
 struct ctrl_fx {
-	struct fake_hw           hw;
+	struct fake_hw hw;
 	struct macrdnad_display *disp;
-	struct test_conn         conn;
+	struct test_conn conn;
 };
 
 static void ctrl_fx_open(struct ctrl_fx *fx, bool cold,
-			 const struct macrdna_display_mode_wire *modes, uint32_t mode_count)
+                         const struct macrdna_display_mode_wire *modes, uint32_t mode_count)
 {
 	assert(mode_count <= MACRDNA_DISPLAY_MODES_MAX);
 	fake_hw_init(&fx->hw);
 	fx->hw.cold_until_probed = cold;
-	fx->hw.modes             = modes;
-	fx->hw.mode_count        = mode_count;
+	fx->hw.modes = modes;
+	fx->hw.mode_count = mode_count;
 	fx->disp = macrdnad_display_create(&g_fake_ops, &fx->hw, true);
 	assert(fx->disp != NULL);
 	conn_open(&fx->conn, fx->disp, 5000);
@@ -669,31 +678,31 @@ static void ctrl_fx_close(struct ctrl_fx *fx)
 }
 
 static int32_t ctrl_call(struct macrdna_client *cli, uint32_t subop, const char *connector,
-			 uint32_t width, uint32_t height, uint32_t refresh_mhz,
-			 struct macrdna_display_ctrl_resp *resp)
+                         uint32_t width, uint32_t height, uint32_t refresh_mhz,
+                         struct macrdna_display_ctrl_resp *resp)
 {
 	struct macrdna_display_ctrl_req req;
 	memset(&req, 0, sizeof(req));
-	req.subop       = subop;
-	req.width       = width;
-	req.height      = height;
+	req.subop = subop;
+	req.width = width;
+	req.height = height;
 	req.refresh_mhz = refresh_mhz;
 	snprintf(req.connector, sizeof(req.connector), "%s", connector);
 	memset(resp, 0, sizeof(*resp));
-	return macrdna_client_call(cli, MACRDNA_OP_DISPLAY_CTRL, &req, sizeof(req),
-				   resp, sizeof(*resp));
+	return macrdna_client_call(cli, MACRDNA_OP_DISPLAY_CTRL, &req, sizeof(req), resp,
+	                           sizeof(*resp));
 }
 
 /* OUTPUT_ON on DP-1 succeeds and reaches the driver with exactly this mode. */
 static void expect_output_mode(struct ctrl_fx *fx, uint32_t width, uint32_t height,
-			       uint32_t refresh_mhz, uint32_t want_w, uint32_t want_h,
-			       uint32_t want_hz)
+                               uint32_t refresh_mhz, uint32_t want_w, uint32_t want_h,
+                               uint32_t want_hz)
 {
 	struct macrdna_display_ctrl_resp resp;
 	uint32_t calls = fx->hw.output_on_calls;
 
-	assert(ctrl_call(fx->conn.cli, MACRDNA_DISP_OUTPUT_ON, "DP-1",
-			 width, height, refresh_mhz, &resp) == 0);
+	assert(ctrl_call(fx->conn.cli, MACRDNA_DISP_OUTPUT_ON, "DP-1", width, height, refresh_mhz,
+	                 &resp) == 0);
 	assert(fx->hw.output_on_calls == calls + 1u);
 	assert(fx->hw.output_on_w == want_w);
 	assert(fx->hw.output_on_h == want_h);
@@ -701,15 +710,14 @@ static void expect_output_mode(struct ctrl_fx *fx, uint32_t width, uint32_t heig
 }
 
 /* OUTPUT_ON fails with want_err and never reaches the driver. */
-static void expect_output_rejected(struct ctrl_fx *fx, const char *connector,
-				   uint32_t width, uint32_t height, uint32_t refresh_mhz,
-				   int32_t want_err)
+static void expect_output_rejected(struct ctrl_fx *fx, const char *connector, uint32_t width,
+                                   uint32_t height, uint32_t refresh_mhz, int32_t want_err)
 {
 	struct macrdna_display_ctrl_resp resp;
 	uint32_t calls = fx->hw.output_on_calls;
 
-	assert(ctrl_call(fx->conn.cli, MACRDNA_DISP_OUTPUT_ON,
-			 connector, width, height, refresh_mhz, &resp) == want_err);
+	assert(ctrl_call(fx->conn.cli, MACRDNA_DISP_OUTPUT_ON, connector, width, height,
+	                 refresh_mhz, &resp) == want_err);
 	assert(fx->hw.output_on_calls == calls);
 }
 
@@ -752,8 +760,10 @@ static void test_explicit_connector_probes_unprobed_hardware(void)
 	/* A failing probe is reported instead of being hidden behind stale state. */
 	ctrl_fx_open(&fx, true, NULL, 0);
 	fx.hw.probe_rc = -MACRDNA_LX_EIO;
-	assert(ctrl_call(fx.conn.cli, MACRDNA_DISP_MODES, "DP-1", 0, 0, 0, &resp) == -MACRDNA_LX_EIO);
-	assert(ctrl_call(fx.conn.cli, MACRDNA_DISP_MONITOR, "DP-1", 0, 0, 0, &resp) == -MACRDNA_LX_EIO);
+	assert(ctrl_call(fx.conn.cli, MACRDNA_DISP_MODES, "DP-1", 0, 0, 0, &resp) ==
+	       -MACRDNA_LX_EIO);
+	assert(ctrl_call(fx.conn.cli, MACRDNA_DISP_MONITOR, "DP-1", 0, 0, 0, &resp) ==
+	       -MACRDNA_LX_EIO);
 	expect_output_rejected(&fx, "DP-1", 0, 0, 0, -MACRDNA_LX_EIO);
 	ctrl_fx_close(&fx);
 
@@ -766,7 +776,7 @@ static void test_output_on_never_picks_interlaced_modes(void)
 
 	/* The advertised preferred mode is interlaced: resolution falls to the first progressive one. */
 	ctrl_fx_open(&fx, false, k_modes_interlaced_preferred,
-		     (uint32_t)ARRAY_LEN(k_modes_interlaced_preferred));
+	             (uint32_t)ARRAY_LEN(k_modes_interlaced_preferred));
 	expect_output_mode(&fx, 0, 0, 0, 1280, 720, 60000);
 	/* A size-only request skips the interlaced entry of that size. */
 	expect_output_mode(&fx, 1920, 1080, 0, 1920, 1080, 60000);
@@ -778,7 +788,7 @@ static void test_output_on_never_picks_interlaced_modes(void)
 
 	/* Among matching progressive modes the preferred one wins over earlier entries. */
 	ctrl_fx_open(&fx, false, k_modes_preferred_not_first,
-		     (uint32_t)ARRAY_LEN(k_modes_preferred_not_first));
+	             (uint32_t)ARRAY_LEN(k_modes_preferred_not_first));
 	expect_output_mode(&fx, 0, 0, 0, 1920, 1080, 60000);
 	expect_output_mode(&fx, 1920, 1080, 0, 1920, 1080, 60000);
 	expect_output_mode(&fx, 0, 0, 30000, 1920, 1080, 30000);
@@ -789,7 +799,7 @@ static void test_output_on_never_picks_interlaced_modes(void)
 	 * daemon there is no mode to pick, and a named size matches none.
 	 */
 	ctrl_fx_open(&fx, false, k_modes_interlaced_only,
-		     (uint32_t)ARRAY_LEN(k_modes_interlaced_only));
+	             (uint32_t)ARRAY_LEN(k_modes_interlaced_only));
 	expect_output_rejected(&fx, "DP-1", 0, 0, 0, -MACRDNA_LX_ENOENT);
 	expect_output_rejected(&fx, "DP-1", 1920, 1080, 0, -MACRDNA_LX_EINVAL);
 	ctrl_fx_close(&fx);
@@ -862,9 +872,9 @@ static void test_disconnect_cancels_unstarted_scanout(void)
 
 	/* One client's job holds the only scanout worker inside the hardware; another of its jobs waits. */
 	struct blocked_scanout_args busy_call[3] = {
-		{ .cli = busy.cli, .rc = 0 },
-		{ .cli = busy.cli, .rc = 0 },
-		{ .cli = busy.cli, .rc = 0 },
+		{.cli = busy.cli, .rc = 0},
+		{.cli = busy.cli, .rc = 0},
+		{.cli = busy.cli, .rc = 0},
 	};
 	pthread_t busy_th[3];
 	assert(pthread_create(&busy_th[0], NULL, blocked_scanout_caller, &busy_call[0]) == 0);
@@ -877,9 +887,9 @@ static void test_disconnect_cancels_unstarted_scanout(void)
 	struct blocked_scanout_args queued_call[QUEUED];
 	pthread_t queued_th[QUEUED];
 	for (int i = 0; i < QUEUED; i++) {
-		queued_call[i] = (struct blocked_scanout_args){ .cli = leaving.cli, .rc = 0 };
+		queued_call[i] = (struct blocked_scanout_args){.cli = leaving.cli, .rc = 0};
 		assert(pthread_create(&queued_th[i], NULL, blocked_scanout_caller,
-				      &queued_call[i]) == 0);
+		                      &queued_call[i]) == 0);
 	}
 	assert(wait_for_count(&leaving.sc.scanout_dispatched, QUEUED, 10000));
 
@@ -937,7 +947,7 @@ static void test_scanout_queue_is_bounded_per_client(void)
 	struct blocked_scanout_args calls[SCANOUT_QUEUE_LIMIT];
 	pthread_t threads[SCANOUT_QUEUE_LIMIT];
 	for (unsigned i = 0; i < SCANOUT_QUEUE_LIMIT; i++) {
-		calls[i] = (struct blocked_scanout_args){ .cli = heavy.cli, .rc = 0 };
+		calls[i] = (struct blocked_scanout_args){.cli = heavy.cli, .rc = 0};
 		assert(pthread_create(&threads[i], NULL, blocked_scanout_caller, &calls[i]) == 0);
 	}
 	assert(wait_for_count(&heavy.sc.scanout_dispatched, SCANOUT_QUEUE_LIMIT, 10000));
@@ -949,9 +959,9 @@ static void test_scanout_queue_is_bounded_per_client(void)
 	struct blocked_scanout_args other_calls[SCANOUT_QUEUE_LIMIT];
 	pthread_t other_threads[SCANOUT_QUEUE_LIMIT];
 	for (unsigned i = 0; i < SCANOUT_QUEUE_LIMIT; i++) {
-		other_calls[i] = (struct blocked_scanout_args){ .cli = other.cli, .rc = 0 };
+		other_calls[i] = (struct blocked_scanout_args){.cli = other.cli, .rc = 0};
 		assert(pthread_create(&other_threads[i], NULL, blocked_scanout_caller,
-				      &other_calls[i]) == 0);
+		                      &other_calls[i]) == 0);
 	}
 	assert(wait_for_count(&other.sc.scanout_dispatched, SCANOUT_QUEUE_LIMIT, 10000));
 	assert(scanout_call(other.cli) == -MACRDNA_LX_EAGAIN);
@@ -997,7 +1007,7 @@ static void test_shutdown_abandons_queued_scanout(void)
 	struct blocked_scanout_args calls[SCANOUT_QUEUE_LIMIT];
 	pthread_t threads[SCANOUT_QUEUE_LIMIT];
 	for (unsigned i = 0; i < SCANOUT_QUEUE_LIMIT; i++) {
-		calls[i] = (struct blocked_scanout_args){ .cli = conn.cli, .rc = 0 };
+		calls[i] = (struct blocked_scanout_args){.cli = conn.cli, .rc = 0};
 		assert(pthread_create(&threads[i], NULL, blocked_scanout_caller, &calls[i]) == 0);
 	}
 	assert(wait_for_count(&conn.sc.scanout_dispatched, SCANOUT_QUEUE_LIMIT, 10000));

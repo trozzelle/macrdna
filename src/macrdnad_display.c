@@ -24,16 +24,16 @@
 #define SCANOUT_MAX_PENDING_PER_CLIENT 16u
 
 struct scanout_job {
-	struct macrdnad_display      *disp;
-	struct macrdna_peer          *peer;
-	void                         *lx_client;
-	uint32_t                      req_id;
+	struct macrdnad_display *disp;
+	struct macrdna_peer *peer;
+	void *lx_client;
+	uint32_t req_id;
 	struct macrdna_lx_scanout_req req;
-	struct scanout_job           *next;
+	struct scanout_job *next;
 };
 
 #define MACRDNA_DISPLAY_MAX_SURFACES 32u
-#define MACRDNA_DISPLAY_PAGE_SIZE    16384ULL
+#define MACRDNA_DISPLAY_PAGE_SIZE 16384ULL
 
 /*
  * Memory the display surfaces' backing may hold. The driver frees a surface's backing when the
@@ -43,15 +43,15 @@ struct scanout_job {
  */
 struct display_budget {
 	pthread_mutex_t lock; /* leaf lock: nothing is called with it held */
-	uint32_t        refs; /* the display's, plus one per outstanding charge */
-	uint64_t        limit_bytes;
-	uint64_t        used_bytes;
+	uint32_t refs;        /* the display's, plus one per outstanding charge */
+	uint64_t limit_bytes;
+	uint64_t used_bytes;
 };
 
 /* One surface's claim on the budget, returned when its backing memory is freed. */
 struct display_charge {
 	struct display_budget *budget;
-	uint64_t               bytes;
+	uint64_t bytes;
 };
 
 enum surface_slot_state {
@@ -63,31 +63,31 @@ enum surface_slot_state {
 
 struct display_surface_rec {
 	enum surface_slot_state state;
-	uint32_t    surface_id;
+	uint32_t surface_id;
 	const void *owner_tag;
-	uint32_t    width;
-	uint32_t    height;
-	uint32_t    stride;
-	uint32_t    inflight; /* PRESENTs running on hw_surface without surface_lock */
-	void       *cpu_addr;
-	void       *hw_surface;
+	uint32_t width;
+	uint32_t height;
+	uint32_t stride;
+	uint32_t inflight; /* PRESENTs running on hw_surface without surface_lock */
+	void *cpu_addr;
+	void *hw_surface;
 };
 
 struct macrdnad_display {
 	const struct macrdnad_display_ops *ops;
-	void                              *hw_ctx;
-	bool                               enabled;
+	void *hw_ctx;
+	bool enabled;
 
 	/* Serializes DISPLAY_CTRL ops and stop(): the driver's mode sets can sleep for seconds. */
-	pthread_mutex_t                    ctrl_lock;
+	pthread_mutex_t ctrl_lock;
 
 	/* Async scanout worker pool (single ordered queue preserving per-client present order) */
-	pthread_mutex_t                    queue_lock;
-	pthread_cond_t                     queue_cv;
-	pthread_cond_t                     drain_cv;
-	struct scanout_job                *queue_head;
-	struct scanout_job                *queue_tail;
-	void                              *running_lx;
+	pthread_mutex_t queue_lock;
+	pthread_cond_t queue_cv;
+	pthread_cond_t drain_cv;
+	struct scanout_job *queue_head;
+	struct scanout_job *queue_tail;
+	void *running_lx;
 
 	/*
 	 * Slab-backed display staging surfaces. surface_lock guards surfaces[] and
@@ -95,14 +95,14 @@ struct macrdnad_display {
 	 * queue behind neither a control op nor each other's hardware work.
 	 * Lock order: surface_lock, then budget->lock.
 	 */
-	pthread_mutex_t                    surface_lock;
-	pthread_cond_t                     surface_cv; /* inflight of a RELEASING slot reached 0 */
-	struct display_budget             *budget;
-	uint32_t                           next_surface_id;
-	struct display_surface_rec         surfaces[MACRDNA_DISPLAY_MAX_SURFACES];
-	bool                               stopping;
-	bool                               worker_started;
-	pthread_t                          worker_thread;
+	pthread_mutex_t surface_lock;
+	pthread_cond_t surface_cv; /* inflight of a RELEASING slot reached 0 */
+	struct display_budget *budget;
+	uint32_t next_surface_id;
+	struct display_surface_rec surfaces[MACRDNA_DISPLAY_MAX_SURFACES];
+	bool stopping;
+	bool worker_started;
+	pthread_t worker_thread;
 };
 
 static bool is_auto_connector(const char *name)
@@ -129,13 +129,12 @@ static void copy_cstr_bounded(char *dst, size_t dst_cap, const char *src, size_t
  * Resolve an empty or "auto" connector name to the first connected connector
  * reported by probe(). When a concrete connector is specified, return it as-is.
  */
-static int resolve_connector_locked(struct macrdnad_display *disp,
-				    const char *requested,
-				    char out_name[MACRDNA_SCANOUT_NAME_BYTES])
+static int resolve_connector_locked(struct macrdnad_display *disp, const char *requested,
+                                    char out_name[MACRDNA_SCANOUT_NAME_BYTES])
 {
 	if (!is_auto_connector(requested)) {
-		copy_cstr_bounded(out_name, MACRDNA_SCANOUT_NAME_BYTES,
-				  requested, MACRDNA_SCANOUT_NAME_BYTES);
+		copy_cstr_bounded(out_name, MACRDNA_SCANOUT_NAME_BYTES, requested,
+		                  MACRDNA_SCANOUT_NAME_BYTES);
 		return 0;
 	}
 	if (!disp->ops || !disp->ops->probe)
@@ -154,7 +153,7 @@ static int resolve_connector_locked(struct macrdnad_display *disp,
 		/* DRM connector_status_connected == 1 */
 		if (rep.connector[i].status == 1u && rep.connector[i].name[0] != '\0') {
 			copy_cstr_bounded(out_name, MACRDNA_SCANOUT_NAME_BYTES,
-					  rep.connector[i].name, MACRDNA_SCANOUT_NAME_BYTES);
+			                  rep.connector[i].name, MACRDNA_SCANOUT_NAME_BYTES);
 			return 0;
 		}
 	}
@@ -182,15 +181,14 @@ static int probe_locked(struct macrdnad_display *disp)
  * driver started: its cached state then reads "unknown" with no modes.
  * Auto-resolved connectors were probed during resolution.
  */
-static bool needs_probe(const struct macrdnad_display *disp, const char *requested,
-			uint32_t status)
+static bool needs_probe(const struct macrdnad_display *disp, const char *requested, uint32_t status)
 {
 	return status == CONNECTOR_STATUS_UNKNOWN && !is_auto_connector(requested) &&
 	       disp->ops->probe != NULL;
 }
 
 static int query_modes_locked(struct macrdnad_display *disp, const char *requested,
-			      const char *conn_name, struct macrdna_display_modes_wire *out)
+                              const char *conn_name, struct macrdna_display_modes_wire *out)
 {
 	if (!disp->ops->modes)
 		return -MACRDNA_LX_EOPNOTSUPP;
@@ -207,7 +205,7 @@ static int query_modes_locked(struct macrdnad_display *disp, const char *request
 }
 
 static int query_monitor_locked(struct macrdnad_display *disp, const char *requested,
-				const char *conn_name, struct macrdna_display_monitor_wire *out)
+                                const char *conn_name, struct macrdna_display_monitor_wire *out)
 {
 	if (!disp->ops->monitor)
 		return -MACRDNA_LX_EOPNOTSUPP;
@@ -235,14 +233,14 @@ static int query_monitor_locked(struct macrdnad_display *disp, const char *reque
  * choose from: the connector lists no modes, or the request leaves everything
  * to the daemon and none of the modes is progressive.
  */
-static int pick_output_mode(const struct macrdna_display_modes_wire *m,
-			    uint32_t w, uint32_t h, uint32_t hz, uint32_t *pick_out)
+static int pick_output_mode(const struct macrdna_display_modes_wire *m, uint32_t w, uint32_t h,
+                            uint32_t hz, uint32_t *pick_out)
 {
 	uint32_t cnt = m->count;
 	if (cnt > MACRDNA_DISPLAY_MODES_MAX)
 		cnt = MACRDNA_DISPLAY_MODES_MAX;
 
-	uint32_t first     = UINT32_MAX;
+	uint32_t first = UINT32_MAX;
 	uint32_t preferred = UINT32_MAX;
 	for (uint32_t i = 0; i < cnt && preferred == UINT32_MAX; i++) {
 		const struct macrdna_display_mode_wire *mode = &m->mode[i];
@@ -260,15 +258,14 @@ static int pick_output_mode(const struct macrdna_display_modes_wire *m,
 	}
 	if (first == UINT32_MAX)
 		return (cnt != 0u && (w != 0u || hz != 0u)) ? -MACRDNA_LX_EINVAL
-							    : -MACRDNA_LX_ENOENT;
+		                                            : -MACRDNA_LX_ENOENT;
 	*pick_out = preferred != UINT32_MAX ? preferred : first;
 	return 0;
 }
 
 /* Fill the zero fields of an OUTPUT_ON mode from the connector's modes. */
 static int resolve_output_mode_locked(struct macrdnad_display *disp, const char *requested,
-				      const char *conn_name, uint32_t *w, uint32_t *h,
-				      uint32_t *hz)
+                                      const char *conn_name, uint32_t *w, uint32_t *h, uint32_t *hz)
 {
 	if (!disp->ops->modes)
 		return -MACRDNA_LX_EOPNOTSUPP;
@@ -343,13 +340,12 @@ static void *scanout_worker_main(void *arg)
 		memset(&resp, 0, sizeof(resp));
 		int r = -MACRDNA_LX_ENODEV;
 		if (disp->ops && disp->ops->scanout) {
-			r = disp->ops->scanout(disp->hw_ctx, job->lx_client,
-					       &job->req, &resp.state);
+			r = disp->ops->scanout(disp->hw_ctx, job->lx_client, &job->req,
+			                       &resp.state);
 		}
 		resp.driver_result = (int64_t)r;
-		(void)macrdna_peer_reply_simple(job->peer, MACRDNA_OP_LX_SCANOUT,
-					       job->req_id, 0,
-					       &resp, (uint32_t)sizeof(resp));
+		(void)macrdna_peer_reply_simple(job->peer, MACRDNA_OP_LX_SCANOUT, job->req_id, 0,
+		                                &resp, (uint32_t)sizeof(resp));
 		free(job);
 
 		pthread_mutex_lock(&disp->queue_lock);
@@ -369,7 +365,7 @@ static struct display_budget *budget_create(uint64_t limit_bytes)
 	if (!b)
 		return NULL;
 	pthread_mutex_init(&b->lock, NULL);
-	b->refs        = 1u;
+	b->refs = 1u;
 	b->limit_bytes = limit_bytes;
 	return b;
 }
@@ -405,8 +401,8 @@ static int charge_create(struct display_budget *b, uint64_t bytes, struct displa
 	pthread_mutex_unlock(&b->lock);
 
 	c->budget = b;
-	c->bytes  = bytes;
-	*out      = c;
+	c->bytes = bytes;
+	*out = c;
 	return 0;
 }
 
@@ -458,8 +454,8 @@ static uint32_t pick_surface_id_locked(const struct macrdnad_display *disp)
  * slot stays unpublished until the hardware surface exists.
  */
 static int reserve_surface_locked(struct macrdnad_display *disp, uint64_t bytes,
-				  struct display_surface_rec **rec_out,
-				  struct display_charge **charge_out)
+                                  struct display_surface_rec **rec_out,
+                                  struct display_charge **charge_out)
 {
 	struct display_surface_rec *rec = NULL;
 
@@ -478,9 +474,9 @@ static int reserve_surface_locked(struct macrdnad_display *disp, uint64_t bytes,
 		return r;
 
 	disp->next_surface_id = sid + 1u;
-	rec->state            = SLOT_ALLOCATING;
-	rec->surface_id       = sid;
-	*rec_out              = rec;
+	rec->state = SLOT_ALLOCATING;
+	rec->surface_id = sid;
+	*rec_out = rec;
 	return 0;
 }
 
@@ -494,8 +490,7 @@ static void unreserve_surface(struct macrdnad_display *disp, struct display_surf
 
 /* The published surface with this id owned by owner_tag, or NULL. */
 static struct display_surface_rec *find_surface_locked(struct macrdnad_display *disp,
-						       uint32_t surface_id,
-						       const void *owner_tag)
+                                                       uint32_t surface_id, const void *owner_tag)
 {
 	for (uint32_t i = 0; i < MACRDNA_DISPLAY_MAX_SURFACES; i++) {
 		struct display_surface_rec *rec = &disp->surfaces[i];
@@ -554,8 +549,8 @@ static void release_surfaces(struct macrdnad_display *disp, const void *owner_ta
 
 /* Every rectangle and move lies inside the surface. */
 static bool present_fits(const struct display_surface_rec *rec,
-			 const struct macrdna_display_rect_wire *rects, uint32_t rect_count,
-			 const struct macrdna_display_move_wire *moves, uint32_t move_count)
+                         const struct macrdna_display_rect_wire *rects, uint32_t rect_count,
+                         const struct macrdna_display_move_wire *moves, uint32_t move_count)
 {
 	for (uint32_t i = 0; i < rect_count; i++) {
 		if (rects[i].width == 0u || rects[i].height == 0u ||
@@ -574,11 +569,9 @@ static bool present_fits(const struct display_surface_rec *rec,
 }
 
 struct macrdnad_display *macrdnad_display_create(const struct macrdnad_display_ops *ops,
-						 void *hw_ctx,
-						 bool enabled)
+                                                 void *hw_ctx, bool enabled)
 {
-	struct macrdnad_display *disp =
-		(struct macrdnad_display *)calloc(1, sizeof(*disp));
+	struct macrdnad_display *disp = (struct macrdnad_display *)calloc(1, sizeof(*disp));
 	if (!disp)
 		return NULL;
 	disp->budget = budget_create(MACRDNA_DISPLAY_DEFAULT_SURFACE_BUDGET_BYTES);
@@ -586,8 +579,8 @@ struct macrdnad_display *macrdnad_display_create(const struct macrdnad_display_o
 		free(disp);
 		return NULL;
 	}
-	disp->ops     = ops;
-	disp->hw_ctx  = hw_ctx;
+	disp->ops = ops;
+	disp->hw_ctx = hw_ctx;
 	disp->enabled = enabled && (ops != NULL);
 	disp->next_surface_id = 1u;
 
@@ -700,7 +693,7 @@ void macrdnad_display_drain_client(struct macrdnad_display *disp, void *lx_clien
 	 * not started, and running them would only present stale frames. Drop them.
 	 */
 	struct scanout_job **link = &disp->queue_head;
-	struct scanout_job  *last = NULL;
+	struct scanout_job *last = NULL;
 	while (*link != NULL) {
 		struct scanout_job *job = *link;
 
@@ -720,20 +713,17 @@ void macrdnad_display_drain_client(struct macrdnad_display *disp, void *lx_clien
 	pthread_mutex_unlock(&disp->queue_lock);
 }
 
-void macrdnad_display_handle_ctrl(struct macrdnad_display *disp,
-				  struct macrdna_peer *peer,
-				  uint32_t req_id,
-				  const void *payload,
-				  uint32_t payload_len)
+void macrdnad_display_handle_ctrl(struct macrdnad_display *disp, struct macrdna_peer *peer,
+                                  uint32_t req_id, const void *payload, uint32_t payload_len)
 {
 	if (!disp || !disp->enabled || !disp->ops) {
 		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_CTRL, req_id,
-					       -MACRDNA_LX_ENODEV, NULL, 0);
+		                                -MACRDNA_LX_ENODEV, NULL, 0);
 		return;
 	}
 	if (!payload || payload_len != sizeof(struct macrdna_display_ctrl_req)) {
 		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_CTRL, req_id,
-					       -MACRDNA_LX_EINVAL, NULL, 0);
+		                                -MACRDNA_LX_EINVAL, NULL, 0);
 		return;
 	}
 
@@ -751,12 +741,12 @@ void macrdnad_display_handle_ctrl(struct macrdnad_display *disp,
 	switch (req.subop) {
 	case MACRDNA_DISP_STATUS:
 		r = disp->ops->status ? disp->ops->status(disp->hw_ctx, &resp.u.report)
-				      : -MACRDNA_LX_EOPNOTSUPP;
+		                      : -MACRDNA_LX_EOPNOTSUPP;
 		break;
 
 	case MACRDNA_DISP_PROBE:
 		r = disp->ops->probe ? disp->ops->probe(disp->hw_ctx, &resp.u.report)
-				     : -MACRDNA_LX_EOPNOTSUPP;
+		                     : -MACRDNA_LX_EOPNOTSUPP;
 		break;
 
 	case MACRDNA_DISP_MODES: {
@@ -790,17 +780,16 @@ void macrdnad_display_handle_ctrl(struct macrdnad_display *disp,
 		if (r == 0 && (w == 0u || h == 0u || hz == 0u))
 			r = resolve_output_mode_locked(disp, req.connector, conn_name, &w, &h, &hz);
 		if (r == 0) {
-			r = disp->ops->output_on
-				    ? disp->ops->output_on(disp->hw_ctx, conn_name,
-							   w, h, hz, &resp.u.report)
-				    : -MACRDNA_LX_EOPNOTSUPP;
+			r = disp->ops->output_on ? disp->ops->output_on(disp->hw_ctx, conn_name, w,
+			                                                h, hz, &resp.u.report)
+			                         : -MACRDNA_LX_EOPNOTSUPP;
 		}
 		break;
 	}
 
 	case MACRDNA_DISP_OUTPUT_OFF:
 		r = disp->ops->output_off ? disp->ops->output_off(disp->hw_ctx, &resp.u.report)
-					  : -MACRDNA_LX_EOPNOTSUPP;
+		                          : -MACRDNA_LX_EOPNOTSUPP;
 		break;
 
 	case MACRDNA_DISP_SHOW_PATTERN: {
@@ -809,16 +798,15 @@ void macrdnad_display_handle_ctrl(struct macrdnad_display *disp,
 			break;
 		}
 		const char *conn_arg = is_auto_connector(req.connector) ? NULL : req.connector;
-		r = disp->ops->show_pattern
-			    ? disp->ops->show_pattern(disp->hw_ctx, conn_arg,
-						      req.pattern, &resp.u.report)
-			    : -MACRDNA_LX_EOPNOTSUPP;
+		r = disp->ops->show_pattern ? disp->ops->show_pattern(disp->hw_ctx, conn_arg,
+		                                                      req.pattern, &resp.u.report)
+		                            : -MACRDNA_LX_EOPNOTSUPP;
 		break;
 	}
 
 	case MACRDNA_DISP_STATS:
 		r = disp->ops->stats ? disp->ops->stats(disp->hw_ctx, &resp.u.stats)
-				     : -MACRDNA_LX_EOPNOTSUPP;
+		                     : -MACRDNA_LX_EOPNOTSUPP;
 		break;
 
 	default:
@@ -829,38 +817,35 @@ void macrdnad_display_handle_ctrl(struct macrdnad_display *disp,
 	pthread_mutex_unlock(&disp->ctrl_lock);
 
 	(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_CTRL, req_id, r,
-				       r == 0 ? &resp : NULL,
-				       r == 0 ? (uint32_t)sizeof(resp) : 0u);
+	                                r == 0 ? &resp : NULL,
+	                                r == 0 ? (uint32_t)sizeof(resp) : 0u);
 }
 
-void macrdnad_display_handle_scanout(struct macrdnad_display *disp,
-				     struct macrdna_peer *peer,
-				     void *lx_client,
-				     uint32_t req_id,
-				     const void *payload,
-				     uint32_t payload_len)
+void macrdnad_display_handle_scanout(struct macrdnad_display *disp, struct macrdna_peer *peer,
+                                     void *lx_client, uint32_t req_id, const void *payload,
+                                     uint32_t payload_len)
 {
 	if (!disp || !disp->enabled || !disp->worker_started) {
 		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_LX_SCANOUT, req_id,
-					       -MACRDNA_LX_ENODEV, NULL, 0);
+		                                -MACRDNA_LX_ENODEV, NULL, 0);
 		return;
 	}
 	if (!lx_client || !payload || payload_len != sizeof(struct macrdna_lx_scanout_req)) {
 		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_LX_SCANOUT, req_id,
-					       -MACRDNA_LX_EINVAL, NULL, 0);
+		                                -MACRDNA_LX_EINVAL, NULL, 0);
 		return;
 	}
 
 	struct scanout_job *job = (struct scanout_job *)calloc(1, sizeof(*job));
 	if (!job) {
 		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_LX_SCANOUT, req_id,
-					       -MACRDNA_LX_ENOMEM, NULL, 0);
+		                                -MACRDNA_LX_ENOMEM, NULL, 0);
 		return;
 	}
-	job->disp      = disp;
-	job->peer      = peer;
+	job->disp = disp;
+	job->peer = peer;
 	job->lx_client = lx_client;
-	job->req_id    = req_id;
+	job->req_id = req_id;
 	memcpy(&job->req, payload, sizeof(job->req));
 
 	pthread_mutex_lock(&disp->queue_lock);
@@ -868,7 +853,7 @@ void macrdnad_display_handle_scanout(struct macrdnad_display *disp,
 		pthread_mutex_unlock(&disp->queue_lock);
 		free(job);
 		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_LX_SCANOUT, req_id,
-					       -MACRDNA_LX_ESHUTDOWN, NULL, 0);
+		                                -MACRDNA_LX_ESHUTDOWN, NULL, 0);
 
 		return;
 	}
@@ -876,7 +861,7 @@ void macrdnad_display_handle_scanout(struct macrdnad_display *disp,
 		pthread_mutex_unlock(&disp->queue_lock);
 		free(job);
 		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_LX_SCANOUT, req_id,
-					       -MACRDNA_LX_EAGAIN, NULL, 0);
+		                                -MACRDNA_LX_EAGAIN, NULL, 0);
 		return;
 	}
 	if (disp->queue_tail)
@@ -889,22 +874,20 @@ void macrdnad_display_handle_scanout(struct macrdnad_display *disp,
 }
 
 void macrdnad_display_handle_surface_alloc(struct macrdnad_display *disp,
-					   const struct macrdna_slab_ops *slab_ops,
-					   struct macrdna_peer *peer,
-					   const void *owner_tag,
-					   uint32_t req_id,
-					   const void *payload,
-					   uint32_t payload_len)
+                                           const struct macrdna_slab_ops *slab_ops,
+                                           struct macrdna_peer *peer, const void *owner_tag,
+                                           uint32_t req_id, const void *payload,
+                                           uint32_t payload_len)
 {
 	if (!disp || !disp->enabled || !disp->ops || !disp->ops->surface_alloc) {
 		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_SURFACE_ALLOC, req_id,
-					       -MACRDNA_LX_ENODEV, NULL, 0);
+		                                -MACRDNA_LX_ENODEV, NULL, 0);
 		return;
 	}
 	if (!slab_ops || !owner_tag || !payload ||
 	    payload_len != sizeof(struct macrdna_display_surface_alloc_req)) {
 		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_SURFACE_ALLOC, req_id,
-					       -MACRDNA_LX_EINVAL, NULL, 0);
+		                                -MACRDNA_LX_EINVAL, NULL, 0);
 		return;
 	}
 
@@ -912,7 +895,7 @@ void macrdnad_display_handle_surface_alloc(struct macrdnad_display *disp,
 	memcpy(&req, payload, sizeof(req));
 	if (req.width == 0u || req.height == 0u || req.width > 16384u || req.height > 16384u) {
 		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_SURFACE_ALLOC, req_id,
-					       -MACRDNA_LX_EINVAL, NULL, 0);
+		                                -MACRDNA_LX_EINVAL, NULL, 0);
 		return;
 	}
 
@@ -920,18 +903,18 @@ void macrdnad_display_handle_surface_alloc(struct macrdnad_display *disp,
 	uint64_t stride64 = req.stride ? (uint64_t)req.stride : ((min_stride + 255ULL) & ~255ULL);
 	if (stride64 < min_stride || (stride64 & 3ULL) != 0ULL || stride64 > UINT32_MAX) {
 		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_SURFACE_ALLOC, req_id,
-					       -MACRDNA_LX_EINVAL, NULL, 0);
+		                                -MACRDNA_LX_EINVAL, NULL, 0);
 		return;
 	}
 	uint32_t stride = (uint32_t)stride64;
 	uint64_t raw_size = stride64 * (uint64_t)req.height;
 	if (raw_size == 0ULL || raw_size > UINT64_MAX - (MACRDNA_DISPLAY_PAGE_SIZE - 1ULL)) {
 		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_SURFACE_ALLOC, req_id,
-					       -MACRDNA_LX_EINVAL, NULL, 0);
+		                                -MACRDNA_LX_EINVAL, NULL, 0);
 		return;
 	}
 	uint64_t aligned_size = (raw_size + (MACRDNA_DISPLAY_PAGE_SIZE - 1ULL)) &
-				~(MACRDNA_DISPLAY_PAGE_SIZE - 1ULL);
+	                        ~(MACRDNA_DISPLAY_PAGE_SIZE - 1ULL);
 
 	/*
 	 * Charge the budget before the hardware allocates, so concurrent requests cannot overshoot
@@ -944,8 +927,8 @@ void macrdnad_display_handle_surface_alloc(struct macrdnad_display *disp,
 	int r = reserve_surface_locked(disp, aligned_size, &rec, &charge);
 	pthread_mutex_unlock(&disp->surface_lock);
 	if (r != 0) {
-		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_SURFACE_ALLOC, req_id,
-					       r, NULL, 0);
+		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_SURFACE_ALLOC, req_id, r,
+		                                NULL, 0);
 		return;
 	}
 
@@ -953,55 +936,55 @@ void macrdnad_display_handle_surface_alloc(struct macrdnad_display *disp,
 	void *cpu_addr = NULL;
 	void *hw_surf = NULL;
 	r = disp->ops->surface_alloc(disp->hw_ctx, req.width, req.height, stride, aligned_size,
-				     charge_release, charge, &cpu_addr, &hw_surf);
+	                             charge_release, charge, &cpu_addr, &hw_surf);
 	if (r != 0) {
 		/* No backing exists and none will be reported freed: undo the reservation. */
 		charge_release(charge);
 		unreserve_surface(disp, rec);
-		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_SURFACE_ALLOC, req_id,
-					       r, NULL, 0);
+		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_SURFACE_ALLOC, req_id, r,
+		                                NULL, 0);
 		return;
 	}
 
 	struct macrdna_extents ext;
 	macrdna_extents_init(&ext, slab_ops);
-	int32_t er = macrdna_extents_add(&ext, MACRDNA_RANGE_CPU, 0u,
-					 (uint64_t)(uintptr_t)cpu_addr, aligned_size);
+	int32_t er = macrdna_extents_add(&ext, MACRDNA_RANGE_CPU, 0u, (uint64_t)(uintptr_t)cpu_addr,
+	                                 aligned_size);
 	if (er != 0 || ext.count == 0u) {
 		macrdna_extents_destroy(&ext);
 		/* The charge comes back when the backing is actually freed, not here. */
 		surface_put(disp, hw_surf);
 		unreserve_surface(disp, rec);
 		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_SURFACE_ALLOC, req_id,
-					       er != 0 ? er : -MACRDNA_LX_EIO, NULL, 0);
+		                                er != 0 ? er : -MACRDNA_LX_EIO, NULL, 0);
 		return;
 	}
 
 	pthread_mutex_lock(&disp->surface_lock);
-	rec->owner_tag  = owner_tag;
-	rec->width      = req.width;
-	rec->height     = req.height;
-	rec->stride     = stride;
-	rec->cpu_addr   = cpu_addr;
+	rec->owner_tag = owner_tag;
+	rec->width = req.width;
+	rec->height = req.height;
+	rec->stride = stride;
+	rec->cpu_addr = cpu_addr;
 	rec->hw_surface = hw_surf;
-	rec->state      = SLOT_READY;
-	uint32_t sid    = rec->surface_id;
+	rec->state = SLOT_READY;
+	uint32_t sid = rec->surface_id;
 	pthread_mutex_unlock(&disp->surface_lock);
 
 	struct macrdna_display_surface_alloc_resp resp = {
 		.surface_id = sid,
-		.stride     = stride,
-		.size       = aligned_size,
-		.nextents   = ext.count,
-		.reserved   = 0u,
+		.stride = stride,
+		.size = aligned_size,
+		.nextents = ext.count,
+		.reserved = 0u,
 	};
 	struct macrdna_reply_spec rs = {
-		.op        = MACRDNA_OP_DISPLAY_SURFACE_ALLOC,
-		.req_id    = req_id,
-		.status    = 0,
-		.part0     = &resp,
+		.op = MACRDNA_OP_DISPLAY_SURFACE_ALLOC,
+		.req_id = req_id,
+		.status = 0,
+		.part0 = &resp,
 		.part0_len = (uint32_t)sizeof(resp),
-		.part1     = ext.items,
+		.part1 = ext.items,
 		.part1_len = ext.count * (uint32_t)sizeof(struct macrdna_mmap_extent),
 		.slab_mask = ext.slab_mask,
 	};
@@ -1011,30 +994,29 @@ void macrdnad_display_handle_surface_alloc(struct macrdnad_display *disp,
 		void *hs = NULL;
 
 		pthread_mutex_lock(&disp->surface_lock);
-		if (rec->state == SLOT_READY && rec->surface_id == sid && rec->owner_tag == owner_tag)
+		if (rec->state == SLOT_READY && rec->surface_id == sid &&
+		    rec->owner_tag == owner_tag)
 			hs = surface_detach_locked(disp, rec);
 		pthread_mutex_unlock(&disp->surface_lock);
 		surface_put(disp, hs);
-		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_SURFACE_ALLOC, req_id,
-					       sr, NULL, 0);
+		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_SURFACE_ALLOC, req_id, sr,
+		                                NULL, 0);
 	}
 }
 
-void macrdnad_display_handle_surface_free(struct macrdnad_display *disp,
-					  struct macrdna_peer *peer,
-					  const void *owner_tag,
-					  uint32_t req_id,
-					  const void *payload,
-					  uint32_t payload_len)
+void macrdnad_display_handle_surface_free(struct macrdnad_display *disp, struct macrdna_peer *peer,
+                                          const void *owner_tag, uint32_t req_id,
+                                          const void *payload, uint32_t payload_len)
 {
 	if (!disp || !disp->enabled) {
 		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_SURFACE_FREE, req_id,
-					       -MACRDNA_LX_ENODEV, NULL, 0);
+		                                -MACRDNA_LX_ENODEV, NULL, 0);
 		return;
 	}
-	if (!owner_tag || !payload || payload_len != sizeof(struct macrdna_display_surface_free_req)) {
+	if (!owner_tag || !payload ||
+	    payload_len != sizeof(struct macrdna_display_surface_free_req)) {
 		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_SURFACE_FREE, req_id,
-					       -MACRDNA_LX_EINVAL, NULL, 0);
+		                                -MACRDNA_LX_EINVAL, NULL, 0);
 		return;
 	}
 	struct macrdna_display_surface_free_req req;
@@ -1055,21 +1037,18 @@ void macrdnad_display_handle_surface_free(struct macrdnad_display *disp,
 	(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_SURFACE_FREE, req_id, r, NULL, 0);
 }
 
-void macrdnad_display_handle_present(struct macrdnad_display *disp,
-				     struct macrdna_peer *peer,
-				     const void *owner_tag,
-				     uint32_t req_id,
-				     const void *payload,
-				     uint32_t payload_len)
+void macrdnad_display_handle_present(struct macrdnad_display *disp, struct macrdna_peer *peer,
+                                     const void *owner_tag, uint32_t req_id, const void *payload,
+                                     uint32_t payload_len)
 {
 	if (!disp || !disp->enabled || !disp->ops || !disp->ops->surface_present) {
 		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_PRESENT, req_id,
-					       -MACRDNA_LX_ENODEV, NULL, 0);
+		                                -MACRDNA_LX_ENODEV, NULL, 0);
 		return;
 	}
 	if (!owner_tag || !payload || payload_len < sizeof(struct macrdna_display_present_req)) {
 		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_PRESENT, req_id,
-					       -MACRDNA_LX_EINVAL, NULL, 0);
+		                                -MACRDNA_LX_EINVAL, NULL, 0);
 		return;
 	}
 	struct macrdna_display_present_req req;
@@ -1077,15 +1056,15 @@ void macrdnad_display_handle_present(struct macrdnad_display *disp,
 	if (req.rect_count > MACRDNA_DISPLAY_MAX_RECTS ||
 	    req.move_count > MACRDNA_DISPLAY_MAX_MOVES) {
 		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_PRESENT, req_id,
-					       -MACRDNA_LX_EINVAL, NULL, 0);
+		                                -MACRDNA_LX_EINVAL, NULL, 0);
 		return;
 	}
 	size_t need = sizeof(req) +
-		      (size_t)req.rect_count * sizeof(struct macrdna_display_rect_wire) +
-		      (size_t)req.move_count * sizeof(struct macrdna_display_move_wire);
+	              (size_t)req.rect_count * sizeof(struct macrdna_display_rect_wire) +
+	              (size_t)req.move_count * sizeof(struct macrdna_display_move_wire);
 	if (payload_len != need) {
 		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_PRESENT, req_id,
-					       -MACRDNA_LX_EINVAL, NULL, 0);
+		                                -MACRDNA_LX_EINVAL, NULL, 0);
 		return;
 	}
 
@@ -1123,10 +1102,9 @@ void macrdnad_display_handle_present(struct macrdnad_display *disp,
 
 	if (running) {
 		/* A present lasts as long as the GPU copy: no lock is held across it. */
-		r = disp->ops->surface_present(disp->hw_ctx, hw_surface,
-					       req.rect_count ? rects : NULL, req.rect_count,
-					       req.move_count ? moves : NULL, req.move_count,
-					       req.capture_ns, &stats);
+		r = disp->ops->surface_present(
+			disp->hw_ctx, hw_surface, req.rect_count ? rects : NULL, req.rect_count,
+			req.move_count ? moves : NULL, req.move_count, req.capture_ns, &stats);
 
 		pthread_mutex_lock(&disp->surface_lock);
 		if (--rec->inflight == 0u && rec->state == SLOT_RELEASING)
@@ -1135,6 +1113,6 @@ void macrdnad_display_handle_present(struct macrdnad_display *disp,
 	}
 
 	(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_DISPLAY_PRESENT, req_id, r,
-				       r == 0 ? &stats : NULL,
-				       r == 0 ? (uint32_t)sizeof(stats) : 0u);
+	                                r == 0 ? &stats : NULL,
+	                                r == 0 ? (uint32_t)sizeof(stats) : 0u);
 }

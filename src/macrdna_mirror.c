@@ -24,12 +24,11 @@
 #include <wmmintrin.h>
 #endif
 
-#define MACRDNA_MIRROR_PAGES_PER_BLOCK \
-	(MACRDNA_MIRROR_BLOCK_BYTES / MACRDNA_MIRROR_PAGE_BYTES)
+#define MACRDNA_MIRROR_PAGES_PER_BLOCK (MACRDNA_MIRROR_BLOCK_BYTES / MACRDNA_MIRROR_PAGE_BYTES)
 #define MACRDNA_MIRROR_MAX_STRIPES 4u
 
 _Static_assert(MACRDNA_MIRROR_PAGES_PER_BLOCK == 32u,
-	       "block bitset packing assumes 32 pages per 128 KiB block");
+               "block bitset packing assumes 32 pages per 128 KiB block");
 
 struct macrdna_mirror_page_hash {
 	uint64_t lo;
@@ -64,22 +63,22 @@ static inline uint8x16_t mirror_aes_round(uint8x16_t h, uint8x16_t k)
 static struct macrdna_mirror_page_hash mirror_hash_page_4k_aes(const uint8_t *p)
 {
 	static const uint64_t k_init[4][2] = {
-		{ 0x243f6a8885a308d3ULL, 0x13198a2e03707344ULL },
-		{ 0xa4093822299f31d0ULL, 0x082efa98ec4e6c89ULL },
-		{ 0x452821e638d01377ULL, 0xbe5466cf34e90c6cULL },
-		{ 0xc0ac29b7c97c50ddULL, 0x3f84d5b5b5470917ULL },
+		{0x243f6a8885a308d3ULL, 0x13198a2e03707344ULL},
+		{0xa4093822299f31d0ULL, 0x082efa98ec4e6c89ULL},
+		{0x452821e638d01377ULL, 0xbe5466cf34e90c6cULL},
+		{0xc0ac29b7c97c50ddULL, 0x3f84d5b5b5470917ULL},
 	};
 	static const uint64_t k_lane[4][2] = {
-		{ 0x9216d5d98979fb1bULL, 0xd1310ba698dfb5acULL },
-		{ 0x2ffd72dbd01adfb7ULL, 0xb8e1afed6a267e96ULL },
-		{ 0xba7c9045f12c7f99ULL, 0x24a19947b3916cf7ULL },
-		{ 0x0801f2e2858efc16ULL, 0x636920d871574e69ULL },
+		{0x9216d5d98979fb1bULL, 0xd1310ba698dfb5acULL},
+		{0x2ffd72dbd01adfb7ULL, 0xb8e1afed6a267e96ULL},
+		{0xba7c9045f12c7f99ULL, 0x24a19947b3916cf7ULL},
+		{0x0801f2e2858efc16ULL, 0x636920d871574e69ULL},
 	};
 	static const uint64_t k_red[4][2] = {
-		{ 0xa458fea3f4933d7eULL, 0x0d95748f728eb658ULL },
-		{ 0x718bcd5882154aeeULL, 0x7b54a41dc25a59b5ULL },
-		{ 0x9c30d5392af26013ULL, 0xc5d1b023286085f0ULL },
-		{ 0xca417918b8db38efULL, 0x8e79dcb0603a180eULL },
+		{0xa458fea3f4933d7eULL, 0x0d95748f728eb658ULL},
+		{0x718bcd5882154aeeULL, 0x7b54a41dc25a59b5ULL},
+		{0x9c30d5392af26013ULL, 0xc5d1b023286085f0ULL},
+		{0xca417918b8db38efULL, 0x8e79dcb0603a180eULL},
 	};
 
 	uint8x16_t h0 = vreinterpretq_u8_u64(vld1q_u64(k_init[0]));
@@ -140,25 +139,25 @@ static bool mirror_x86_has_aes(void)
 	return has;
 }
 
-__attribute__((target("aes")))
-static struct macrdna_mirror_page_hash mirror_hash_page_4k_aesni(const uint8_t *p)
+__attribute__((target("aes"))) static struct macrdna_mirror_page_hash
+mirror_hash_page_4k_aesni(const uint8_t *p)
 {
-	__m128i h0 = _mm_set_epi64x((long long)0x13198a2e03707344ULL,
-				    (long long)0x243f6a8885a308d3ULL);
-	__m128i h1 = _mm_set_epi64x((long long)0x082efa98ec4e6c89ULL,
-				    (long long)0xa4093822299f31d0ULL);
-	__m128i h2 = _mm_set_epi64x((long long)0xbe5466cf34e90c6cULL,
-				    (long long)0x452821e638d01377ULL);
-	__m128i h3 = _mm_set_epi64x((long long)0x3f84d5b5b5470917ULL,
-				    (long long)0xc0ac29b7c97c50ddULL);
-	const __m128i k0 = _mm_set_epi64x((long long)0xd1310ba698dfb5acULL,
-					  (long long)0x9216d5d98979fb1bULL);
-	const __m128i k1 = _mm_set_epi64x((long long)0xb8e1afed6a267e96ULL,
-					  (long long)0x2ffd72dbd01adfb7ULL);
-	const __m128i k2 = _mm_set_epi64x((long long)0x24a19947b3916cf7ULL,
-					  (long long)0xba7c9045f12c7f99ULL);
-	const __m128i k3 = _mm_set_epi64x((long long)0x636920d871574e69ULL,
-					  (long long)0x0801f2e2858efc16ULL);
+	__m128i h0 =
+		_mm_set_epi64x((long long)0x13198a2e03707344ULL, (long long)0x243f6a8885a308d3ULL);
+	__m128i h1 =
+		_mm_set_epi64x((long long)0x082efa98ec4e6c89ULL, (long long)0xa4093822299f31d0ULL);
+	__m128i h2 =
+		_mm_set_epi64x((long long)0xbe5466cf34e90c6cULL, (long long)0x452821e638d01377ULL);
+	__m128i h3 =
+		_mm_set_epi64x((long long)0x3f84d5b5b5470917ULL, (long long)0xc0ac29b7c97c50ddULL);
+	const __m128i k0 =
+		_mm_set_epi64x((long long)0xd1310ba698dfb5acULL, (long long)0x9216d5d98979fb1bULL);
+	const __m128i k1 =
+		_mm_set_epi64x((long long)0xb8e1afed6a267e96ULL, (long long)0x2ffd72dbd01adfb7ULL);
+	const __m128i k2 =
+		_mm_set_epi64x((long long)0x24a19947b3916cf7ULL, (long long)0xba7c9045f12c7f99ULL);
+	const __m128i k3 =
+		_mm_set_epi64x((long long)0x636920d871574e69ULL, (long long)0x0801f2e2858efc16ULL);
 
 	for (size_t i = 0u; i < MACRDNA_MIRROR_PAGE_BYTES; i += 64u) {
 		__m128i d0, d1, d2, d3;
@@ -173,14 +172,14 @@ static struct macrdna_mirror_page_hash mirror_hash_page_4k_aesni(const uint8_t *
 		h3 = _mm_aesenc_si128(h3, d3);
 	}
 
-	const __m128i r0 = _mm_set_epi64x((long long)0x0d95748f728eb658ULL,
-					  (long long)0xa458fea3f4933d7eULL);
-	const __m128i r1 = _mm_set_epi64x((long long)0x7b54a41dc25a59b5ULL,
-					  (long long)0x718bcd5882154aeeULL);
-	const __m128i r2 = _mm_set_epi64x((long long)0xc5d1b023286085f0ULL,
-					  (long long)0x9c30d5392af26013ULL);
-	const __m128i r3 = _mm_set_epi64x((long long)0x8e79dcb0603a180eULL,
-					  (long long)0xca417918b8db38efULL);
+	const __m128i r0 =
+		_mm_set_epi64x((long long)0x0d95748f728eb658ULL, (long long)0xa458fea3f4933d7eULL);
+	const __m128i r1 =
+		_mm_set_epi64x((long long)0x7b54a41dc25a59b5ULL, (long long)0x718bcd5882154aeeULL);
+	const __m128i r2 =
+		_mm_set_epi64x((long long)0xc5d1b023286085f0ULL, (long long)0x9c30d5392af26013ULL);
+	const __m128i r3 =
+		_mm_set_epi64x((long long)0x8e79dcb0603a180eULL, (long long)0xca417918b8db38efULL);
 	h0 = _mm_aesenc_si128(_mm_aesenc_si128(h0, k0), r0);
 	h1 = _mm_aesenc_si128(_mm_aesenc_si128(h1, k1), r1);
 	h2 = _mm_aesenc_si128(_mm_aesenc_si128(h2, k2), r2);
@@ -242,8 +241,8 @@ static inline bool mirror_hash_use_aes(void)
 #endif
 }
 
-static inline struct macrdna_mirror_page_hash
-mirror_hash_page_4k_fast(const uint8_t *p, bool use_aes)
+static inline struct macrdna_mirror_page_hash mirror_hash_page_4k_fast(const uint8_t *p,
+                                                                       bool use_aes)
 {
 #if defined(__aarch64__) && defined(__ARM_FEATURE_CRYPTO)
 	(void)use_aes;
@@ -303,9 +302,8 @@ static void bitset_set_bit(struct macrdna_mirror_bitset *bs, size_t bit)
 		bs->words[bit / 64u] |= (1ULL << (bit % 64u));
 }
 
-static void bitset_set_or_clear_range(struct macrdna_mirror_bitset *bs,
-				      size_t first_bit, size_t last_bit_excl,
-				      bool set)
+static void bitset_set_or_clear_range(struct macrdna_mirror_bitset *bs, size_t first_bit,
+                                      size_t last_bit_excl, bool set)
 {
 	if (first_bit >= last_bit_excl || first_bit >= bs->num_bits)
 		return;
@@ -346,9 +344,8 @@ static void bitset_clear_all(struct macrdna_mirror_bitset *bs)
 		memset(bs->words, 0, bs->num_words * sizeof(uint64_t));
 }
 
-static bool bitset_next_set(const struct macrdna_mirror_bitset *bs,
-			    size_t start_bit, size_t end_bit_excl,
-			    size_t *out_bit)
+static bool bitset_next_set(const struct macrdna_mirror_bitset *bs, size_t start_bit,
+                            size_t end_bit_excl, size_t *out_bit)
 {
 	if (end_bit_excl > bs->num_bits)
 		end_bit_excl = bs->num_bits;
@@ -376,8 +373,8 @@ static bool bitset_next_set(const struct macrdna_mirror_bitset *bs,
 	}
 }
 
-static size_t bitset_find_run_end(const struct macrdna_mirror_bitset *bs,
-				  size_t start_bit, size_t end_bit_excl)
+static size_t bitset_find_run_end(const struct macrdna_mirror_bitset *bs, size_t start_bit,
+                                  size_t end_bit_excl)
 {
 	if (end_bit_excl > bs->num_bits)
 		end_bit_excl = bs->num_bits;
@@ -403,9 +400,8 @@ static size_t bitset_find_run_end(const struct macrdna_mirror_bitset *bs,
 	}
 }
 
-static bool mirror_clamp_page_range(uint64_t bo_size, uint64_t offset,
-				    uint64_t length, size_t *first_page,
-				    size_t *last_page_excl)
+static bool mirror_clamp_page_range(uint64_t bo_size, uint64_t offset, uint64_t length,
+                                    size_t *first_page, size_t *last_page_excl)
 {
 	if (bo_size == 0u || length == 0u || offset >= bo_size)
 		return false;
@@ -419,9 +415,8 @@ static bool mirror_clamp_page_range(uint64_t bo_size, uint64_t offset,
 	return *first_page < *last_page_excl;
 }
 
-static struct macrdna_mirror_span mirror_pages_to_span(uint64_t bo_size,
-						       size_t p_start,
-						       size_t p_end_excl)
+static struct macrdna_mirror_span mirror_pages_to_span(uint64_t bo_size, size_t p_start,
+                                                       size_t p_end_excl)
 {
 	uint64_t off = (uint64_t)p_start * MACRDNA_MIRROR_PAGE_BYTES;
 	uint64_t end = (uint64_t)p_end_excl * MACRDNA_MIRROR_PAGE_BYTES;
@@ -439,11 +434,9 @@ static struct macrdna_mirror_span mirror_pages_to_span(uint64_t bo_size,
  * block `blk_idx`, restricted to [range_first_page, range_last_page_excl).
  * Relies on MACRDNA_MIRROR_PAGES_PER_BLOCK == 32 (two blocks per uint64_t word).
  */
-static bool mirror_block_dirty_bounds(const struct macrdna_mirror_bitset *pages,
-				      size_t blk_idx, size_t range_first_page,
-				      size_t range_last_page_excl,
-				      size_t *b_first_out,
-				      size_t *b_last_excl_out)
+static bool mirror_block_dirty_bounds(const struct macrdna_mirror_bitset *pages, size_t blk_idx,
+                                      size_t range_first_page, size_t range_last_page_excl,
+                                      size_t *b_first_out, size_t *b_last_excl_out)
 {
 	size_t blk_base = blk_idx * MACRDNA_MIRROR_PAGES_PER_BLOCK;
 	size_t p0 = (range_first_page > blk_base) ? range_first_page : blk_base;
@@ -469,16 +462,15 @@ static bool mirror_block_dirty_bounds(const struct macrdna_mirror_bitset *pages,
 	return true;
 }
 
-static size_t mirror_collect_block_bounds(
-	const struct macrdna_mirror_bo *m,
-	const struct macrdna_mirror_bitset *pages,
-	const struct macrdna_mirror_bitset *blocks, size_t range_first_page,
-	size_t range_last_page_excl, struct macrdna_mirror_span *out,
-	size_t max_spans, bool bucket_collapse, size_t total_block_spans)
+static size_t mirror_collect_block_bounds(const struct macrdna_mirror_bo *m,
+                                          const struct macrdna_mirror_bitset *pages,
+                                          const struct macrdna_mirror_bitset *blocks,
+                                          size_t range_first_page, size_t range_last_page_excl,
+                                          struct macrdna_mirror_span *out, size_t max_spans,
+                                          bool bucket_collapse, size_t total_block_spans)
 {
 	size_t blk_first = range_first_page / MACRDNA_MIRROR_PAGES_PER_BLOCK;
-	size_t blk_last_excl =
-		(range_last_page_excl - 1u) / MACRDNA_MIRROR_PAGES_PER_BLOCK + 1u;
+	size_t blk_last_excl = (range_last_page_excl - 1u) / MACRDNA_MIRROR_PAGES_PER_BLOCK + 1u;
 	size_t count = 0u;
 	bool have_cur = false;
 	size_t cur_start = 0u;
@@ -493,14 +485,13 @@ static size_t mirror_collect_block_bounds(
 
 	size_t blk = blk_first;
 	while (blk < blk_last_excl) {
-		if (blocks != NULL &&
-		    !bitset_next_set(blocks, blk, blk_last_excl, &blk))
+		if (blocks != NULL && !bitset_next_set(blocks, blk, blk_last_excl, &blk))
 			break;
 
 		size_t bf = 0u;
 		size_t bl = 0u;
-		if (!mirror_block_dirty_bounds(pages, blk, range_first_page,
-					       range_last_page_excl, &bf, &bl)) {
+		if (!mirror_block_dirty_bounds(pages, blk, range_first_page, range_last_page_excl,
+		                               &bf, &bl)) {
 			blk++;
 			continue;
 		}
@@ -513,22 +504,18 @@ static size_t mirror_collect_block_bounds(
 			cur_end = bl;
 		} else {
 			if (bucket_collapse) {
-				size_t bucket = (size_t)(
-					((__uint128_t)count * max_spans) /
-					total_block_spans);
+				size_t bucket = (size_t)(((__uint128_t)count * max_spans) /
+				                         total_block_spans);
 				struct macrdna_mirror_span sp =
-					mirror_pages_to_span(m->size, cur_start,
-							     cur_end);
+					mirror_pages_to_span(m->size, cur_start, cur_end);
 				if (out[bucket].length == 0u) {
 					out[bucket] = sp;
 				} else {
 					out[bucket].length =
-						(sp.offset + sp.length) -
-						out[bucket].offset;
+						(sp.offset + sp.length) - out[bucket].offset;
 				}
 			} else if (count < max_spans) {
-				out[count] = mirror_pages_to_span(
-					m->size, cur_start, cur_end);
+				out[count] = mirror_pages_to_span(m->size, cur_start, cur_end);
 			}
 			count++;
 			cur_start = bf;
@@ -540,19 +527,16 @@ static size_t mirror_collect_block_bounds(
 	if (have_cur) {
 		if (bucket_collapse) {
 			size_t bucket =
-				(size_t)(((__uint128_t)count * max_spans) /
-					 total_block_spans);
+				(size_t)(((__uint128_t)count * max_spans) / total_block_spans);
 			struct macrdna_mirror_span sp =
 				mirror_pages_to_span(m->size, cur_start, cur_end);
 			if (out[bucket].length == 0u) {
 				out[bucket] = sp;
 			} else {
-				out[bucket].length = (sp.offset + sp.length) -
-						     out[bucket].offset;
+				out[bucket].length = (sp.offset + sp.length) - out[bucket].offset;
 			}
 		} else if (count < max_spans) {
-			out[count] =
-				mirror_pages_to_span(m->size, cur_start, cur_end);
+			out[count] = mirror_pages_to_span(m->size, cur_start, cur_end);
 		}
 		count++;
 	}
@@ -560,13 +544,12 @@ static size_t mirror_collect_block_bounds(
 	return bucket_collapse ? max_spans : count;
 }
 
-static size_t mirror_collect_spans_in_range(
-	const struct macrdna_mirror_bo *m,
-	const struct macrdna_mirror_bitset *pages,
-	const struct macrdna_mirror_bitset *blocks, size_t range_first_page,
-	size_t range_last_page_excl, bool exact_ranges,
-	struct macrdna_mirror_span *out, size_t max_spans,
-	bool *used_coalescing_out)
+static size_t mirror_collect_spans_in_range(const struct macrdna_mirror_bo *m,
+                                            const struct macrdna_mirror_bitset *pages,
+                                            const struct macrdna_mirror_bitset *blocks,
+                                            size_t range_first_page, size_t range_last_page_excl,
+                                            bool exact_ranges, struct macrdna_mirror_span *out,
+                                            size_t max_spans, bool *used_coalescing_out)
 {
 	if (used_coalescing_out != NULL)
 		*used_coalescing_out = false;
@@ -583,12 +566,9 @@ static size_t mirror_collect_spans_in_range(
 		bool exceeded = false;
 
 		while (bitset_next_set(pages, p, range_last_page_excl, &p)) {
-			size_t run_end =
-				bitset_find_run_end(pages, p + 1u,
-						    range_last_page_excl);
+			size_t run_end = bitset_find_run_end(pages, p + 1u, range_last_page_excl);
 			if (n < max_spans) {
-				out[n] = mirror_pages_to_span(m->size, p,
-							      run_end);
+				out[n] = mirror_pages_to_span(m->size, p, run_end);
 				n++;
 			} else {
 				exceeded = true;
@@ -600,9 +580,9 @@ static size_t mirror_collect_spans_in_range(
 			return n;
 	}
 
-	size_t blk_spans = mirror_collect_block_bounds(
-		m, pages, blocks, range_first_page, range_last_page_excl, out,
-		max_spans, false, 0u);
+	size_t blk_spans =
+		mirror_collect_block_bounds(m, pages, blocks, range_first_page,
+	                                    range_last_page_excl, out, max_spans, false, 0u);
 	if (blk_spans == 0u)
 		return 0u;
 
@@ -612,14 +592,13 @@ static size_t mirror_collect_spans_in_range(
 	if (blk_spans <= max_spans)
 		return blk_spans;
 
-	return mirror_collect_block_bounds(
-		m, pages, blocks, range_first_page, range_last_page_excl, out,
-		max_spans, true, blk_spans);
+	return mirror_collect_block_bounds(m, pages, blocks, range_first_page, range_last_page_excl,
+	                                   out, max_spans, true, blk_spans);
 }
 
 static void mirror_record_submit_stats(struct macrdna_mirror_stats *stats,
-				       const struct macrdna_mirror_span *spans,
-				       size_t nspans, bool used_coalescing)
+                                       const struct macrdna_mirror_span *spans, size_t nspans,
+                                       bool used_coalescing)
 {
 	if (stats == NULL || nspans == 0u)
 		return;
@@ -635,28 +614,21 @@ static void mirror_record_submit_stats(struct macrdna_mirror_stats *stats,
 		stats->coalesced_spans += (uint64_t)nspans;
 }
 
-struct macrdna_mirror_bo *macrdna_mirror_bo_create(uint64_t size,
-						   enum macrdna_mirror_mode mode,
-						   bool read_only_gpu,
-						   bool exact_ranges)
+struct macrdna_mirror_bo *macrdna_mirror_bo_create(uint64_t size, enum macrdna_mirror_mode mode,
+                                                   bool read_only_gpu, bool exact_ranges)
 {
-	if (mode != MACRDNA_MIRROR_WRITER_DECLARED &&
-	    mode != MACRDNA_MIRROR_DIFF_SCAN)
+	if (mode != MACRDNA_MIRROR_WRITER_DECLARED && mode != MACRDNA_MIRROR_DIFF_SCAN)
 		return NULL;
 
-	uint64_t pages_u64 =
-		(size == 0u) ? 0u : ((size - 1u) / MACRDNA_MIRROR_PAGE_BYTES + 1u);
+	uint64_t pages_u64 = (size == 0u) ? 0u : ((size - 1u) / MACRDNA_MIRROR_PAGE_BYTES + 1u);
 	if (pages_u64 > SIZE_MAX / MACRDNA_MIRROR_PAGE_BYTES)
 		return NULL;
 
 	size_t num_pages = (size_t)pages_u64;
 	size_t num_blocks =
-		(num_pages == 0u)
-			? 0u
-			: ((num_pages - 1u) / MACRDNA_MIRROR_PAGES_PER_BLOCK + 1u);
+		(num_pages == 0u) ? 0u : ((num_pages - 1u) / MACRDNA_MIRROR_PAGES_PER_BLOCK + 1u);
 
-	struct macrdna_mirror_bo *m =
-		(struct macrdna_mirror_bo *)calloc(1u, sizeof(*m));
+	struct macrdna_mirror_bo *m = (struct macrdna_mirror_bo *)calloc(1u, sizeof(*m));
 	if (m == NULL)
 		return NULL;
 
@@ -688,39 +660,33 @@ void macrdna_mirror_bo_destroy(struct macrdna_mirror_bo *m)
 	free(m);
 }
 
-void macrdna_mirror_mark_dirty(struct macrdna_mirror_bo *m, uint64_t offset,
-			       uint64_t length)
+void macrdna_mirror_mark_dirty(struct macrdna_mirror_bo *m, uint64_t offset, uint64_t length)
 {
 	if (m == NULL)
 		return;
 
 	size_t first_page = 0u;
 	size_t last_page_excl = 0u;
-	if (!mirror_clamp_page_range(m->size, offset, length, &first_page,
-				     &last_page_excl))
+	if (!mirror_clamp_page_range(m->size, offset, length, &first_page, &last_page_excl))
 		return;
 
-	bitset_set_or_clear_range(&m->dirty_pages, first_page, last_page_excl,
-				  true);
+	bitset_set_or_clear_range(&m->dirty_pages, first_page, last_page_excl, true);
 	size_t first_blk = first_page / MACRDNA_MIRROR_PAGES_PER_BLOCK;
-	size_t last_blk_excl =
-		(last_page_excl - 1u) / MACRDNA_MIRROR_PAGES_PER_BLOCK + 1u;
-	bitset_set_or_clear_range(&m->dirty_blocks, first_blk, last_blk_excl,
-				  true);
+	size_t last_blk_excl = (last_page_excl - 1u) / MACRDNA_MIRROR_PAGES_PER_BLOCK + 1u;
+	bitset_set_or_clear_range(&m->dirty_blocks, first_blk, last_blk_excl, true);
 }
 
 size_t macrdna_mirror_collect_writer_spans(struct macrdna_mirror_bo *m,
-					   struct macrdna_mirror_span *out,
-					   size_t max_spans,
-					   struct macrdna_mirror_stats *stats)
+                                           struct macrdna_mirror_span *out, size_t max_spans,
+                                           struct macrdna_mirror_stats *stats)
 {
 	if (m == NULL || out == NULL || max_spans == 0u || m->num_pages == 0u)
 		return 0u;
 
 	bool used_coalescing = false;
-	size_t n = mirror_collect_spans_in_range(
-		m, &m->dirty_pages, &m->dirty_blocks, 0u, m->num_pages,
-		m->exact_ranges, out, max_spans, &used_coalescing);
+	size_t n = mirror_collect_spans_in_range(m, &m->dirty_pages, &m->dirty_blocks, 0u,
+	                                         m->num_pages, m->exact_ranges, out, max_spans,
+	                                         &used_coalescing);
 	if (n == 0u)
 		return 0u;
 
@@ -762,19 +728,14 @@ static void mirror_diff_scan_stripe(void *vctx, size_t stripe_idx)
 
 		uint64_t dirty_word = 0ULL;
 		for (size_t p = p_base; p < p_end; p++) {
-			const uint64_t page_off =
-				(uint64_t)p * MACRDNA_MIRROR_PAGE_BYTES;
+			const uint64_t page_off = (uint64_t)p * MACRDNA_MIRROR_PAGE_BYTES;
 			const uint64_t rem = ctx->bo_size - page_off;
-			const size_t valid_bytes =
-				(rem >= MACRDNA_MIRROR_PAGE_BYTES)
-					? MACRDNA_MIRROR_PAGE_BYTES
-					: (size_t)rem;
-			const struct macrdna_mirror_page_hash h =
-				mirror_hash_page_bytes(ctx->src + page_off,
-						       valid_bytes,
-						       ctx->use_aes);
-			if (h.lo != ctx->page_hashes[p].lo ||
-			    h.hi != ctx->page_hashes[p].hi) {
+			const size_t valid_bytes = (rem >= MACRDNA_MIRROR_PAGE_BYTES)
+			                                   ? MACRDNA_MIRROR_PAGE_BYTES
+			                                   : (size_t)rem;
+			const struct macrdna_mirror_page_hash h = mirror_hash_page_bytes(
+				ctx->src + page_off, valid_bytes, ctx->use_aes);
+			if (h.lo != ctx->page_hashes[p].lo || h.hi != ctx->page_hashes[p].hi) {
 				ctx->page_hashes[p] = h;
 				dirty_word |= (1ULL << (p - p_base));
 				local_dirty++;
@@ -785,14 +746,12 @@ static void mirror_diff_scan_stripe(void *vctx, size_t stripe_idx)
 	ctx->stripes[stripe_idx].dirty_count = local_dirty;
 }
 
-size_t macrdna_mirror_scan_diff_spans(struct macrdna_mirror_bo *m,
-				      const void *host_ptr,
-				      struct macrdna_mirror_span *out,
-				      size_t max_spans,
-				      struct macrdna_mirror_stats *stats)
+size_t macrdna_mirror_scan_diff_spans(struct macrdna_mirror_bo *m, const void *host_ptr,
+                                      struct macrdna_mirror_span *out, size_t max_spans,
+                                      struct macrdna_mirror_stats *stats)
 {
-	if (m == NULL || host_ptr == NULL || out == NULL || max_spans == 0u ||
-	    m->num_pages == 0u || m->mode != MACRDNA_MIRROR_DIFF_SCAN)
+	if (m == NULL || host_ptr == NULL || out == NULL || max_spans == 0u || m->num_pages == 0u ||
+	    m->mode != MACRDNA_MIRROR_DIFF_SCAN)
 		return 0u;
 
 	const bool use_aes = mirror_hash_use_aes();
@@ -800,12 +759,11 @@ size_t macrdna_mirror_scan_diff_spans(struct macrdna_mirror_bo *m,
 	if (m->page_hashes == NULL) {
 		if (m->num_pages > SIZE_MAX / sizeof(*m->page_hashes))
 			return 0u;
-		m->page_hashes = (struct macrdna_mirror_page_hash *)malloc(
-			m->num_pages * sizeof(*m->page_hashes));
+		m->page_hashes = (struct macrdna_mirror_page_hash *)malloc(m->num_pages *
+		                                                           sizeof(*m->page_hashes));
 		if (m->page_hashes == NULL)
 			return 0u;
-		const struct macrdna_mirror_page_hash zh =
-			mirror_zero_page_hash(use_aes);
+		const struct macrdna_mirror_page_hash zh = mirror_zero_page_hash(use_aes);
 		for (size_t p = 0u; p < m->num_pages; p++)
 			m->page_hashes[p] = zh;
 	}
@@ -832,10 +790,8 @@ size_t macrdna_mirror_scan_diff_spans(struct macrdna_mirror_bo *m,
 		mirror_diff_scan_stripe(&ctx, 0u);
 	} else {
 #if defined(__APPLE__)
-		dispatch_apply_f(
-			nstripes,
-			dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
-			&ctx, mirror_diff_scan_stripe);
+		dispatch_apply_f(nstripes, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
+		                 &ctx, mirror_diff_scan_stripe);
 #endif
 	}
 
@@ -862,9 +818,9 @@ size_t macrdna_mirror_scan_diff_spans(struct macrdna_mirror_bo *m,
 	}
 
 	bool used_coalescing = false;
-	size_t n = mirror_collect_spans_in_range(
-		m, &m->dirty_pages, &m->dirty_blocks, 0u, m->num_pages,
-		m->exact_ranges, out, max_spans, &used_coalescing);
+	size_t n = mirror_collect_spans_in_range(m, &m->dirty_pages, &m->dirty_blocks, 0u,
+	                                         m->num_pages, m->exact_ranges, out, max_spans,
+	                                         &used_coalescing);
 	bitset_clear_all(&m->dirty_pages);
 	bitset_clear_all(&m->dirty_blocks);
 	if (n == 0u)
@@ -874,47 +830,41 @@ size_t macrdna_mirror_scan_diff_spans(struct macrdna_mirror_bo *m,
 	return n;
 }
 
-void macrdna_mirror_mark_gpu_dirty(struct macrdna_mirror_bo *m, uint64_t offset,
-				   uint64_t length)
+void macrdna_mirror_mark_gpu_dirty(struct macrdna_mirror_bo *m, uint64_t offset, uint64_t length)
 {
 	if (m == NULL || m->read_only_gpu)
 		return;
 
 	size_t first_page = 0u;
 	size_t last_page_excl = 0u;
-	if (!mirror_clamp_page_range(m->size, offset, length, &first_page,
-				     &last_page_excl))
+	if (!mirror_clamp_page_range(m->size, offset, length, &first_page, &last_page_excl))
 		return;
 
-	bitset_set_or_clear_range(&m->gpu_dirty_pages, first_page,
-				  last_page_excl, true);
+	bitset_set_or_clear_range(&m->gpu_dirty_pages, first_page, last_page_excl, true);
 }
 
-size_t macrdna_mirror_take_gpu_dirty_in_span(struct macrdna_mirror_bo *m,
-					     uint64_t span_offset,
-					     uint64_t span_length,
-					     struct macrdna_mirror_span *out,
-					     size_t max_spans)
+size_t macrdna_mirror_take_gpu_dirty_in_span(struct macrdna_mirror_bo *m, uint64_t span_offset,
+                                             uint64_t span_length, struct macrdna_mirror_span *out,
+                                             size_t max_spans)
 {
 	if (m == NULL || m->read_only_gpu || out == NULL || max_spans == 0u)
 		return 0u;
 
 	size_t first_page = 0u;
 	size_t last_page_excl = 0u;
-	if (!mirror_clamp_page_range(m->size, span_offset, span_length,
-				     &first_page, &last_page_excl))
+	if (!mirror_clamp_page_range(m->size, span_offset, span_length, &first_page,
+	                             &last_page_excl))
 		return 0u;
 
-	size_t n = mirror_collect_spans_in_range(
-		m, &m->gpu_dirty_pages, NULL, first_page, last_page_excl,
-		m->exact_ranges, out, max_spans, NULL);
+	size_t n = mirror_collect_spans_in_range(m, &m->gpu_dirty_pages, NULL, first_page,
+	                                         last_page_excl, m->exact_ranges, out, max_spans,
+	                                         NULL);
 	if (n == 0u)
 		return 0u;
 
 	/* Clamp emitted endpoints strictly to the requested byte span. */
 	uint64_t avail = m->size - span_offset;
-	uint64_t span_end =
-		span_offset + ((span_length > avail) ? avail : span_length);
+	uint64_t span_end = span_offset + ((span_length > avail) ? avail : span_length);
 	for (size_t i = 0u; i < n; i++) {
 		uint64_t s0 = out[i].offset;
 		uint64_t s1 = s0 + out[i].length;
@@ -932,18 +882,13 @@ size_t macrdna_mirror_take_gpu_dirty_in_span(struct macrdna_mirror_bo *m,
 	 * covered boundary pages remain dirty until taken.
 	 */
 	size_t clear_first =
-		(span_offset == 0u)
-			? 0u
-			: (size_t)((span_offset - 1u) /
-					   MACRDNA_MIRROR_PAGE_BYTES +
-				   1u);
-	size_t clear_last_excl =
-		(span_end >= m->size)
-			? last_page_excl
-			: (size_t)(span_end / MACRDNA_MIRROR_PAGE_BYTES);
+		(span_offset == 0u) ? 0u
+				    : (size_t)((span_offset - 1u) / MACRDNA_MIRROR_PAGE_BYTES + 1u);
+	size_t clear_last_excl = (span_end >= m->size)
+	                                 ? last_page_excl
+	                                 : (size_t)(span_end / MACRDNA_MIRROR_PAGE_BYTES);
 	if (clear_first < clear_last_excl) {
-		bitset_set_or_clear_range(&m->gpu_dirty_pages, clear_first,
-					  clear_last_excl, false);
+		bitset_set_or_clear_range(&m->gpu_dirty_pages, clear_first, clear_last_excl, false);
 	}
 	return n;
 }
@@ -957,8 +902,8 @@ void macrdna_mirror_page_hash_4k(const void *page, uint64_t out[2])
 		out[1] = 0ULL;
 		return;
 	}
-	const struct macrdna_mirror_page_hash h = mirror_hash_page_4k_fast(
-		(const uint8_t *)page, mirror_hash_use_aes());
+	const struct macrdna_mirror_page_hash h =
+		mirror_hash_page_4k_fast((const uint8_t *)page, mirror_hash_use_aes());
 	out[0] = h.lo;
 	out[1] = h.hi;
 }
@@ -996,8 +941,7 @@ bool macrdna_mirror_page_diff_4k(const void *a, const void *b)
 
 		if ((i & 511u) == 448u) {
 			uint64x2_t combined =
-				vorrq_u64(vorrq_u64(acc0, acc1),
-					  vorrq_u64(acc2, acc3));
+				vorrq_u64(vorrq_u64(acc0, acc1), vorrq_u64(acc2, acc3));
 			if (vmaxvq_u32(vreinterpretq_u32_u64(combined)) != 0u)
 				return true;
 		}
@@ -1020,8 +964,7 @@ bool macrdna_mirror_page_diff_4k(const void *a, const void *b)
 
 		if ((i & 511u) == 480u) {
 			__m128i combined = _mm_or_si128(acc0, acc1);
-			if (_mm_movemask_epi8(_mm_cmpeq_epi8(combined, zero)) !=
-			    0xffff)
+			if (_mm_movemask_epi8(_mm_cmpeq_epi8(combined, zero)) != 0xffff)
 				return true;
 		}
 	}

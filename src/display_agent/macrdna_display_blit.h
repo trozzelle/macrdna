@@ -35,12 +35,10 @@ typedef struct macrdna_display_blit_target macrdna_display_blit_target_t;
  * MTLTexture and MTLBuffer are released; it is never invoked when create fails.
  * Returns 0 or a negative errno.
  */
-int macrdna_display_blit_target_create(macrdna_metal_ctx_t *ctx,
-				       void *cpu_ptr, size_t size,
-				       uint32_t width, uint32_t height, uint32_t stride,
-				       macrdna_metal_backing_free_fn backing_free,
-				       void *backing_ctx,
-				       macrdna_display_blit_target_t **out);
+int macrdna_display_blit_target_create(macrdna_metal_ctx_t *ctx, void *cpu_ptr, size_t size,
+                                       uint32_t width, uint32_t height, uint32_t stride,
+                                       macrdna_metal_backing_free_fn backing_free,
+                                       void *backing_ctx, macrdna_display_blit_target_t **out);
 
 /* Release texture, then buffer, then run backing_free. Safe with NULL. */
 int macrdna_display_blit_target_destroy(macrdna_display_blit_target_t *target);
@@ -52,10 +50,9 @@ int macrdna_display_blit_target_destroy(macrdna_display_blit_target_t *target);
  * Returns 0 or a negative errno.
  */
 int macrdna_display_blit_dirty_rects(macrdna_metal_ctx_t *ctx,
-				     macrdna_display_blit_target_t *target,
-				     IOSurfaceRef src,
-				     const struct macrdna_display_rect_wire *rects,
-				     uint32_t rect_count);
+                                     macrdna_display_blit_target_t *target, IOSurfaceRef src,
+                                     const struct macrdna_display_rect_wire *rects,
+                                     uint32_t rect_count);
 
 /* ------------------------------------------------------------------------- */
 /* Dirty-rect geometry                                                        */
@@ -67,9 +64,8 @@ struct macrdna_display_box {
 };
 
 /* Clip a wire rect to a width x height surface; false when nothing is left. */
-bool macrdna_display_box_clip(const struct macrdna_display_rect_wire *rect,
-			      uint32_t width, uint32_t height,
-			      struct macrdna_display_box *out);
+bool macrdna_display_box_clip(const struct macrdna_display_rect_wire *rect, uint32_t width,
+                              uint32_t height, struct macrdna_display_box *out);
 
 /*
  * Clip a floating-point rect (a ScreenCaptureKit dirty rect) to a
@@ -77,12 +73,11 @@ bool macrdna_display_box_clip(const struct macrdna_display_rect_wire *rect,
  * nothing is left. NaN and infinite coordinates are clamped like any other
  * out-of-range value and never produce a box outside the surface.
  */
-bool macrdna_display_box_clip_f(double x, double y, double w, double h,
-				uint32_t width, uint32_t height,
-				struct macrdna_display_box *out);
+bool macrdna_display_box_clip_f(double x, double y, double w, double h, uint32_t width,
+                                uint32_t height, struct macrdna_display_box *out);
 
 struct macrdna_display_box macrdna_display_box_union(struct macrdna_display_box a,
-						     struct macrdna_display_box b);
+                                                     struct macrdna_display_box b);
 
 struct macrdna_display_rect_wire macrdna_display_box_rect(struct macrdna_display_box box);
 
@@ -93,12 +88,12 @@ struct macrdna_display_rect_wire macrdna_display_box_rect(struct macrdna_display
 struct macrdna_display_damage {
 	struct macrdna_display_box box[MACRDNA_DISPLAY_MAX_RECTS];
 	struct macrdna_display_box bbox;
-	uint32_t                   count; /* boxes added; may exceed MACRDNA_DISPLAY_MAX_RECTS */
+	uint32_t count; /* boxes added; may exceed MACRDNA_DISPLAY_MAX_RECTS */
 };
 
 void macrdna_display_damage_init(struct macrdna_display_damage *damage);
 void macrdna_display_damage_add(struct macrdna_display_damage *damage,
-				struct macrdna_display_box box);
+                                struct macrdna_display_box box);
 
 /*
  * Wire rects for a present: every box, or the bounding box alone when more
@@ -106,7 +101,7 @@ void macrdna_display_damage_add(struct macrdna_display_damage *damage,
  * MACRDNA_DISPLAY_MAX_RECTS entries. Returns the rect count (0 when empty).
  */
 uint32_t macrdna_display_damage_rects(const struct macrdna_display_damage *damage,
-				      struct macrdna_display_rect_wire *out);
+                                      struct macrdna_display_rect_wire *out);
 
 /* ------------------------------------------------------------------------- */
 /* Staging ring                                                               */
@@ -139,20 +134,20 @@ uint32_t macrdna_display_damage_rects(const struct macrdna_display_damage *damag
 #define MACRDNA_DISPLAY_RING_MAX 8u
 
 struct macrdna_display_ring_slot {
-	bool                       stale;     /* content does not match the newest frame */
-	bool                       has_acc;   /* acc is the damage this surface still owes */
+	bool stale;   /* content does not match the newest frame */
+	bool has_acc; /* acc is the damage this surface still owes */
 	struct macrdna_display_box acc;
-	bool                       in_flight; /* presented at least once: flip_rank is valid */
-	bool                       replaced;  /* its frame was dropped from the mailbox unread */
-	uint64_t                   flip_rank; /* frames_flipped needed before it is finished with */
+	bool in_flight;     /* presented at least once: flip_rank is valid */
+	bool replaced;      /* its frame was dropped from the mailbox unread */
+	uint64_t flip_rank; /* frames_flipped needed before it is finished with */
 };
 
 struct macrdna_display_ring {
-	uint32_t                         nslots;
-	uint32_t                         next; /* rotation cursor */
-	int32_t                          last; /* slot of the newest present, -1 before the first */
-	bool                             have_stats;
-	uint64_t                         received, flipped, replaced; /* newest counters seen */
+	uint32_t nslots;
+	uint32_t next; /* rotation cursor */
+	int32_t last;  /* slot of the newest present, -1 before the first */
+	bool have_stats;
+	uint64_t received, flipped, replaced; /* newest counters seen */
 	struct macrdna_display_ring_slot slot[MACRDNA_DISPLAY_RING_MAX];
 };
 
@@ -161,7 +156,7 @@ void macrdna_display_ring_init(struct macrdna_display_ring *ring, uint32_t nslot
 
 /* Record the bounding damage of a captured frame against every up-to-date surface. */
 void macrdna_display_ring_add_damage(struct macrdna_display_ring *ring,
-				     struct macrdna_display_box frame);
+                                     struct macrdna_display_box frame);
 
 /*
  * Pick the next surface (in rotation order) the daemon is finished with.
@@ -174,7 +169,7 @@ bool macrdna_display_ring_acquire(struct macrdna_display_ring *ring, uint32_t *s
  * false when the whole surface must be written.
  */
 bool macrdna_display_ring_region(const struct macrdna_display_ring *ring, uint32_t slot,
-				 struct macrdna_display_box *out);
+                                 struct macrdna_display_box *out);
 
 /* The surface now holds the newest frame. */
 void macrdna_display_ring_written(struct macrdna_display_ring *ring, uint32_t slot);
@@ -189,11 +184,11 @@ void macrdna_display_ring_invalidate(struct macrdna_display_ring *ring);
  * or reset: the session has to be rebuilt.
  */
 bool macrdna_display_ring_presented(struct macrdna_display_ring *ring, uint32_t slot,
-				    const struct macrdna_display_stats_wire *st);
+                                    const struct macrdna_display_stats_wire *st);
 
 /* Fold in a MACRDNA_DISP_STATS snapshot taken without presenting. Same contract. */
 bool macrdna_display_ring_observe(struct macrdna_display_ring *ring,
-				  const struct macrdna_display_stats_wire *st);
+                                  const struct macrdna_display_stats_wire *st);
 
 /* ------------------------------------------------------------------------- */
 /* Mirrored mode                                                              */
@@ -206,8 +201,8 @@ bool macrdna_display_ring_observe(struct macrdna_display_ring *ring,
  * 60 Hz. Clamped to 1..1000 Hz so it is always a valid frame interval.
  */
 uint32_t macrdna_display_resolve_refresh_mhz(uint32_t lit_refresh,
-					     const struct macrdna_display_modes_wire *modes,
-					     uint32_t width, uint32_t height);
+                                             const struct macrdna_display_modes_wire *modes,
+                                             uint32_t width, uint32_t height);
 
 #ifdef __cplusplus
 }

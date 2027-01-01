@@ -72,7 +72,7 @@ int macrdna_mlg_ioctl_noreply(int fd, uint32_t cmd, const void *frame, size_t fr
  * concurrent blocking calls. A fence armed while a wait is in flight joins the next
  * wait. Waits last at most about 25 ms, which is also how promptly a timeout or a
  * closed read end is noticed. */
-int   macrdna_mlg_sync_file_watch(int driver_sync_fd, int wake_write_fd, uint64_t timeout_ns);
+int macrdna_mlg_sync_file_watch(int driver_sync_fd, int wake_write_fd, uint64_t timeout_ns);
 
 /* Fetch MACRDNA_OP_LX_KFD_TOPOLOGY from macrdnad and materialize a temp sysfs
  * tree under /tmp/macrdna-sysfs-XXXXXX (written into dir_out). Returns 0 on

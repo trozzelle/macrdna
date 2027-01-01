@@ -540,8 +540,8 @@ static void dmn_on_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 		int rep_status = atomic_exchange(&g_dmn.next_ioctl_rep_status, 0);
 		if (rep_status != 0) {
 			/* Simulate retryable RPC error without MACRDNA_FLAG_ERR_LATCHED. */
-			(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, rep_status, NULL,
-			                                0);
+			(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, rep_status,
+			                                NULL, 0);
 			free(rbuf);
 			return;
 		}

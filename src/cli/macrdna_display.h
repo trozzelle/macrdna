@@ -16,7 +16,8 @@
 #include <string_view>
 #include <vector>
 
-namespace macrdna::cli {
+namespace macrdna::cli
+{
 
 struct DisplayCliParsed {
 	enum class Action : uint8_t {
@@ -30,24 +31,20 @@ struct DisplayCliParsed {
 		Stats,
 		Help,
 	};
-	Action                         action = Action::Status;
-	std::string                    socket_path;
-	bool                           json_out = false;
+	Action action = Action::Status;
+	std::string socket_path;
+	bool json_out = false;
 	struct macrdna_display_ctrl_req req{};
 };
 
 /* Parse "<W>x<H>[@<Hz>]" (e.g. "3840x2160@60", "2560x1440@144.0", "1920x1080").
  * Returns 0 on success (refresh_mhz == 0 when @Hz omitted) or -EINVAL with err set. */
-int parse_display_mode_spec(std::string_view spec,
-			    uint32_t *width_out,
-			    uint32_t *height_out,
-			    uint32_t *refresh_mhz_out,
-			    std::string &err);
+int parse_display_mode_spec(std::string_view spec, uint32_t *width_out, uint32_t *height_out,
+                            uint32_t *refresh_mhz_out, std::string &err);
 
 /* Parse arguments following `macrdna display`. Returns 0 or -EINVAL with err set. */
-int parse_display_cli_args(const std::vector<std::string> &args,
-			   DisplayCliParsed &out,
-			   std::string &err);
+int parse_display_cli_args(const std::vector<std::string> &args, DisplayCliParsed &out,
+                           std::string &err);
 
 std::string format_display_resp_human(const struct macrdna_display_ctrl_resp &resp);
 std::string format_display_resp_json(const struct macrdna_display_ctrl_resp &resp);

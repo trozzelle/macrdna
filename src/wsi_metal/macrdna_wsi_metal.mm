@@ -37,57 +37,57 @@
 
 static_assert(MACRDNA_WSI_METAL_ABI_VERSION == 1u, "ABI version changed");
 
-namespace {
+namespace
+{
 
 constexpr uint64_t kFenceTimeoutNs = 2000000000ull;
 
 /* Largest 2D texture edge every supported GPU is guaranteed to accept; larger images are refused. */
 constexpr uint32_t kMaxTextureDim = 16384u;
 
-const char *const kQuadMsl =
-	"#include <metal_stdlib>\n"
-	"using namespace metal;\n"
-	"struct VOut { float4 pos [[position]]; float2 uv; };\n"
-	"vertex VOut wsi_quad_vs(uint vid [[vertex_id]]) {\n"
-	"    float2 p = float2((vid << 1) & 2, vid & 2);\n"
-	"    VOut o;\n"
-	"    o.pos = float4(p * 2.0 - 1.0, 0.0, 1.0);\n"
-	"    o.uv = float2(p.x, 1.0 - p.y);\n"
-	"    return o;\n"
-	"}\n"
-	"fragment float4 wsi_quad_fs(VOut in [[stage_in]],\n"
-	"                            texture2d<float> tex [[texture(0)]]) {\n"
-	"    constexpr sampler s(filter::linear, address::clamp_to_edge);\n"
-	"    return tex.sample(s, in.uv);\n"
-	"}\n";
+const char *const kQuadMsl = "#include <metal_stdlib>\n"
+			     "using namespace metal;\n"
+			     "struct VOut { float4 pos [[position]]; float2 uv; };\n"
+			     "vertex VOut wsi_quad_vs(uint vid [[vertex_id]]) {\n"
+			     "    float2 p = float2((vid << 1) & 2, vid & 2);\n"
+			     "    VOut o;\n"
+			     "    o.pos = float4(p * 2.0 - 1.0, 0.0, 1.0);\n"
+			     "    o.uv = float2(p.x, 1.0 - p.y);\n"
+			     "    return o;\n"
+			     "}\n"
+			     "fragment float4 wsi_quad_fs(VOut in [[stage_in]],\n"
+			     "                            texture2d<float> tex [[texture(0)]]) {\n"
+			     "    constexpr sampler s(filter::linear, address::clamp_to_edge);\n"
+			     "    return tex.sample(s, in.uv);\n"
+			     "}\n";
 
 struct format_info {
-	MTLPixelFormat image_fmt;  /* format of the image texture */
-	MTLPixelFormat layer_fmt;  /* format CAMetalLayer must be given */
-	uint32_t       bpp;
+	MTLPixelFormat image_fmt; /* format of the image texture */
+	MTLPixelFormat layer_fmt; /* format CAMetalLayer must be given */
+	uint32_t bpp;
 };
 
 bool lookup_format(uint32_t vk_format, format_info *out)
 {
 	switch (vk_format) {
 	case MACRDNA_WSI_FMT_B8G8R8A8_UNORM:
-		*out = { MTLPixelFormatBGRA8Unorm, MTLPixelFormatBGRA8Unorm, 4u };
+		*out = {MTLPixelFormatBGRA8Unorm, MTLPixelFormatBGRA8Unorm, 4u};
 		return true;
 	case MACRDNA_WSI_FMT_B8G8R8A8_SRGB:
-		*out = { MTLPixelFormatBGRA8Unorm_sRGB, MTLPixelFormatBGRA8Unorm_sRGB, 4u };
+		*out = {MTLPixelFormatBGRA8Unorm_sRGB, MTLPixelFormatBGRA8Unorm_sRGB, 4u};
 		return true;
 	/* CAMetalLayer has no RGBA8 formats; those images take the render pass. */
 	case MACRDNA_WSI_FMT_R8G8B8A8_UNORM:
-		*out = { MTLPixelFormatRGBA8Unorm, MTLPixelFormatBGRA8Unorm, 4u };
+		*out = {MTLPixelFormatRGBA8Unorm, MTLPixelFormatBGRA8Unorm, 4u};
 		return true;
 	case MACRDNA_WSI_FMT_R8G8B8A8_SRGB:
-		*out = { MTLPixelFormatRGBA8Unorm_sRGB, MTLPixelFormatBGRA8Unorm_sRGB, 4u };
+		*out = {MTLPixelFormatRGBA8Unorm_sRGB, MTLPixelFormatBGRA8Unorm_sRGB, 4u};
 		return true;
 	case MACRDNA_WSI_FMT_A2B10G10R10_UNORM:
-		*out = { MTLPixelFormatRGB10A2Unorm, MTLPixelFormatRGB10A2Unorm, 4u };
+		*out = {MTLPixelFormatRGB10A2Unorm, MTLPixelFormatRGB10A2Unorm, 4u};
 		return true;
 	case MACRDNA_WSI_FMT_R16G16B16A16_SFLOAT:
-		*out = { MTLPixelFormatRGBA16Float, MTLPixelFormatRGBA16Float, 8u };
+		*out = {MTLPixelFormatRGBA16Float, MTLPixelFormatRGBA16Float, 8u};
 		return true;
 	default:
 		return false;
@@ -103,11 +103,11 @@ bool is_metal_layer(const void *p)
 
 struct image_slot {
 	macrdna_metal_buf_t *buf;
-	id<MTLTexture>       tex;
-	bool                 staged;     /* texture is refreshed from the staged buffer */
-	const void          *staged_src; /* staged buffer contents */
-	size_t               sync_bytes; /* bytes_per_row * height */
-	uint32_t             bytes_per_row;
+	id<MTLTexture> tex;
+	bool staged;            /* texture is refreshed from the staged buffer */
+	const void *staged_src; /* staged buffer contents */
+	size_t sync_bytes;      /* bytes_per_row * height */
+	uint32_t bytes_per_row;
 };
 
 struct frame {
@@ -119,12 +119,12 @@ struct frame {
 
 struct macrdna_wsi_metal {
 	macrdna_metal_ctx_t *ctx;
-	CAMetalLayer        *layer;
+	CAMetalLayer *layer;
 	id<MTLRenderPipelineState> quad_pso;
 
-	macrdna_wsi_wait_fence_fn    wait_fn;
+	macrdna_wsi_wait_fence_fn wait_fn;
 	macrdna_wsi_release_image_fn release_fn;
-	void                        *cb_ctx;
+	void *cb_ctx;
 
 	uint32_t mode;
 	uint32_t image_count;
@@ -132,23 +132,24 @@ struct macrdna_wsi_metal {
 	uint32_t height;
 	MTLPixelFormat image_fmt;
 	MTLPixelFormat layer_fmt;
-	bool     all_zero_copy;
+	bool all_zero_copy;
 	image_slot slots[MACRDNA_WSI_METAL_MAX_IMAGES];
 
 	/* Present queue. FIFO/IMMEDIATE: ring[head..head+count). MAILBOX: ring[0] when count == 1. */
 	pthread_mutex_t mu;
-	pthread_cond_t  cv_work;
-	pthread_cond_t  cv_space;
-	frame           ring[MACRDNA_WSI_METAL_MAX_IMAGES];
-	uint32_t        head;
-	uint32_t        count;
-	uint32_t        present_waiters = 0; /* producers inside present(); guarded by mu */
-	bool            stopping;
-	bool            sync_inited;
-	bool            worker_started;
-	pthread_t       worker;
-	macrdna_wsi_metal *next_active; /* registry link of presenters bound to a layer (g_active_mu) */
-	bool            stats_attached = false; /* counted in g_stats_refs (g_active_mu) */
+	pthread_cond_t cv_work;
+	pthread_cond_t cv_space;
+	frame ring[MACRDNA_WSI_METAL_MAX_IMAGES];
+	uint32_t head;
+	uint32_t count;
+	uint32_t present_waiters = 0; /* producers inside present(); guarded by mu */
+	bool stopping;
+	bool sync_inited;
+	bool worker_started;
+	pthread_t worker;
+	macrdna_wsi_metal
+		*next_active; /* registry link of presenters bound to a layer (g_active_mu) */
+	bool stats_attached = false; /* counted in g_stats_refs (g_active_mu) */
 
 	std::atomic<uint32_t> inflight;
 	std::atomic<uint64_t> frames_enqueued;
@@ -158,7 +159,8 @@ struct macrdna_wsi_metal {
 	std::atomic<uint64_t> drawable_misses;
 };
 
-namespace {
+namespace
+{
 
 /*
  * Process-wide POSIX shared-memory telemetry object (macrdna_wsi_shm.h).
@@ -179,7 +181,7 @@ void stats_note_presented(void)
 		const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 		const uint64_t head = __atomic_load_n(&s->ring_head, __ATOMIC_RELAXED);
 		__atomic_store_n(&s->present_ns[head % MACRDNA_WSI_SHM_RING_LEN], now,
-				 __ATOMIC_RELAXED);
+		                 __ATOMIC_RELAXED);
 		__atomic_store_n(&s->ring_head, head + 1u, __ATOMIC_RELEASE);
 		__atomic_fetch_add(&s->frames_presented, 1u, __ATOMIC_RELEASE);
 	}
@@ -200,24 +202,24 @@ void release_frame(macrdna_wsi_metal *wsi, uint32_t idx)
 }
 
 /* Encode the copy of one image into the drawable. Returns false if nothing could be encoded. */
-bool encode_present(macrdna_wsi_metal *wsi, id<MTLCommandBuffer> cmd,
-		    id<MTLTexture> src, id<MTLTexture> dst)
+bool encode_present(macrdna_wsi_metal *wsi, id<MTLCommandBuffer> cmd, id<MTLTexture> src,
+                    id<MTLTexture> dst)
 {
 	const bool same = [dst width] == [src width] && [dst height] == [src height] &&
-			  [dst pixelFormat] == [src pixelFormat];
+	                  [dst pixelFormat] == [src pixelFormat];
 	if (same) {
 		id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
 		if (blit == nil)
 			return false;
 		[blit copyFromTexture:src
-			  sourceSlice:0
-			  sourceLevel:0
-			 sourceOrigin:MTLOriginMake(0, 0, 0)
-			   sourceSize:MTLSizeMake([src width], [src height], 1)
-			    toTexture:dst
-		     destinationSlice:0
-		     destinationLevel:0
-		    destinationOrigin:MTLOriginMake(0, 0, 0)];
+			      sourceSlice:0
+			      sourceLevel:0
+			     sourceOrigin:MTLOriginMake(0, 0, 0)
+			       sourceSize:MTLSizeMake([src width], [src height], 1)
+				toTexture:dst
+			 destinationSlice:0
+			 destinationLevel:0
+			destinationOrigin:MTLOriginMake(0, 0, 0)];
 		[blit endEncoding];
 		return true;
 	}
@@ -240,8 +242,7 @@ bool encode_present(macrdna_wsi_metal *wsi, id<MTLCommandBuffer> cmd,
 
 void process_frame(macrdna_wsi_metal *wsi, const frame &f)
 {
-	if (wsi->wait_fn &&
-	    wsi->wait_fn(wsi->cb_ctx, f.token, kFenceTimeoutNs) != 0) {
+	if (wsi->wait_fn && wsi->wait_fn(wsi->cb_ctx, f.token, kFenceTimeoutNs) != 0) {
 		wsi->fence_timeouts.fetch_add(1u, std::memory_order_relaxed);
 		stats_bump(&macrdna_wsi_shm_stats::fence_timeouts);
 		release_frame(wsi, f.idx);
@@ -254,17 +255,17 @@ void process_frame(macrdna_wsi_metal *wsi, const frame &f)
 	@autoreleasepool {
 		if (macrdna_metal_buf_sync_to_metal(slot.buf, 0, slot.sync_bytes) == 0) {
 			if (slot.staged) {
-				[slot.tex replaceRegion:MTLRegionMake2D(0, 0, wsi->width, wsi->height)
-					    mipmapLevel:0
-					      withBytes:slot.staged_src
-					    bytesPerRow:slot.bytes_per_row];
+				[slot.tex
+					replaceRegion:MTLRegionMake2D(0, 0, wsi->width, wsi->height)
+					  mipmapLevel:0
+					    withBytes:slot.staged_src
+					  bytesPerRow:slot.bytes_per_row];
 			}
 
 			id<CAMetalDrawable> drawable = [wsi->layer nextDrawable];
 			if (drawable != nil) {
-				id<MTLCommandQueue> queue =
-					static_cast<id<MTLCommandQueue>>(
-						macrdna_metal_ctx_mtl_queue(wsi->ctx));
+				id<MTLCommandQueue> queue = static_cast<id<MTLCommandQueue>>(
+					macrdna_metal_ctx_mtl_queue(wsi->ctx));
 				id<MTLCommandBuffer> cmd = [queue commandBuffer];
 				if (cmd != nil &&
 				    encode_present(wsi, cmd, slot.tex, [drawable texture])) {
@@ -272,18 +273,19 @@ void process_frame(macrdna_wsi_metal *wsi, const frame &f)
 					wsi->inflight.fetch_add(1u, std::memory_order_acq_rel);
 					[cmd presentDrawable:drawable];
 					[cmd addCompletedHandler:^(id<MTLCommandBuffer> done) {
-						if ([done status] == MTLCommandBufferStatusCompleted) {
-							wsi->frames_presented.fetch_add(
-								1u, std::memory_order_relaxed);
-							stats_note_presented();
-						} else {
-							wsi->drawable_misses.fetch_add(
-								1u, std::memory_order_relaxed);
-							stats_bump(&macrdna_wsi_shm_stats::drawable_misses);
-						}
-						release_frame(wsi, idx);
-						/* Last access to wsi: destroy polls this counter. */
-						wsi->inflight.fetch_sub(1u, std::memory_order_acq_rel);
+					  if ([done status] == MTLCommandBufferStatusCompleted) {
+						  wsi->frames_presented.fetch_add(
+							  1u, std::memory_order_relaxed);
+						  stats_note_presented();
+					  } else {
+						  wsi->drawable_misses.fetch_add(
+							  1u, std::memory_order_relaxed);
+						  stats_bump(
+							  &macrdna_wsi_shm_stats::drawable_misses);
+					  }
+					  release_frame(wsi, idx);
+					  /* Last access to wsi: destroy polls this counter. */
+					  wsi->inflight.fetch_sub(1u, std::memory_order_acq_rel);
 					}];
 					[cmd commit];
 					submitted = true;
@@ -407,8 +409,8 @@ macrdna_wsi_shm_stats *stats_map_new(void)
 		return nullptr;
 	void *p = MAP_FAILED;
 	if (ftruncate(fd, static_cast<off_t>(sizeof(macrdna_wsi_shm_stats))) == 0)
-		p = mmap(nullptr, sizeof(macrdna_wsi_shm_stats), PROT_READ | PROT_WRITE,
-			 MAP_SHARED, fd, 0);
+		p = mmap(nullptr, sizeof(macrdna_wsi_shm_stats), PROT_READ | PROT_WRITE, MAP_SHARED,
+		         fd, 0);
 	close(fd);
 	if (p == MAP_FAILED) {
 		(void)shm_unlink(name);
@@ -596,7 +598,7 @@ void teardown(macrdna_wsi_metal *wsi)
 }
 
 int validate_images(const struct macrdna_wsi_image_desc *images, uint32_t image_count,
-		    format_info *fmt_out)
+                    format_info *fmt_out)
 {
 	if (!images || image_count == 0u || image_count > MACRDNA_WSI_METAL_MAX_IMAGES)
 		return -EINVAL;
@@ -611,11 +613,11 @@ int validate_images(const struct macrdna_wsi_image_desc *images, uint32_t image_
 			return -EINVAL;
 		if (img.width > kMaxTextureDim || img.height > kMaxTextureDim)
 			return -EINVAL;
-		if (img.vk_format != images[0].vk_format ||
-		    img.width != images[0].width || img.height != images[0].height)
+		if (img.vk_format != images[0].vk_format || img.width != images[0].width ||
+		    img.height != images[0].height)
 			return -EINVAL;
-		if (!img.cpu_ptr ||
-		    (reinterpret_cast<uintptr_t>(img.cpu_ptr) & (MACRDNA_METAL_PAGE_SIZE - 1u)) != 0u)
+		if (!img.cpu_ptr || (reinterpret_cast<uintptr_t>(img.cpu_ptr) &
+		                     (MACRDNA_METAL_PAGE_SIZE - 1u)) != 0u)
 			return -EINVAL;
 		if (img.map_size == 0u || (img.map_size & (MACRDNA_METAL_PAGE_SIZE - 1u)) != 0u)
 			return -EINVAL;
@@ -638,7 +640,7 @@ uint32_t macrdna_wsi_metal_abi_version(void)
 }
 
 int macrdna_wsi_metal_query_layer_extent(const void *ca_metal_layer, uint32_t *width_out,
-					 uint32_t *height_out, float *scale_out)
+                                         uint32_t *height_out, float *scale_out)
 {
 	if (!width_out || !height_out || !is_metal_layer(ca_metal_layer))
 		return -EINVAL;
@@ -661,13 +663,10 @@ int macrdna_wsi_metal_query_layer_extent(const void *ca_metal_layer, uint32_t *w
 }
 
 int macrdna_wsi_metal_create(const void *ca_metal_layer,
-			     const struct macrdna_wsi_image_desc *images,
-			     uint32_t image_count,
-			     uint32_t present_mode,
-			     macrdna_wsi_wait_fence_fn wait_fn,
-			     macrdna_wsi_release_image_fn release_fn,
-			     void *cb_ctx,
-			     struct macrdna_wsi_metal **out_wsi)
+                             const struct macrdna_wsi_image_desc *images, uint32_t image_count,
+                             uint32_t present_mode, macrdna_wsi_wait_fence_fn wait_fn,
+                             macrdna_wsi_release_image_fn release_fn, void *cb_ctx,
+                             struct macrdna_wsi_metal **out_wsi)
 {
 	if (!out_wsi)
 		return -EINVAL;
@@ -677,8 +676,7 @@ int macrdna_wsi_metal_create(const void *ca_metal_layer,
 	    !is_metal_layer(ca_metal_layer))
 		return -EINVAL;
 
-	CAMetalLayer *const layer =
-		static_cast<CAMetalLayer *>(const_cast<void *>(ca_metal_layer));
+	CAMetalLayer *const layer = static_cast<CAMetalLayer *>(const_cast<void *>(ca_metal_layer));
 
 	format_info fmt;
 	int rc = validate_images(images, image_count, &fmt);
@@ -714,13 +712,11 @@ int macrdna_wsi_metal_create(const void *ca_metal_layer,
 
 	const char *allow_staged = std::getenv("MACRDNA_WSI_ALLOW_STAGED");
 	const uint32_t wrap_flags = (allow_staged && std::strcmp(allow_staged, "1") == 0)
-					    ? MACRDNA_METAL_FLAG_ALLOW_STAGED
-					    : MACRDNA_METAL_FLAG_ZERO_COPY_ONLY;
+	                                    ? MACRDNA_METAL_FLAG_ALLOW_STAGED
+	                                    : MACRDNA_METAL_FLAG_ZERO_COPY_ONLY;
 
-	id<MTLDevice> device =
-		static_cast<id<MTLDevice>>(macrdna_metal_ctx_mtl_device(wsi->ctx));
-	const NSUInteger align =
-		[device minimumLinearTextureAlignmentForPixelFormat:fmt.image_fmt];
+	id<MTLDevice> device = static_cast<id<MTLDevice>>(macrdna_metal_ctx_mtl_device(wsi->ctx));
+	const NSUInteger align = [device minimumLinearTextureAlignmentForPixelFormat:fmt.image_fmt];
 
 	/* image_count is only advanced as slots are populated so teardown stays exact. */
 	for (uint32_t i = 0; i < image_count; i++) {
@@ -729,7 +725,7 @@ int macrdna_wsi_metal_create(const void *ca_metal_layer,
 		struct macrdna_metal_buf_info info;
 
 		rc = macrdna_metal_buf_wrap(wsi->ctx, img.cpu_ptr, 0, img.map_size, wrap_flags,
-					    nullptr, nullptr, &slot.buf);
+		                            nullptr, nullptr, &slot.buf);
 		if (rc != 0)
 			goto fail;
 		wsi->image_count = i + 1u;
@@ -833,7 +829,7 @@ fail:
 }
 
 int macrdna_wsi_metal_present(struct macrdna_wsi_metal *wsi, uint32_t image_index,
-			      uint64_t fence_token)
+                              uint64_t fence_token)
 {
 	if (!wsi || image_index >= wsi->image_count)
 		return -EINVAL;
@@ -855,7 +851,7 @@ int macrdna_wsi_metal_present(struct macrdna_wsi_metal *wsi, uint32_t image_inde
 		} else {
 			wsi->count = 1u;
 		}
-		wsi->ring[wsi->head] = { image_index, fence_token };
+		wsi->ring[wsi->head] = {image_index, fence_token};
 	} else {
 		/* teardown frees wsi only once every producer has left this wait. */
 		wsi->present_waiters++;
@@ -869,8 +865,8 @@ int macrdna_wsi_metal_present(struct macrdna_wsi_metal *wsi, uint32_t image_inde
 			pthread_mutex_unlock(&wsi->mu);
 			return -ESHUTDOWN;
 		}
-		wsi->ring[(wsi->head + wsi->count) % MACRDNA_WSI_METAL_MAX_IMAGES] =
-			{ image_index, fence_token };
+		wsi->ring[(wsi->head + wsi->count) % MACRDNA_WSI_METAL_MAX_IMAGES] = {image_index,
+		                                                                      fence_token};
 		wsi->count++;
 	}
 	wsi->frames_enqueued.fetch_add(1u, std::memory_order_relaxed);
@@ -894,8 +890,7 @@ int macrdna_wsi_metal_present(struct macrdna_wsi_metal *wsi, uint32_t image_inde
 	return 0;
 }
 
-int macrdna_wsi_metal_get_stats(const struct macrdna_wsi_metal *wsi,
-				struct macrdna_wsi_stats *out)
+int macrdna_wsi_metal_get_stats(const struct macrdna_wsi_metal *wsi, struct macrdna_wsi_stats *out)
 {
 	if (!wsi || !out)
 		return -EINVAL;

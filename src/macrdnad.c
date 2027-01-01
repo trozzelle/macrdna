@@ -74,13 +74,13 @@ static struct rt_drm_info *g_drm_info = NULL;
 static pthread_mutex_t     g_drm_info_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct macrdnad_power *g_power = NULL;
 static struct macrdnad_display *g_display = NULL;
-static uint64_t            g_dart_ceiling_bytes = 0;
+static uint64_t g_dart_ceiling_bytes = 0;
 static uint64_t            g_start_ns = 0;
 static int                 g_listen_fd = -1;
 static int                 g_lock_fd = -1;
 static char                g_lock_path[PATH_MAX];
 static int                 g_stop_pipe[2] = { -1, -1 };
-static int                 g_diag_pipe[2] = { -1, -1 };
+static int g_diag_pipe[2] = {-1, -1};
 static char                g_sock_path[256] = MACRDNA_DEFAULT_SOCK_PATH;
 static atomic_bool         g_stopping = false;
 static volatile sig_atomic_t g_dump_diag = 0;
@@ -128,9 +128,9 @@ struct macrdna_amdgpu_memory_info {
 };
 
 struct macrdna_fd_journal {
-	struct macrdna_fd_journal    *next;
-	int                           fd;
-	uint32_t                      pasid;
+	struct macrdna_fd_journal *next;
+	int fd;
+	uint32_t pasid;
 	struct macrdna_fault_journal *journal;
 };
 
@@ -144,13 +144,13 @@ struct macrdna_conn {
 	struct macrdna_hsa_client *hsa;
 	pthread_mutex_t           lx_lock;
 	struct macrdna_fd_journal *fd_journals; /* protected by g_conns_lock */
-	uint64_t                  connected_ns;
-	atomic_uint_fast64_t      ioctl_count;
-	atomic_uint_fast64_t      cs_count;
+	uint64_t connected_ns;
+	atomic_uint_fast64_t ioctl_count;
+	atomic_uint_fast64_t cs_count;
 	atomic_int latched_err;
 	atomic_bool               closed;
 	atomic_bool               has_gpu_session;
-	atomic_bool               has_bar_map;
+	atomic_bool has_bar_map;
 	pthread_t                 thread;
 };
 
@@ -294,7 +294,7 @@ static void fd_journal_free_list(struct macrdna_fd_journal *head)
 }
 
 static void conn_remove_fd_journal_locked(struct macrdna_conn *conn, int fd,
-					  struct macrdna_fd_journal **detached_io)
+                                          struct macrdna_fd_journal **detached_io)
 {
 	for (struct macrdna_fd_journal **link = &conn->fd_journals; *link;) {
 		struct macrdna_fd_journal *e = *link;
@@ -326,14 +326,10 @@ static void conns_evict_pasid_locked(uint32_t pasid, struct macrdna_fd_journal *
 	}
 }
 
-static void record_ioctl_fault_events(struct macrdna_conn *conn,
-				      int fd,
-				      const struct macrdna_fault_gem_va_info *va_info,
-				      bool has_va_info,
-				      const struct macrdna_fault_cs_info *cs_info,
-				      bool has_cs_info,
-				      const void *reply_frame,
-				      size_t reply_len)
+static void record_ioctl_fault_events(struct macrdna_conn *conn, int fd,
+                                      const struct macrdna_fault_gem_va_info *va_info,
+                                      bool has_va_info, const struct macrdna_fault_cs_info *cs_info,
+                                      bool has_cs_info, const void *reply_frame, size_t reply_len)
 {
 	if (!conn || fd < 0 || (!has_va_info && !has_cs_info))
 		return;
@@ -360,18 +356,16 @@ static void record_ioctl_fault_events(struct macrdna_conn *conn,
 	}
 	if (j) {
 		if (record_va)
-			macrdna_fault_journal_record_va(j, va_info->va_address,
-							va_info->map_size, is_map);
+			macrdna_fault_journal_record_va(j, va_info->va_address, va_info->map_size,
+			                                is_map);
 		if (has_cs_info)
-			macrdna_fault_journal_record_cs(j, cs_info->ctx_id,
-							cs_info->ip_type, seq);
+			macrdna_fault_journal_record_cs(j, cs_info->ctx_id, cs_info->ip_type, seq);
 	}
 	pthread_mutex_unlock(&g_conns_lock);
 }
 
-static void on_gmc12_vm_fault(uint64_t addr, uint32_t pasid, uint32_t vmid,
-			      uint32_t client_id, uint32_t ring_id,
-			      uint32_t status, bool write_fault)
+static void on_gmc12_vm_fault(uint64_t addr, uint32_t pasid, uint32_t vmid, uint32_t client_id,
+                              uint32_t ring_id, uint32_t status, bool write_fault)
 {
 	atomic_fetch_add_explicit(&g_vm_fault_count, 1, memory_order_relaxed);
 
@@ -404,8 +398,8 @@ static void on_gmc12_vm_fault(uint64_t addr, uint32_t pasid, uint32_t vmid,
 			match_pid = match_conn->peer_pid;
 			match_fd = match_entry->fd;
 			snprintf(match_comm, sizeof(match_comm), "%s", match_conn->peer_comm);
-			(void)macrdna_fault_journal_lookup(match_entry->journal, addr,
-							   summary, sizeof(summary));
+			(void)macrdna_fault_journal_lookup(match_entry->journal, addr, summary,
+			                                   sizeof(summary));
 			latch_conn_err(match_conn, -MACRDNA_LX_ECANCELED);
 		}
 	}
@@ -413,35 +407,37 @@ static void on_gmc12_vm_fault(uint64_t addr, uint32_t pasid, uint32_t vmid,
 
 	if (pasid != 0u && match_count == 1u) {
 		fprintf(stderr,
-			"[macrdnad] VM_FAULT pasid=%u pid=%d (%s) fd=%d addr=0x%llx vmid=%u client_id=%u ring=%u write=%d status=0x%x %s\n",
-			pasid, (int)match_pid, match_comm, match_fd,
-			(unsigned long long)addr, vmid, client_id, ring_id,
-			write_fault ? 1 : 0, status, summary);
+		        "[macrdnad] VM_FAULT pasid=%u pid=%d (%s) fd=%d addr=0x%llx vmid=%u "
+		        "client_id=%u ring=%u write=%d status=0x%x %s\n",
+		        pasid, (int)match_pid, match_comm, match_fd, (unsigned long long)addr, vmid,
+		        client_id, ring_id, write_fault ? 1 : 0, status, summary);
 	} else {
 		fprintf(stderr,
-			"[macrdnad] VM_FAULT unattributed pasid=%u addr=0x%llx vmid=%u client_id=%u ring=%u write=%d status=0x%x matches=%u\n",
-			pasid, (unsigned long long)addr, vmid, client_id, ring_id,
-			write_fault ? 1 : 0, status, match_count);
+		        "[macrdnad] VM_FAULT unattributed pasid=%u addr=0x%llx vmid=%u "
+		        "client_id=%u ring=%u write=%d status=0x%x matches=%u\n",
+		        pasid, (unsigned long long)addr, vmid, client_id, ring_id,
+		        write_fault ? 1 : 0, status, match_count);
 	}
 	fflush(stderr);
 }
 
 struct async_op_ctx {
-	struct macrdna_conn  *conn;
+	struct macrdna_conn *conn;
 	struct macrdna_peer  *peer;
 	struct rt_lx_client *lx;
 	uint16_t             op;
 	uint32_t             req_id;
-	uint32_t             open_dev;
-	int                  close_fd;
-	int                  ioctl_fd;
+	uint32_t open_dev;
+	int close_fd;
+	int ioctl_fd;
 	uint64_t             mmap_offset;
 	uint64_t             mmap_length;
-	struct macrdnad_gaming_info_target gaming_info; /* AMDGPU_INFO result to clamp; query 0 when none */
-	struct macrdna_fault_gem_va_info   va_info;
-	struct macrdna_fault_cs_info       cs_info;
-	bool                               has_va_info;
-	bool                               has_cs_info;
+	struct macrdnad_gaming_info_target
+		gaming_info; /* AMDGPU_INFO result to clamp; query 0 when none */
+	struct macrdna_fault_gem_va_info va_info;
+	struct macrdna_fault_cs_info cs_info;
+	bool has_va_info;
+	bool has_cs_info;
 };
 
 static void on_lx_open_done(void *vctx, uint64_t token, int64_t result,
@@ -487,8 +483,8 @@ static void on_lx_open_done(void *vctx, uint64_t token, int64_t result,
 	free(ctx);
 }
 
-static void on_lx_close_done(void *vctx, uint64_t token, int64_t result,
-			     const void *rbuf, size_t reply_bytes)
+static void on_lx_close_done(void *vctx, uint64_t token, int64_t result, const void *rbuf,
+                             size_t reply_bytes)
 {
 	struct async_op_ctx *ctx = (struct async_op_ctx *)vctx;
 	(void)token;
@@ -559,9 +555,8 @@ static void on_lx_ioctl_done(void *vctx, uint64_t token, int64_t result,
 	}
 
 	if (result == 0) {
-		record_ioctl_fault_events(ctx->conn, ctx->ioctl_fd, &ctx->va_info,
-					  ctx->has_va_info, &ctx->cs_info, ctx->has_cs_info,
-					  out_ptr, out_len);
+		record_ioctl_fault_events(ctx->conn, ctx->ioctl_fd, &ctx->va_info, ctx->has_va_info,
+		                          &ctx->cs_info, ctx->has_cs_info, out_ptr, out_len);
 	}
 
 	if (result == 0 && ctx->gaming_info.query != 0 && out_ptr && out_len > 0) {
@@ -571,7 +566,7 @@ static void on_lx_ioctl_done(void *vctx, uint64_t token, int64_t result,
 			kept_buf = (uint8_t *)malloc(out_len);
 			if (!kept_buf) {
 				(void)macrdna_peer_reply_simple(ctx->peer, ctx->op, ctx->req_id,
-							       -MACRDNA_LX_ENOMEM, NULL, 0);
+				                                -MACRDNA_LX_ENOMEM, NULL, 0);
 				free(ctx);
 				return;
 			}
@@ -582,7 +577,7 @@ static void on_lx_ioctl_done(void *vctx, uint64_t token, int64_t result,
 		struct macrdna_bridge_stats bst;
 		macrdna_bridge_get_stats(&bst);
 		(void)macrdnad_gaming_clamp_info_reply(&ctx->gaming_info, clamp_buf, out_len,
-						       g_dart_ceiling_bytes, bst.dart_used_bytes);
+		                                       g_dart_ceiling_bytes, bst.dart_used_bytes);
 	}
 
 	struct macrdna_lx_ioctl_resp resp = { .result = result };
@@ -919,13 +914,13 @@ static void handle_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 	if (latched != 0 && is_lx_gpu_op(hdr->op)) {
 		if (!(hdr->flags & MACRDNA_FLAG_NOREPLY)) {
 			struct macrdna_reply_spec rs = {
-				.op        = hdr->op,
-				.req_id    = hdr->req_id,
-				.flags     = MACRDNA_FLAG_ERR_LATCHED,
-				.status    = latched,
-				.part0     = NULL,
+				.op = hdr->op,
+				.req_id = hdr->req_id,
+				.flags = MACRDNA_FLAG_ERR_LATCHED,
+				.status = latched,
+				.part0 = NULL,
 				.part0_len = 0,
-				.part1     = NULL,
+				.part1 = NULL,
 				.part1_len = 0,
 				.slab_mask = 0,
 			};
@@ -1084,8 +1079,10 @@ static void handle_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 
 			struct macrdna_fault_gem_va_info va_info;
 			struct macrdna_fault_cs_info cs_info;
-			bool has_va_info = macrdna_fault_decode_gem_va(req.cmd, frame, frame_bytes, &va_info);
-			bool has_cs_info = macrdna_fault_decode_cs(req.cmd, frame, frame_bytes, &cs_info);
+			bool has_va_info =
+				macrdna_fault_decode_gem_va(req.cmd, frame, frame_bytes, &va_info);
+			bool has_cs_info =
+				macrdna_fault_decode_cs(req.cmd, frame, frame_bytes, &cs_info);
 
 			uint64_t deadline_ns = monotonic_ns() + 50ULL * 1000000ULL;
 			uint64_t backoff_us = 250ULL;
@@ -1118,8 +1115,8 @@ static void handle_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 
 			if (r == 0 && result == 0) {
 				record_ioctl_fault_events(conn, req.fd, &va_info, has_va_info,
-							  &cs_info, has_cs_info,
-							  rbuf, last_reply_bytes);
+				                          &cs_info, has_cs_info, rbuf,
+				                          last_reply_bytes);
 			}
 
 			if (rbuf != rlocal)
@@ -1143,9 +1140,12 @@ static void handle_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 			uint8_t rlocal[4096];
 			uint8_t *rbuf = NULL;
 			if (rcap > 0) {
-				rbuf = (rcap <= sizeof(rlocal)) ? rlocal : (uint8_t *)malloc((size_t)rcap);
+				rbuf = (rcap <= sizeof(rlocal)) ? rlocal
+				                                : (uint8_t *)malloc((size_t)rcap);
 				if (!rbuf) {
-					(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, -MACRDNA_LX_ENOMEM, NULL, 0);
+					(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id,
+					                                -MACRDNA_LX_ENOMEM, NULL,
+					                                0);
 					return;
 				}
 			}
@@ -1168,11 +1168,12 @@ static void handle_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 						req.cmd, frame, frame_bytes, &va_info);
 					bool has_cs_info = macrdna_fault_decode_cs(
 						req.cmd, frame, frame_bytes, &cs_info);
-					record_ioctl_fault_events(conn, req.fd, &va_info, has_va_info,
-								  &cs_info, has_cs_info,
-								  rbuf, reply_bytes);
+					record_ioctl_fault_events(conn, req.fd, &va_info,
+					                          has_va_info, &cs_info,
+					                          has_cs_info, rbuf, reply_bytes);
 				}
-				if (result == 0 && req.cmd == MACRDNA_DRM_IOCTL_AMDGPU_INFO && rbuf && reply_bytes > 0) {
+				if (result == 0 && req.cmd == MACRDNA_DRM_IOCTL_AMDGPU_INFO &&
+				    rbuf && reply_bytes > 0) {
 					struct macrdna_bridge_stats bst;
 					macrdna_bridge_get_stats(&bst);
 					(void)macrdnad_gaming_clamp_ioctl_reply(
@@ -1216,9 +1217,12 @@ static void handle_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 		ctx->op = hdr->op;
 		ctx->req_id = hdr->req_id;
 		ctx->ioctl_fd = req.fd;
-		(void)macrdnad_gaming_find_info_target(req.cmd, frame, frame_bytes, &ctx->gaming_info);
-		ctx->has_va_info = macrdna_fault_decode_gem_va(req.cmd, frame, frame_bytes, &ctx->va_info);
-		ctx->has_cs_info = macrdna_fault_decode_cs(req.cmd, frame, frame_bytes, &ctx->cs_info);
+		(void)macrdnad_gaming_find_info_target(req.cmd, frame, frame_bytes,
+		                                       &ctx->gaming_info);
+		ctx->has_va_info =
+			macrdna_fault_decode_gem_va(req.cmd, frame, frame_bytes, &ctx->va_info);
+		ctx->has_cs_info =
+			macrdna_fault_decode_cs(req.cmd, frame, frame_bytes, &ctx->cs_info);
 		uint64_t token = 0;
 		int r = rt_lx_ioctl_async(lx, req.fd, req.cmd, frame, frame_bytes,
 					  on_lx_ioctl_done, ctx, &token);
@@ -1415,44 +1419,44 @@ static void handle_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 		 */
 		if (!macrdnad_display_is_enabled(g_display)) {
 			(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id,
-						       -MACRDNA_LX_ENODEV, NULL, 0);
+			                                -MACRDNA_LX_ENODEV, NULL, 0);
 			return;
 		}
 		if (!payload || hdr->payload_len != sizeof(struct macrdna_lx_scanout_req)) {
 			(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id,
-						       -MACRDNA_LX_EINVAL, NULL, 0);
+			                                -MACRDNA_LX_EINVAL, NULL, 0);
 			return;
 		}
 		int err = 0;
 		struct rt_lx_client *lx = ensure_lx_client(conn, &err);
 		if (!lx) {
 			(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id,
-						       err ? err : -MACRDNA_LX_EBADF, NULL, 0);
+			                                err ? err : -MACRDNA_LX_EBADF, NULL, 0);
 			return;
 		}
-		macrdnad_display_handle_scanout(g_display, peer, lx, hdr->req_id,
-						payload, hdr->payload_len);
+		macrdnad_display_handle_scanout(g_display, peer, lx, hdr->req_id, payload,
+		                                hdr->payload_len);
 		return;
 	}
 
 	case MACRDNA_OP_DISPLAY_CTRL:
-		macrdnad_display_handle_ctrl(g_display, peer, hdr->req_id,
-					     payload, hdr->payload_len);
+		macrdnad_display_handle_ctrl(g_display, peer, hdr->req_id, payload,
+		                             hdr->payload_len);
 		return;
 
 	case MACRDNA_OP_DISPLAY_SURFACE_ALLOC:
 		macrdnad_display_handle_surface_alloc(g_display, &g_dart_slabs, peer, conn,
-						      hdr->req_id, payload, hdr->payload_len);
+		                                      hdr->req_id, payload, hdr->payload_len);
 		return;
 
 	case MACRDNA_OP_DISPLAY_SURFACE_FREE:
-		macrdnad_display_handle_surface_free(g_display, peer, conn,
-						     hdr->req_id, payload, hdr->payload_len);
+		macrdnad_display_handle_surface_free(g_display, peer, conn, hdr->req_id, payload,
+		                                     hdr->payload_len);
 		return;
 
 	case MACRDNA_OP_DISPLAY_PRESENT:
-		macrdnad_display_handle_present(g_display, peer, conn,
-						hdr->req_id, payload, hdr->payload_len);
+		macrdnad_display_handle_present(g_display, peer, conn, hdr->req_id, payload,
+		                                hdr->payload_len);
 		return;
 
 	default:
@@ -1537,14 +1541,13 @@ static void on_peer_disconnect(struct macrdna_peer *peer, int32_t reason, void *
 	if (had_gpu || ioctls > 0 || cs > 0) {
 		uint64_t now_ns = monotonic_ns();
 		uint64_t age_ms = (now_ns >= conn->connected_ns)
-					  ? ((now_ns - conn->connected_ns) / 1000000ULL)
-					  : 0;
+		                          ? ((now_ns - conn->connected_ns) / 1000000ULL)
+		                          : 0;
 		fprintf(stderr,
-			"[macrdnad] client pid=%d (%s) disconnect summary: age_ms=%llu ioctls=%llu cs=%llu\n",
-			(int)conn->peer_pid, conn->peer_comm,
-			(unsigned long long)age_ms,
-			(unsigned long long)ioctls,
-			(unsigned long long)cs);
+		        "[macrdnad] client pid=%d (%s) disconnect summary: age_ms=%llu ioctls=%llu "
+		        "cs=%llu\n",
+		        (int)conn->peer_pid, conn->peer_comm, (unsigned long long)age_ms,
+		        (unsigned long long)ioctls, (unsigned long long)cs);
 	}
 }
 
@@ -1615,8 +1618,7 @@ static void drain_pipe(int fd)
 	if (fd < 0)
 		return;
 	char buf[64];
-	while (read(fd, buf, sizeof(buf)) > 0) {
-	}
+	while (read(fd, buf, sizeof(buf)) > 0) {}
 }
 
 static void dump_daemon_diagnostics(void)
@@ -1631,23 +1633,23 @@ static void dump_daemon_diagnostics(void)
 	uint64_t now_ns = monotonic_ns();
 	uint64_t uptime_ms = (now_ns >= g_start_ns) ? ((now_ns - g_start_ns) / 1000000ULL) : 0;
 
-	uint64_t vm_faults = (uint64_t)atomic_load_explicit(&g_vm_fault_count, memory_order_relaxed);
+	uint64_t vm_faults =
+		(uint64_t)atomic_load_explicit(&g_vm_fault_count, memory_order_relaxed);
 	fprintf(stderr,
-		"[macrdnad] diagnostics: version=%s build=%s uptime_ms=%llu\n"
-		"[macrdnad]   dart: used=%llu KiB ceiling=%llu KiB pool=%llu KiB peak=%llu KiB allocs=%llu frees=%llu\n"
-		"[macrdnad]   bar0_traps: reads=%llu writes=%llu irq_ticks=%llu irq_handled=%llu vm_faults=%llu\n",
-		MACRDNA_VERSION, MACRDNA_BUILD_ID, (unsigned long long)uptime_ms,
-		(unsigned long long)(st.dart_used_bytes >> 10),
-		(unsigned long long)(g_dart_ceiling_bytes >> 10),
-		(unsigned long long)(st.dart_pool_bytes >> 10),
-		(unsigned long long)(st.dart_peak_bytes >> 10),
-		(unsigned long long)st.dart_alloc_count,
-		(unsigned long long)st.dart_free_count,
-		(unsigned long long)trap_reads,
-		(unsigned long long)trap_writes,
-		(unsigned long long)st.irq_poll_ticks,
-		(unsigned long long)st.irq_handled_count,
-		(unsigned long long)vm_faults);
+	        "[macrdnad] diagnostics: version=%s build=%s uptime_ms=%llu\n"
+	        "[macrdnad]   dart: used=%llu KiB ceiling=%llu KiB pool=%llu KiB peak=%llu KiB "
+	        "allocs=%llu frees=%llu\n"
+	        "[macrdnad]   bar0_traps: reads=%llu writes=%llu irq_ticks=%llu irq_handled=%llu "
+	        "vm_faults=%llu\n",
+	        MACRDNA_VERSION, MACRDNA_BUILD_ID, (unsigned long long)uptime_ms,
+	        (unsigned long long)(st.dart_used_bytes >> 10),
+	        (unsigned long long)(g_dart_ceiling_bytes >> 10),
+	        (unsigned long long)(st.dart_pool_bytes >> 10),
+	        (unsigned long long)(st.dart_peak_bytes >> 10),
+	        (unsigned long long)st.dart_alloc_count, (unsigned long long)st.dart_free_count,
+	        (unsigned long long)trap_reads, (unsigned long long)trap_writes,
+	        (unsigned long long)st.irq_poll_ticks, (unsigned long long)st.irq_handled_count,
+	        (unsigned long long)vm_faults);
 
 	pthread_mutex_lock(&g_conns_lock);
 	unsigned int active = 0;
@@ -1659,13 +1661,11 @@ static void dump_daemon_diagnostics(void)
 	for (struct macrdna_conn *c = g_conns; c; c = c->next) {
 		if (atomic_load(&c->closed))
 			continue;
-		uint64_t age_ms = (now_ns >= c->connected_ns)
-					  ? ((now_ns - c->connected_ns) / 1000000ULL)
-					  : 0;
-		uint64_t ioctls = (uint64_t)atomic_load_explicit(&c->ioctl_count,
-								 memory_order_relaxed);
-		uint64_t cs = (uint64_t)atomic_load_explicit(&c->cs_count,
-							     memory_order_relaxed);
+		uint64_t age_ms =
+			(now_ns >= c->connected_ns) ? ((now_ns - c->connected_ns) / 1000000ULL) : 0;
+		uint64_t ioctls =
+			(uint64_t)atomic_load_explicit(&c->ioctl_count, memory_order_relaxed);
+		uint64_t cs = (uint64_t)atomic_load_explicit(&c->cs_count, memory_order_relaxed);
 		bool gpu = atomic_load_explicit(&c->has_gpu_session, memory_order_acquire);
 		char pasids_buf[64];
 		size_t ppos = 0u;
@@ -1673,8 +1673,8 @@ static void dump_daemon_diagnostics(void)
 		for (struct macrdna_fd_journal *e = c->fd_journals; e; e = e->next) {
 			if (e->pasid == 0u)
 				continue;
-			int w = snprintf(pasids_buf + ppos, sizeof(pasids_buf) - ppos,
-					 "%s%u", ppos ? "," : "", e->pasid);
+			int w = snprintf(pasids_buf + ppos, sizeof(pasids_buf) - ppos, "%s%u",
+			                 ppos ? "," : "", e->pasid);
 			if (w <= 0)
 				break;
 			ppos += (size_t)w;
@@ -1686,11 +1686,11 @@ static void dump_daemon_diagnostics(void)
 		if (!pasids_buf[0])
 			snprintf(pasids_buf, sizeof(pasids_buf), "none");
 		fprintf(stderr,
-			"[macrdnad]   client pid=%d (%s) gpu=%d pasids=%s ioctls=%llu cs=%llu age_ms=%llu\n",
-			(int)c->peer_pid, c->peer_comm, gpu ? 1 : 0, pasids_buf,
-			(unsigned long long)ioctls,
-			(unsigned long long)cs,
-			(unsigned long long)age_ms);
+		        "[macrdnad]   client pid=%d (%s) gpu=%d pasids=%s ioctls=%llu cs=%llu "
+		        "age_ms=%llu\n",
+		        (int)c->peer_pid, c->peer_comm, gpu ? 1 : 0, pasids_buf,
+		        (unsigned long long)ioctls, (unsigned long long)cs,
+		        (unsigned long long)age_ms);
 	}
 	pthread_mutex_unlock(&g_conns_lock);
 
@@ -1833,26 +1833,33 @@ static int open_listen_socket(void)
 static void usage(const char *argv0)
 {
 	fprintf(stderr,
-		"Usage: %s [options]\n"
-		"  --socket PATH        Unix socket path\n"
-		"  --reset | --no-reset reset GPU on open (default: reset)\n"
-		"  --slabs N            initial DART slabs\n"
-		"  --max-slabs M        maximum DART slabs\n"
-		"  --slab-mib S         slab size in MiB\n"
-		"  --gaming             preset for Vulkan/DXVK gaming (--slabs 4 --max-slabs 12 --slab-mib 128 = 1536 MiB)\n"
-		"  --irq-poll-us U      IRQ poll interval in microseconds\n"
-		"  --firmware-dir PATH  external amdgpu firmware directory (default: $MACRDNA_FW_DIR or prefix)\n"
-		"  --power-limit W      boot-time power cap override, 1..2000 W (not persisted)\n"
-		"  --power-config PATH  power.json path (default: $MACRDNA_POWER_CONFIG, XDG/HOME config)\n"
-		"  --no-power-config    do not load or save power.json\n"
-		"  --no-overdrive       do not enable SMU OverDrive (disables fan/acoustic tuning)\n"
-		"  --display            enable amdgpu Display Core (DCN) and LX_SCANOUT (or $MACRDNA_DISPLAY=1)\n"
-		"  --no-display         disable Display Core (default)\n"
-		"  --display-surface-mib M  max DART memory reserved for display surfaces (default: 256 MiB)\n"
-		"  --device SEL         GPU selector: auto | index:N | pci:1002:XXXX (default: $MACRDNA_DEVICE or auto)\n"
-		"  --version            print version and build ID, then exit\n"
-		"  -h, --help           show this help\n",
-		argv0);
+	        "Usage: %s [options]\n"
+	        "  --socket PATH        Unix socket path\n"
+	        "  --reset | --no-reset reset GPU on open (default: reset)\n"
+	        "  --slabs N            initial DART slabs\n"
+	        "  --max-slabs M        maximum DART slabs\n"
+	        "  --slab-mib S         slab size in MiB\n"
+	        "  --gaming             preset for Vulkan/DXVK gaming (--slabs 4 --max-slabs 12 "
+	        "--slab-mib 128 = 1536 MiB)\n"
+	        "  --irq-poll-us U      IRQ poll interval in microseconds\n"
+	        "  --firmware-dir PATH  external amdgpu firmware directory (default: "
+	        "$MACRDNA_FW_DIR or prefix)\n"
+	        "  --power-limit W      boot-time power cap override, 1..2000 W (not persisted)\n"
+	        "  --power-config PATH  power.json path (default: $MACRDNA_POWER_CONFIG, XDG/HOME "
+	        "config)\n"
+	        "  --no-power-config    do not load or save power.json\n"
+	        "  --no-overdrive       do not enable SMU OverDrive (disables fan/acoustic "
+	        "tuning)\n"
+	        "  --display            enable amdgpu Display Core (DCN) and LX_SCANOUT (or "
+	        "$MACRDNA_DISPLAY=1)\n"
+	        "  --no-display         disable Display Core (default)\n"
+	        "  --display-surface-mib M  max DART memory reserved for display surfaces "
+	        "(default: 256 MiB)\n"
+	        "  --device SEL         GPU selector: auto | index:N | pci:1002:XXXX (default: "
+	        "$MACRDNA_DEVICE or auto)\n"
+	        "  --version            print version and build ID, then exit\n"
+	        "  -h, --help           show this help\n",
+	        argv0);
 }
 
 int main(int argc, char **argv)
@@ -1887,13 +1894,14 @@ int main(int argc, char **argv)
 		unsigned long v = 0;
 		if (env_irq[0] >= '0' && env_irq[0] <= '9')
 			v = strtoul(env_irq, &end, 10);
-		if (errno == 0 && end && end != env_irq && *end == '\0' &&
-		    v >= 1ul && v <= 5000ul) {
+		if (errno == 0 && end && end != env_irq && *end == '\0' && v >= 1ul &&
+		    v <= 5000ul) {
 			hcfg.bridge.irq_poll_us = (unsigned int)v;
 		} else {
 			fprintf(stderr,
-				"[macrdnad] Warning: ignoring invalid MACRDNA_IRQ_POLL_US='%s' (expected 1..5000)\n",
-				env_irq);
+			        "[macrdnad] Warning: ignoring invalid MACRDNA_IRQ_POLL_US='%s' "
+			        "(expected 1..5000)\n",
+			        env_irq);
 		}
 	}
 
@@ -1910,13 +1918,15 @@ int main(int argc, char **argv)
 			hcfg.bridge.max_slab_count = (size_t)strtoull(argv[++i], NULL, 0);
 		} else if (strcmp(argv[i], "--slab-mib") == 0 && i + 1 < argc) {
 			if (!macrdnad_gaming_parse_mib(argv[++i], &hcfg.bridge.slab_size_bytes)) {
-				fprintf(stderr, "[macrdnad] invalid --slab-mib '%s' (expected a size in MiB that fits in memory)\n",
-					argv[i]);
+				fprintf(stderr,
+				        "[macrdnad] invalid --slab-mib '%s' (expected a size in "
+				        "MiB that fits in memory)\n",
+				        argv[i]);
 				return 2;
 			}
 		} else if (strcmp(argv[i], "--gaming") == 0) {
-			hcfg.bridge.slab_count      = MACRDNA_GAMING_SLAB_COUNT;
-			hcfg.bridge.max_slab_count  = MACRDNA_GAMING_MAX_SLAB_COUNT;
+			hcfg.bridge.slab_count = MACRDNA_GAMING_SLAB_COUNT;
+			hcfg.bridge.max_slab_count = MACRDNA_GAMING_MAX_SLAB_COUNT;
 			hcfg.bridge.slab_size_bytes = MACRDNA_GAMING_SLAB_SIZE_BYTES;
 		} else if (strcmp(argv[i], "--irq-poll-us") == 0 && i + 1 < argc) {
 			hcfg.bridge.irq_poll_us = (unsigned int)strtoul(argv[++i], NULL, 0);
@@ -1952,7 +1962,10 @@ int main(int argc, char **argv)
 			if (a[0] >= '0' && a[0] <= '9')
 				mb = strtoull(a, &end, 10);
 			if (!end || *end != '\0' || errno != 0 || mb < 1 || mb > 1024) {
-				fprintf(stderr, "[macrdnad] invalid --display-surface-mib '%s' (expected 1..1024)\n", a);
+				fprintf(stderr,
+				        "[macrdnad] invalid --display-surface-mib '%s' (expected "
+				        "1..1024)\n",
+				        a);
 				return 2;
 			}
 			display_surface_budget = (uint64_t)mb << 20;
@@ -1977,25 +1990,27 @@ int main(int argc, char **argv)
 	 * advertised to clients is the memory the pool can really hand out. */
 	struct macrdnad_gaming_pool_geometry pool;
 	if (!macrdnad_gaming_resolve_pool(hcfg.bridge.slab_count, hcfg.bridge.max_slab_count,
-					  hcfg.bridge.slab_size_bytes, &pool)) {
-		fprintf(stderr, "[macrdnad] invalid DART slab configuration: slab size or pool ceiling overflows\n");
+	                                  hcfg.bridge.slab_size_bytes, &pool)) {
+		fprintf(stderr, "[macrdnad] invalid DART slab configuration: slab size or pool "
+		                "ceiling overflows\n");
 		return 2;
 	}
 	if (hcfg.bridge.slab_count > MACRDNA_SLAB_MAX_SLABS ||
 	    hcfg.bridge.max_slab_count > MACRDNA_SLAB_MAX_SLABS) {
 		fprintf(stderr, "[macrdnad] Warning: DART slab counts are capped at %u\n",
-			(unsigned)MACRDNA_SLAB_MAX_SLABS);
+		        (unsigned)MACRDNA_SLAB_MAX_SLABS);
 	}
-	hcfg.bridge.slab_count      = pool.initial_slabs;
-	hcfg.bridge.max_slab_count  = pool.max_slabs;
+	hcfg.bridge.slab_count = pool.initial_slabs;
+	hcfg.bridge.max_slab_count = pool.max_slabs;
 	hcfg.bridge.slab_size_bytes = pool.slab_size_bytes;
-	g_dart_ceiling_bytes        = pool.ceiling_bytes;
+	g_dart_ceiling_bytes = pool.ceiling_bytes;
 	if (g_dart_ceiling_bytes > MACRDNA_DART_SAFE_CEILING_BYTES) {
 		fprintf(stderr,
-			"[macrdnad] Warning: configured DART slab ceiling (%llu MiB) exceeds safe headroom "
-			"(%llu MiB) inside Apple's ~2047 MiB DART IOVA window\n",
-			(unsigned long long)(g_dart_ceiling_bytes >> 20),
-			(unsigned long long)(MACRDNA_DART_SAFE_CEILING_BYTES >> 20));
+		        "[macrdnad] Warning: configured DART slab ceiling (%llu MiB) exceeds safe "
+		        "headroom "
+		        "(%llu MiB) inside Apple's ~2047 MiB DART IOVA window\n",
+		        (unsigned long long)(g_dart_ceiling_bytes >> 20),
+		        (unsigned long long)(MACRDNA_DART_SAFE_CEILING_BYTES >> 20));
 	}
 
 	if (!g_sock_path[0] ||
@@ -2100,9 +2115,9 @@ int main(int argc, char **argv)
 		}
 
 		struct pollfd pfds[3] = {
-			{ .fd = g_listen_fd,    .events = POLLIN, .revents = 0 },
-			{ .fd = g_stop_pipe[0], .events = POLLIN, .revents = 0 },
-			{ .fd = g_diag_pipe[0], .events = POLLIN, .revents = 0 },
+			{.fd = g_listen_fd, .events = POLLIN, .revents = 0},
+			{.fd = g_stop_pipe[0], .events = POLLIN, .revents = 0},
+			{.fd = g_diag_pipe[0], .events = POLLIN, .revents = 0},
 		};
 		int pr = poll(pfds, 3, -1);
 		if (pr < 0) {

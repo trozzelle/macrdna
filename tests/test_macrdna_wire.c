@@ -889,7 +889,7 @@ static void test_slab_bundle_and_map(void)
  * Apple Silicon host: the slab pool, the Metal buffer wraps and the driver all assume it. The
  * test keeps its own copy of that page size so it checks the contract, not the library constant. */
 #define TEST_CLIENT_PAGE 16384u
-#define ALIGN_ROUNDS     64u
+#define ALIGN_ROUNDS 64u
 
 /* Bytes of address space mapped PROT_NONE: what a reservation sliver trimmed late, or never,
  * would add to. */
@@ -903,7 +903,7 @@ static uint64_t prot_none_bytes(void)
 		mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
 		mach_port_t object_name = MACH_PORT_NULL;
 		if (mach_vm_region(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64,
-				   (vm_region_info_t)&info, &count, &object_name) != KERN_SUCCESS)
+		                   (vm_region_info_t)&info, &count, &object_name) != KERN_SUCCESS)
 			break;
 		if (info.protection == VM_PROT_NONE)
 			total += size;
@@ -933,25 +933,27 @@ static void test_unplaced_map_is_client_page_aligned(void)
 	struct macrdna_client *cli = NULL;
 	struct macrdna_client_opts opts = {
 		.adopted_fd = sv[1],
-		.flags      = MACRDNA_CLIENT_ADOPT_FD,
+		.flags = MACRDNA_CLIENT_ADOPT_FD,
 	};
 	CHECK(macrdna_client_open(&opts, &cli) == 0, "client open");
 
-	uint32_t slabs[2] = { 0, 1 };
-	struct macrdna_rpc_req rq = { .op = TEST_OP_SLAB_EXTENTS, .part0 = slabs, .part0_len = sizeof(slabs) };
+	uint32_t slabs[2] = {0, 1};
+	struct macrdna_rpc_req rq = {
+		.op = TEST_OP_SLAB_EXTENTS, .part0 = slabs, .part0_len = sizeof(slabs)};
 	struct macrdna_rpc_reply rp = {0};
 	CHECK(macrdna_client_call_ex(cli, &rq, &rp) == 0 && rp.status == 0, "slab rpc");
 	/* ext[0]: 16 KiB of slab 0 (0x11 ... 0x22); ext[1]: 16 KiB of slab 1 (0x33 ... 0x44) */
 	const struct macrdna_mmap_extent *ext =
-		(const struct macrdna_mmap_extent *)(rp.part0 + sizeof(struct macrdna_hsa_bo_alloc_resp));
+		(const struct macrdna_mmap_extent *)(rp.part0 +
+	                                             sizeof(struct macrdna_hsa_bo_alloc_resp));
 
 	/* A partial page, and a stitch whose second extent cannot be mapped (unaligned slab offset). */
 	struct macrdna_mmap_extent partial = ext[0];
 	partial.bytes = 4096u;
-	struct macrdna_mmap_extent broken[2] = { ext[0], ext[1] };
+	struct macrdna_mmap_extent broken[2] = {ext[0], ext[1]};
 	broken[1].offset += 1u;
 
-	void *held[ALIGN_ROUNDS] = { NULL };
+	void *held[ALIGN_ROUNDS] = {NULL};
 	unsigned failed = 0, misaligned = 0, wrong_bytes = 0, wrong_rc = 0;
 	const uint64_t before = prot_none_bytes();
 
@@ -961,8 +963,11 @@ static void test_unplaced_map_is_client_page_aligned(void)
 		/* A 4 KiB mapping kept alive shifts where the next plain mmap() lands by 4 KiB per
 		 * round, so over the rounds an unaligned implementation meets every residue. */
 		struct macrdna_map_req one_page = {
-			.length = 4096u, .prot = PROT_READ | PROT_WRITE, .flags = MACRDNA_MAP_ROLLBACK_UNMAP,
-			.extents = &partial, .nextents = 1,
+			.length = 4096u,
+			.prot = PROT_READ | PROT_WRITE,
+			.flags = MACRDNA_MAP_ROLLBACK_UNMAP,
+			.extents = &partial,
+			.nextents = 1,
 		};
 		if (macrdna_client_map(cli, &one_page, &va) != 0) {
 			failed++;
@@ -973,8 +978,11 @@ static void test_unplaced_map_is_client_page_aligned(void)
 			misaligned++;
 
 		struct macrdna_map_req single = {
-			.length = 16384u, .prot = PROT_READ | PROT_WRITE, .flags = MACRDNA_MAP_ROLLBACK_UNMAP,
-			.extents = &ext[1], .nextents = 1,
+			.length = 16384u,
+			.prot = PROT_READ | PROT_WRITE,
+			.flags = MACRDNA_MAP_ROLLBACK_UNMAP,
+			.extents = &ext[1],
+			.nextents = 1,
 		};
 		if (macrdna_client_map(cli, &single, &va) != 0) {
 			failed++;
@@ -988,8 +996,11 @@ static void test_unplaced_map_is_client_page_aligned(void)
 		}
 
 		struct macrdna_map_req stitched = {
-			.length = 32768u, .prot = PROT_READ | PROT_WRITE, .flags = MACRDNA_MAP_ROLLBACK_UNMAP,
-			.extents = ext, .nextents = 2,
+			.length = 32768u,
+			.prot = PROT_READ | PROT_WRITE,
+			.flags = MACRDNA_MAP_ROLLBACK_UNMAP,
+			.extents = ext,
+			.nextents = 2,
 		};
 		if (macrdna_client_map(cli, &stitched, &va) != 0) {
 			failed++;
@@ -997,14 +1008,18 @@ static void test_unplaced_map_is_client_page_aligned(void)
 			const uint8_t *p = (const uint8_t *)va;
 			if (((uintptr_t)va & (TEST_CLIENT_PAGE - 1u)) != 0u)
 				misaligned++;
-			if (p[0] != 0x11 || p[16383] != 0x22 || p[16384] != 0x33 || p[32767] != 0x44)
+			if (p[0] != 0x11 || p[16383] != 0x22 || p[16384] != 0x33 ||
+			    p[32767] != 0x44)
 				wrong_bytes++;
 			munmap(va, 32768u);
 		}
 
 		struct macrdna_map_req failing = {
-			.length = 32768u, .prot = PROT_READ | PROT_WRITE, .flags = MACRDNA_MAP_ROLLBACK_UNMAP,
-			.extents = broken, .nextents = 2,
+			.length = 32768u,
+			.prot = PROT_READ | PROT_WRITE,
+			.flags = MACRDNA_MAP_ROLLBACK_UNMAP,
+			.extents = broken,
+			.nextents = 2,
 		};
 		if (macrdna_client_map(cli, &failing, &va) != -MACRDNA_LX_EINVAL)
 			wrong_rc++;
@@ -1019,7 +1034,8 @@ static void test_unplaced_map_is_client_page_aligned(void)
 	CHECK(misaligned == 0u, "%u unplaced mappings were not 16 KiB aligned", misaligned);
 	CHECK(wrong_bytes == 0u, "%u unplaced mappings showed the wrong slab bytes", wrong_bytes);
 	CHECK(wrong_rc == 0u, "%u failing stitches did not report -EINVAL", wrong_rc);
-	CHECK(after == before, "unplaced mappings leaked PROT_NONE address space (%llu -> %llu bytes)",
+	CHECK(after == before,
+	      "unplaced mappings leaked PROT_NONE address space (%llu -> %llu bytes)",
 	      (unsigned long long)before, (unsigned long long)after);
 
 	free(rp.part0);
@@ -1039,13 +1055,14 @@ static void test_reserve_va_contract(void)
 	/* Room for the alignment slack is part of the request: these overflow, or cannot be mapped. */
 	CHECK(macrdna_client_reserve_va(SIZE_MAX, &base) == -MACRDNA_LX_ENOMEM,
 	      "SIZE_MAX refused with -ENOMEM");
-	CHECK(macrdna_client_reserve_va(SIZE_MAX - TEST_CLIENT_PAGE + 1u, &base) == -MACRDNA_LX_ENOMEM,
+	CHECK(macrdna_client_reserve_va(SIZE_MAX - TEST_CLIENT_PAGE + 1u, &base) ==
+	              -MACRDNA_LX_ENOMEM,
 	      "length without room for the slack refused with -ENOMEM");
 	CHECK(macrdna_client_reserve_va(SIZE_MAX - TEST_CLIENT_PAGE, &base) == -MACRDNA_LX_ENOMEM,
 	      "unmappable length reported as -ENOMEM");
 	CHECK(base == NULL, "a refused reservation sets no base");
 
-	static const size_t lengths[] = { 1u, 4096u, 16384u, 20000u, 65536u, 3u << 20 };
+	static const size_t lengths[] = {1u, 4096u, 16384u, 20000u, 65536u, 3u << 20};
 	const uint64_t before = prot_none_bytes();
 	unsigned bad_rc = 0, misaligned = 0, short_range = 0;
 	for (unsigned round = 0; round < 16u; round++) {
@@ -1721,7 +1738,10 @@ static void test_async_protocol_errors(void)
 	int sv[2];
 	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "socketpair async ctrunc");
 	struct bad_reply_srv_arg barg = {
-		.fd = sv[0], .override_op = 0, .fds = many_fds, .nfds = EXCESS_WIRE_FDS,
+		.fd = sv[0],
+		.override_op = 0,
+		.fds = many_fds,
+		.nfds = EXCESS_WIRE_FDS,
 	};
 	pthread_t st;
 	CHECK(pthread_create(&st, NULL, bad_reply_server_thread, &barg) == 0, "spawn ctrunc srv");

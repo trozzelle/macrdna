@@ -28,7 +28,7 @@ struct macrdna_disp_surface {
 	uint32_t height;
 	uint32_t stride; /* bytes per row chosen by the daemon */
 	uint64_t size;   /* page-aligned mapping length in bytes */
-	void    *cpu_ptr; /* MAP_SHARED view of the slab-backed surface */
+	void *cpu_ptr;   /* MAP_SHARED view of the slab-backed surface */
 };
 
 /* Connect to the daemon socket (NULL/empty: $MACRDNA_SOCKET or default). */
@@ -39,25 +39,24 @@ int32_t macrdna_disp_client_open_fd(int fd, uint32_t timeout_ms, macrdna_disp_cl
 
 /* MACRDNA_OP_DISPLAY_CTRL round trip. */
 int32_t macrdna_disp_client_ctrl(macrdna_disp_client_t *cli,
-				 const struct macrdna_display_ctrl_req *req,
-				 struct macrdna_display_ctrl_resp *resp);
+                                 const struct macrdna_display_ctrl_req *req,
+                                 struct macrdna_display_ctrl_resp *resp);
 
 /* Allocate a width x height BGRA surface and map its slab extents. */
-int32_t macrdna_disp_client_surface_alloc(macrdna_disp_client_t *cli,
-					  uint32_t width, uint32_t height,
-					  struct macrdna_disp_surface *surf);
+int32_t macrdna_disp_client_surface_alloc(macrdna_disp_client_t *cli, uint32_t width,
+                                          uint32_t height, struct macrdna_disp_surface *surf);
 
 /* Unmap the surface and release it in the daemon. Zeroes *surf. */
 int32_t macrdna_disp_client_surface_free(macrdna_disp_client_t *cli,
-					 struct macrdna_disp_surface *surf);
+                                         struct macrdna_disp_surface *surf);
 
 /* Submit dirty rects and row moves for a surface already written by the host. */
 int32_t macrdna_disp_client_present(macrdna_disp_client_t *cli, uint32_t surface_id,
-				    const struct macrdna_display_rect_wire *rects,
-				    uint32_t rect_count,
-				    const struct macrdna_display_move_wire *moves,
-				    uint32_t move_count, uint64_t capture_ns,
-				    struct macrdna_display_stats_wire *stats_out);
+                                    const struct macrdna_display_rect_wire *rects,
+                                    uint32_t rect_count,
+                                    const struct macrdna_display_move_wire *moves,
+                                    uint32_t move_count, uint64_t capture_ns,
+                                    struct macrdna_display_stats_wire *stats_out);
 
 bool macrdna_disp_client_is_gone(const macrdna_disp_client_t *cli);
 

@@ -27,9 +27,8 @@
 	} while (0)
 
 _Static_assert(DRM_IOCTL_AMDGPU_GEM_VA == MACRDNA_DRM_IOCTL_AMDGPU_GEM_VA,
-	       "DRM_IOCTL_AMDGPU_GEM_VA");
-_Static_assert(DRM_IOCTL_AMDGPU_CS == MACRDNA_DRM_IOCTL_AMDGPU_CS_CMD,
-	       "DRM_IOCTL_AMDGPU_CS");
+               "DRM_IOCTL_AMDGPU_GEM_VA");
+_Static_assert(DRM_IOCTL_AMDGPU_CS == MACRDNA_DRM_IOCTL_AMDGPU_CS_CMD, "DRM_IOCTL_AMDGPU_CS");
 _Static_assert(AMDGPU_VA_OP_MAP == MACRDNA_VA_OP_MAP, "AMDGPU_VA_OP_MAP");
 _Static_assert(AMDGPU_VA_OP_UNMAP == MACRDNA_VA_OP_UNMAP, "AMDGPU_VA_OP_UNMAP");
 _Static_assert(AMDGPU_VA_OP_CLEAR == MACRDNA_VA_OP_CLEAR, "AMDGPU_VA_OP_CLEAR");
@@ -192,8 +191,8 @@ static void test_ring_wraparound_and_cs_summary(void)
 		macrdna_fault_journal_record_cs(j, 10u + i, i % 3u, 1000ULL + i);
 	}
 	char summary[512];
-	CHECK(macrdna_fault_journal_lookup(j, 0x10000000ULL + 299ULL * 0x100000ULL,
-					   summary, sizeof(summary)) == MACRDNA_VA_MAPPED);
+	CHECK(macrdna_fault_journal_lookup(j, 0x10000000ULL + 299ULL * 0x100000ULL, summary,
+	                                   sizeof(summary)) == MACRDNA_VA_MAPPED);
 	CHECK(strchr(summary, '\n') == NULL);
 	CHECK(strstr(summary, "seq=1099") != NULL);
 	CHECK(strstr(summary, "seq=1098") != NULL);
@@ -202,17 +201,16 @@ static void test_ring_wraparound_and_cs_summary(void)
 
 	/* Tiny summary buffer must stay NUL-terminated without OOB */
 	char tiny[8];
-	CHECK(macrdna_fault_journal_lookup(j, 0x10000000ULL + 299ULL * 0x100000ULL,
-					   tiny, sizeof(tiny)) == MACRDNA_VA_MAPPED);
+	CHECK(macrdna_fault_journal_lookup(j, 0x10000000ULL + 299ULL * 0x100000ULL, tiny,
+	                                   sizeof(tiny)) == MACRDNA_VA_MAPPED);
 	CHECK(tiny[sizeof(tiny) - 1] == '\0');
 
 	macrdna_fault_journal_destroy(j);
 	printf("[PASS] ring_wraparound_and_cs_summary\n");
 }
 
-static size_t build_gem_va_frame(uint8_t *buf, size_t cap, uint32_t cmd,
-				 uint32_t op, uint64_t va, uint64_t size,
-				 size_t data_off, uint32_t seg_dir)
+static size_t build_gem_va_frame(uint8_t *buf, size_t cap, uint32_t cmd, uint32_t op, uint64_t va,
+                                 uint64_t size, size_t data_off, uint32_t seg_dir)
 {
 	struct drm_amdgpu_gem_va gva;
 	memset(&gva, 0, sizeof(gva));
@@ -254,10 +252,10 @@ static void test_mlgx_gem_va_decoder(void)
 
 	/* Valid aligned and unaligned (+3 offset, unaligned data_offset 91) */
 	uint8_t *unaligned = raw + 3;
-	size_t len = build_gem_va_frame(unaligned, sizeof(raw) - 3, DRM_IOCTL_AMDGPU_GEM_VA,
-					AMDGPU_VA_OP_MAP, 0x8000000000ULL, 0x20000ULL,
-					sizeof(struct mlg_lx_frame) + sizeof(struct mlg_lx_segment) + 3,
-					MLG_LX_SEG_IN);
+	size_t len = build_gem_va_frame(
+		unaligned, sizeof(raw) - 3, DRM_IOCTL_AMDGPU_GEM_VA, AMDGPU_VA_OP_MAP,
+		0x8000000000ULL, 0x20000ULL,
+		sizeof(struct mlg_lx_frame) + sizeof(struct mlg_lx_segment) + 3, MLG_LX_SEG_IN);
 	CHECK(macrdna_fault_decode_gem_va(DRM_IOCTL_AMDGPU_GEM_VA, unaligned, len, &info));
 	CHECK(info.operation == AMDGPU_VA_OP_MAP);
 	CHECK(info.va_address == 0x8000000000ULL);
@@ -280,17 +278,15 @@ static void test_mlgx_gem_va_decoder(void)
 	CHECK(!macrdna_fault_decode_gem_va(DRM_IOCTL_AMDGPU_GEM_VA, unaligned, len, NULL));
 
 	/* Segment marked OUT only -> rejected */
-	size_t out_len = build_gem_va_frame(raw, sizeof(raw), DRM_IOCTL_AMDGPU_GEM_VA,
-					    AMDGPU_VA_OP_UNMAP, 0x1000ULL, 0x1000ULL,
-					    sizeof(struct mlg_lx_frame) + sizeof(struct mlg_lx_segment),
-					    MLG_LX_SEG_OUT);
+	size_t out_len = build_gem_va_frame(
+		raw, sizeof(raw), DRM_IOCTL_AMDGPU_GEM_VA, AMDGPU_VA_OP_UNMAP, 0x1000ULL, 0x1000ULL,
+		sizeof(struct mlg_lx_frame) + sizeof(struct mlg_lx_segment), MLG_LX_SEG_OUT);
 	CHECK(!macrdna_fault_decode_gem_va(DRM_IOCTL_AMDGPU_GEM_VA, raw, out_len, &info));
 
 	/* Corrupt magic */
-	size_t bad_len = build_gem_va_frame(raw, sizeof(raw), DRM_IOCTL_AMDGPU_GEM_VA,
-					    AMDGPU_VA_OP_CLEAR, 0x1000ULL, 0x1000ULL,
-					    sizeof(struct mlg_lx_frame) + sizeof(struct mlg_lx_segment),
-					    MLG_LX_SEG_IN);
+	size_t bad_len = build_gem_va_frame(
+		raw, sizeof(raw), DRM_IOCTL_AMDGPU_GEM_VA, AMDGPU_VA_OP_CLEAR, 0x1000ULL, 0x1000ULL,
+		sizeof(struct mlg_lx_frame) + sizeof(struct mlg_lx_segment), MLG_LX_SEG_IN);
 	raw[0] ^= 0xFFu;
 	CHECK(!macrdna_fault_decode_gem_va(DRM_IOCTL_AMDGPU_GEM_VA, raw, bad_len, &info));
 
@@ -326,10 +322,16 @@ static void test_mlgx_cs_decoder(void)
 
 	uint32_t off = (uint32_t)(sizeof(struct mlg_lx_frame) + 4u * sizeof(struct mlg_lx_segment));
 	struct mlg_lx_segment segs[4] = {
-		{ .va = arg_va,        .size = sizeof(cs),        .dir = MLG_LX_SEG_INOUT, .data_offset = off },
-		{ .va = chunks_arr_va, .size = sizeof(chunk_ptr), .dir = MLG_LX_SEG_IN,    .data_offset = off + 24u },
-		{ .va = chunk_va,      .size = sizeof(chunk),     .dir = MLG_LX_SEG_IN,    .data_offset = off + 32u },
-		{ .va = ib_va,         .size = sizeof(ib),        .dir = MLG_LX_SEG_IN,    .data_offset = off + 48u },
+		{.va = arg_va, .size = sizeof(cs), .dir = MLG_LX_SEG_INOUT, .data_offset = off},
+		{.va = chunks_arr_va,
+	         .size = sizeof(chunk_ptr),
+	         .dir = MLG_LX_SEG_IN,
+	         .data_offset = off + 24u},
+		{.va = chunk_va,
+	         .size = sizeof(chunk),
+	         .dir = MLG_LX_SEG_IN,
+	         .data_offset = off + 32u},
+		{.va = ib_va, .size = sizeof(ib), .dir = MLG_LX_SEG_IN, .data_offset = off + 48u},
 	};
 	uint32_t total = off + 48u + (uint32_t)sizeof(ib);
 	struct mlg_lx_frame hdr = {
@@ -367,7 +369,7 @@ static void test_mlgx_cs_decoder(void)
 		.out_segments = 1u,
 		.result = 0,
 	};
-	struct drm_amdgpu_cs_out cs_out = { .handle = 0x123456789ULL };
+	struct drm_amdgpu_cs_out cs_out = {.handle = 0x123456789ULL};
 	memset(rep, 0, rh.total_bytes);
 	memcpy(rep, &rh, sizeof(rh));
 	memcpy(rep + sizeof(rh), &cs_out, sizeof(cs_out));

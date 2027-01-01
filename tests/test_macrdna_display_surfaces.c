@@ -33,9 +33,9 @@
 /* A point the fake hardware blocks at while the test holds it closed. */
 struct gate {
 	pthread_mutex_t lock;
-	pthread_cond_t  cv;
-	bool            closed;  /* callers block while closed */
-	unsigned        entered; /* callers that have reached the gate */
+	pthread_cond_t cv;
+	bool closed;      /* callers block while closed */
+	unsigned entered; /* callers that have reached the gate */
 };
 
 static void gate_init(struct gate *g)
@@ -103,27 +103,27 @@ struct fake_hw_surface;
 
 struct fake_slab_env {
 	struct macrdna_slab_pool *pool;
-	uint64_t                  next_iova;
-	uint32_t                  present_calls;
-	uint32_t                  last_rect_count;
-	uint32_t                  last_move_count;
+	uint64_t next_iova;
+	uint32_t present_calls;
+	uint32_t last_rect_count;
+	uint32_t last_move_count;
 
 	/* Server threads update these while the test thread reads them. */
-	atomic_uint               active_surfaces; /* backing memory not freed yet */
-	atomic_uint               alloc_calls;
-	atomic_uint               release_calls;   /* surface_release() calls */
-	atomic_uint               stop_calls;
-	atomic_uint               clock;           /* orders the ticks below */
-	atomic_uint               stop_tick;
-	atomic_uint               release_tick;      /* first surface_release() */
-	atomic_uint               present_done_tick; /* newest surface_present() return */
-	atomic_bool               fail_next_alloc;    /* surface_alloc() fails with -ENOMEM */
-	atomic_bool               misreport_next_cpu; /* report a CPU address outside every slab */
-	struct fake_hw_surface   *last_surface;       /* newest surface_alloc() result */
+	atomic_uint active_surfaces; /* backing memory not freed yet */
+	atomic_uint alloc_calls;
+	atomic_uint release_calls; /* surface_release() calls */
+	atomic_uint stop_calls;
+	atomic_uint clock; /* orders the ticks below */
+	atomic_uint stop_tick;
+	atomic_uint release_tick;             /* first surface_release() */
+	atomic_uint present_done_tick;        /* newest surface_present() return */
+	atomic_bool fail_next_alloc;          /* surface_alloc() fails with -ENOMEM */
+	atomic_bool misreport_next_cpu;       /* report a CPU address outside every slab */
+	struct fake_hw_surface *last_surface; /* newest surface_alloc() result */
 
-	struct gate               status_gate;  /* DISPLAY_CTRL STATUS blocks here */
-	struct gate               alloc_gate;   /* surface_alloc() blocks here */
-	struct gate               present_gate; /* surface_present() blocks here */
+	struct gate status_gate;  /* DISPLAY_CTRL STATUS blocks here */
+	struct gate alloc_gate;   /* surface_alloc() blocks here */
+	struct gate present_gate; /* surface_present() blocks here */
 };
 
 static unsigned env_tick(struct fake_slab_env *env)
@@ -137,7 +137,7 @@ static int test_alloc_slab(void *ctx, size_t requested_bytes, struct macrdna_sla
 	char name[64];
 	static atomic_uint seq = 0;
 	snprintf(name, sizeof(name), "/macrdna_dsurf_%d_%u", (int)getpid(),
-		 atomic_fetch_add(&seq, 1u) + 1u);
+	         atomic_fetch_add(&seq, 1u) + 1u);
 	int fd = shm_open(name, O_CREAT | O_RDWR | O_EXCL, 0600);
 	if (fd < 0)
 		return -1;
@@ -152,11 +152,11 @@ static int test_alloc_slab(void *ctx, size_t requested_bytes, struct macrdna_sla
 		return -1;
 	}
 	out->cpu_base = (uint8_t *)p;
-	out->size     = requested_bytes;
-	out->shm_fd   = fd;
+	out->size = requested_bytes;
+	out->shm_fd = fd;
 	out->nsegments = 1;
 	out->segments[0].iova = env->next_iova;
-	out->segments[0].len  = requested_bytes;
+	out->segments[0].len = requested_bytes;
 	env->next_iova += requested_bytes;
 	return 0;
 }
@@ -171,13 +171,13 @@ static void fake_env_open(struct fake_slab_env *env)
 	gate_init(&env->present_gate);
 
 	struct macrdna_slab_pool_config pcfg = {
-		.initial_slabs   = 2,
-		.max_slabs       = 4,
+		.initial_slabs = 2,
+		.max_slabs = 4,
 		.slab_size_bytes = 2ULL << 20, /* 2 MiB slabs */
-		.page_size       = 16384ULL,
+		.page_size = 16384ULL,
 	};
 	struct macrdna_slab_allocator_ops aops = {
-		.ctx        = env,
+		.ctx = env,
 		.alloc_slab = test_alloc_slab,
 	};
 	assert(macrdna_slab_pool_create(&pcfg, &aops, &env->pool) == 0);
@@ -196,8 +196,8 @@ static void fake_env_close(struct fake_slab_env *env)
 	gate_fini(&env->present_gate);
 }
 
-static int env_va_to_slab(void *ctx, const void *va, uint32_t *slab_id,
-			  uint64_t *slab_off, uint64_t *slab_rem)
+static int env_va_to_slab(void *ctx, const void *va, uint32_t *slab_id, uint64_t *slab_off,
+                          uint64_t *slab_rem)
 {
 	struct fake_slab_env *env = (struct fake_slab_env *)ctx;
 	return macrdna_slab_pool_va_to_slab(env->pool, va, slab_id, slab_off, slab_rem);
@@ -215,10 +215,10 @@ static int env_slab_fd(void *ctx, uint32_t slab_id, size_t *slab_size)
  */
 struct fake_hw_surface {
 	struct fake_slab_env *env;
-	void                 *cpu_addr;
-	atomic_uint           refs;
-	void                (*backing_released)(void *release_ctx);
-	void                 *release_ctx;
+	void *cpu_addr;
+	atomic_uint refs;
+	void (*backing_released)(void *release_ctx);
+	void *release_ctx;
 };
 
 static void fake_surface_hold(struct fake_hw_surface *hs)
@@ -253,9 +253,8 @@ static void fake_stop(void *hw_ctx)
 }
 
 static int fake_surface_alloc(void *hw_ctx, uint32_t w, uint32_t h, uint32_t stride,
-			      uint64_t aligned_size,
-			      void (*backing_released)(void *release_ctx), void *release_ctx,
-			      void **cpu_out, void **hw_surface_out)
+                              uint64_t aligned_size, void (*backing_released)(void *release_ctx),
+                              void *release_ctx, void **cpu_out, void **hw_surface_out)
 {
 	(void)w;
 	(void)h;
@@ -277,12 +276,12 @@ static int fake_surface_alloc(void *hw_ctx, uint32_t w, uint32_t h, uint32_t str
 	hs->cpu_addr = cpu;
 	atomic_init(&hs->refs, 1u);
 	hs->backing_released = backing_released;
-	hs->release_ctx      = release_ctx;
+	hs->release_ctx = release_ctx;
 	atomic_fetch_add(&env->active_surfaces, 1u);
 	env->last_surface = hs;
 	*cpu_out = atomic_exchange(&env->misreport_next_cpu, false)
-			   ? (void *)((uintptr_t)cpu + (1ULL << 40))
-			   : cpu;
+	                   ? (void *)((uintptr_t)cpu + (1ULL << 40))
+	                   : cpu;
 	*hw_surface_out = hs;
 	return 0;
 }
@@ -297,10 +296,9 @@ static void fake_surface_release(void *hw_ctx, void *hw_surface)
 }
 
 static int fake_surface_present(void *hw_ctx, void *hw_surface,
-				const struct macrdna_display_rect_wire *rects, uint32_t rect_count,
-				const struct macrdna_display_move_wire *moves, uint32_t move_count,
-				uint64_t capture_ns,
-				struct macrdna_display_stats_wire *stats_out)
+                                const struct macrdna_display_rect_wire *rects, uint32_t rect_count,
+                                const struct macrdna_display_move_wire *moves, uint32_t move_count,
+                                uint64_t capture_ns, struct macrdna_display_stats_wire *stats_out)
 {
 	(void)rects;
 	(void)moves;
@@ -316,55 +314,55 @@ static int fake_surface_present(void *hw_ctx, void *hw_surface,
 	atomic_store(&env->present_done_tick, env_tick(env));
 	stats_out->version = 3;
 	stats_out->frames_received = env->present_calls;
-	stats_out->frames_flipped  = env->present_calls;
+	stats_out->frames_flipped = env->present_calls;
 	return 0;
 }
 
 static const struct macrdnad_display_ops g_surf_ops = {
-	.status          = fake_status,
-	.stop            = fake_stop,
-	.surface_alloc   = fake_surface_alloc,
+	.status = fake_status,
+	.stop = fake_stop,
+	.surface_alloc = fake_surface_alloc,
 	.surface_release = fake_surface_release,
 	.surface_present = fake_surface_present,
 };
 
 /* Serve flags: how a connection's owner tag behaves. */
-#define CONN_NULL_OWNER         0x1u /* hand the dispatcher a NULL owner tag */
+#define CONN_NULL_OWNER 0x1u         /* hand the dispatcher a NULL owner tag */
 #define CONN_KEEP_ON_DISCONNECT 0x2u /* leave the owner's surfaces registered at disconnect */
 
 struct srv_ctx {
-	int                      fd;
+	int fd;
 	struct macrdnad_display *disp;
-	struct macrdna_slab_ops  slab_ops;
-	int                      owner_id;
-	unsigned                 flags;
+	struct macrdna_slab_ops slab_ops;
+	int owner_id;
+	unsigned flags;
 };
 
 static void on_req(struct macrdna_peer *peer, const struct macrdna_msg_hdr *hdr,
-		   const uint8_t *payload, void *user_ctx)
+                   const uint8_t *payload, void *user_ctx)
 {
 	struct srv_ctx *sc = (struct srv_ctx *)user_ctx;
 	const void *owner = (sc->flags & CONN_NULL_OWNER) ? NULL : &sc->owner_id;
 	switch (hdr->op) {
 	case MACRDNA_OP_DISPLAY_CTRL:
-		macrdnad_display_handle_ctrl(sc->disp, peer, hdr->req_id,
-					     payload, hdr->payload_len);
+		macrdnad_display_handle_ctrl(sc->disp, peer, hdr->req_id, payload,
+		                             hdr->payload_len);
 		return;
 	case MACRDNA_OP_DISPLAY_SURFACE_ALLOC:
-		macrdnad_display_handle_surface_alloc(sc->disp, &sc->slab_ops, peer,
-						      owner, hdr->req_id,
-						      payload, hdr->payload_len);
+		macrdnad_display_handle_surface_alloc(sc->disp, &sc->slab_ops, peer, owner,
+		                                      hdr->req_id, payload, hdr->payload_len);
 		return;
 	case MACRDNA_OP_DISPLAY_SURFACE_FREE:
-		macrdnad_display_handle_surface_free(sc->disp, peer, owner,
-						     hdr->req_id, payload, hdr->payload_len);
+		macrdnad_display_handle_surface_free(sc->disp, peer, owner, hdr->req_id, payload,
+		                                     hdr->payload_len);
 		return;
 	case MACRDNA_OP_DISPLAY_PRESENT:
-		macrdnad_display_handle_present(sc->disp, peer, owner,
-						hdr->req_id, payload, hdr->payload_len);
+		macrdnad_display_handle_present(sc->disp, peer, owner, hdr->req_id, payload,
+		                                hdr->payload_len);
 		return;
 	default:
-		(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, -MACRDNA_LX_ENOTTY, NULL, 0);
+		(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, -MACRDNA_LX_ENOTTY,
+		                                NULL, 0);
 		return;
 	}
 }
@@ -382,7 +380,7 @@ static void *srv_main(void *arg)
 {
 	struct srv_ctx *sc = (struct srv_ctx *)arg;
 	struct macrdna_peer_callbacks cb = {
-		.on_request    = on_req,
+		.on_request = on_req,
 		.on_disconnect = on_disc,
 	};
 	(void)macrdna_peer_serve(sc->fd, &sc->slab_ops, &cb, sc);
@@ -391,29 +389,31 @@ static void *srv_main(void *arg)
 
 /* One wire connection to the display dispatcher, served on its own thread. */
 struct surf_conn {
-	struct srv_ctx         sc;
-	pthread_t              srv;
+	struct srv_ctx sc;
+	pthread_t srv;
 	struct macrdna_client *cli;
 };
 
 static void surf_conn_open(struct surf_conn *c, struct fake_slab_env *env,
-			   struct macrdnad_display *disp, int owner_id, unsigned flags)
+                           struct macrdnad_display *disp, int owner_id, unsigned flags)
 {
 	memset(c, 0, sizeof(*c));
 	int sv[2];
 	assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
-	c->sc.fd       = sv[0];
-	c->sc.disp     = disp;
+	c->sc.fd = sv[0];
+	c->sc.disp = disp;
 	c->sc.slab_ops = (struct macrdna_slab_ops){
-		.ctx = env, .va_to_slab = env_va_to_slab, .slab_fd = env_slab_fd,
+		.ctx = env,
+		.va_to_slab = env_va_to_slab,
+		.slab_fd = env_slab_fd,
 	};
 	c->sc.owner_id = owner_id;
-	c->sc.flags    = flags;
+	c->sc.flags = flags;
 	assert(pthread_create(&c->srv, NULL, srv_main, &c->sc) == 0);
 
 	struct macrdna_client_opts copts = {
 		.adopted_fd = sv[1],
-		.flags      = MACRDNA_CLIENT_ADOPT_FD,
+		.flags = MACRDNA_CLIENT_ADOPT_FD,
 		.timeout_ms = CALL_TIMEOUT_MS,
 	};
 	assert(macrdna_client_open(&copts, &c->cli) == 0);
@@ -427,19 +427,19 @@ static void surf_conn_close(struct surf_conn *c)
 
 /* One SURFACE_ALLOC call; returns its status. */
 static int32_t surf_alloc(struct macrdna_client *cli, uint32_t width, uint32_t height,
-			  struct macrdna_display_surface_alloc_resp *resp)
+                          struct macrdna_display_surface_alloc_resp *resp)
 {
-	struct macrdna_display_surface_alloc_req areq = { .width = width, .height = height };
+	struct macrdna_display_surface_alloc_req areq = {.width = width, .height = height};
 	struct macrdna_mmap_extent exts[16];
 	struct macrdna_rpc_req rpc = {
-		.op        = MACRDNA_OP_DISPLAY_SURFACE_ALLOC,
-		.part0     = &areq,
+		.op = MACRDNA_OP_DISPLAY_SURFACE_ALLOC,
+		.part0 = &areq,
 		.part0_len = sizeof(areq),
 	};
 	struct macrdna_rpc_reply rep = {
-		.part0     = (uint8_t *)resp,
+		.part0 = (uint8_t *)resp,
 		.part0_cap = sizeof(*resp),
-		.part1     = (uint8_t *)exts,
+		.part1 = (uint8_t *)exts,
 		.part1_cap = sizeof(exts),
 	};
 	memset(resp, 0, sizeof(*resp));
@@ -449,16 +449,16 @@ static int32_t surf_alloc(struct macrdna_client *cli, uint32_t width, uint32_t h
 
 /* 512x512 BGRA: exactly 1 MiB. */
 static int32_t surf_alloc_mib(struct macrdna_client *cli,
-			      struct macrdna_display_surface_alloc_resp *resp)
+                              struct macrdna_display_surface_alloc_resp *resp)
 {
 	return surf_alloc(cli, 512, 512, resp);
 }
 
 static int32_t surf_free(struct macrdna_client *cli, uint32_t surface_id)
 {
-	struct macrdna_display_surface_free_req freq = { .surface_id = surface_id };
-	return macrdna_client_call(cli, MACRDNA_OP_DISPLAY_SURFACE_FREE,
-				   &freq, sizeof(freq), NULL, 0);
+	struct macrdna_display_surface_free_req freq = {.surface_id = surface_id};
+	return macrdna_client_call(cli, MACRDNA_OP_DISPLAY_SURFACE_FREE, &freq, sizeof(freq), NULL,
+	                           0);
 }
 
 /* PRESENT of one 64x64 rectangle at the surface origin. */
@@ -466,16 +466,16 @@ static int32_t surf_present(struct macrdna_client *cli, uint32_t surface_id)
 {
 	struct {
 		struct macrdna_display_present_req hdr;
-		struct macrdna_display_rect_wire   rect;
+		struct macrdna_display_rect_wire rect;
 	} preq;
 	struct macrdna_display_stats_wire stats;
 	memset(&preq, 0, sizeof(preq));
 	preq.hdr.surface_id = surface_id;
 	preq.hdr.rect_count = 1;
-	preq.rect.width  = 64;
+	preq.rect.width = 64;
 	preq.rect.height = 64;
-	return macrdna_client_call(cli, MACRDNA_OP_DISPLAY_PRESENT,
-				   &preq, sizeof(preq), &stats, sizeof(stats));
+	return macrdna_client_call(cli, MACRDNA_OP_DISPLAY_PRESENT, &preq, sizeof(preq), &stats,
+	                           sizeof(stats));
 }
 
 static int32_t ctrl_status(struct macrdna_client *cli)
@@ -484,8 +484,8 @@ static int32_t ctrl_status(struct macrdna_client *cli)
 	struct macrdna_display_ctrl_resp resp;
 	memset(&req, 0, sizeof(req));
 	req.subop = MACRDNA_DISP_STATUS;
-	return macrdna_client_call(cli, MACRDNA_OP_DISPLAY_CTRL, &req, sizeof(req),
-				   &resp, sizeof(resp));
+	return macrdna_client_call(cli, MACRDNA_OP_DISPLAY_CTRL, &req, sizeof(req), &resp,
+	                           sizeof(resp));
 }
 
 /* A call that blocks inside the fake hardware runs on its own thread. */
@@ -493,10 +493,10 @@ struct async_call {
 	pthread_t thread;
 	int32_t (*fn)(struct async_call *self);
 	struct macrdna_client *cli;
-	uint32_t               surface_id;
+	uint32_t surface_id;
 	struct macrdnad_display *disp;
-	const void              *owner;
-	int32_t                  result;
+	const void *owner;
+	int32_t result;
 };
 
 static void *async_main(void *arg)
@@ -563,7 +563,7 @@ static void test_surface_alloc_budget_present_and_disconnect(void)
 	struct srv_ctx sc = {
 		.fd = sv[0],
 		.disp = disp,
-		.slab_ops = { .ctx = &env, .va_to_slab = env_va_to_slab, .slab_fd = env_slab_fd },
+		.slab_ops = {.ctx = &env, .va_to_slab = env_va_to_slab, .slab_fd = env_slab_fd},
 		.owner_id = 1,
 	};
 	pthread_t th;
@@ -571,25 +571,25 @@ static void test_surface_alloc_budget_present_and_disconnect(void)
 
 	struct macrdna_client_opts copts = {
 		.adopted_fd = sv[1],
-		.flags      = MACRDNA_CLIENT_ADOPT_FD,
+		.flags = MACRDNA_CLIENT_ADOPT_FD,
 		.timeout_ms = 2000,
 	};
 	struct macrdna_client *cli = NULL;
 	assert(macrdna_client_open(&copts, &cli) == 0);
 
 	/* 1. Allocate 512x512 BGRA (2048 stride * 512 = 1 MiB) and map zero-copy via Slab Bundle */
-	struct macrdna_display_surface_alloc_req areq = { .width = 512, .height = 512, .stride = 0 };
+	struct macrdna_display_surface_alloc_req areq = {.width = 512, .height = 512, .stride = 0};
 	struct macrdna_display_surface_alloc_resp aresp = {0};
 	struct macrdna_mmap_extent exts[16];
 	struct macrdna_rpc_req rpc = {
-		.op        = MACRDNA_OP_DISPLAY_SURFACE_ALLOC,
-		.part0     = &areq,
+		.op = MACRDNA_OP_DISPLAY_SURFACE_ALLOC,
+		.part0 = &areq,
 		.part0_len = sizeof(areq),
 	};
 	struct macrdna_rpc_reply rep = {
-		.part0     = (uint8_t *)&aresp,
+		.part0 = (uint8_t *)&aresp,
 		.part0_cap = sizeof(aresp),
-		.part1     = (uint8_t *)exts,
+		.part1 = (uint8_t *)exts,
 		.part1_cap = sizeof(exts),
 	};
 	assert(macrdna_client_call_ex(cli, &rpc, &rep) == 0 && rep.status == 0);
@@ -597,9 +597,9 @@ static void test_surface_alloc_budget_present_and_disconnect(void)
 	assert(aresp.nextents == 1u);
 
 	struct macrdna_map_req mreq = {
-		.length   = aresp.size,
-		.prot     = PROT_READ | PROT_WRITE,
-		.extents  = exts,
+		.length = aresp.size,
+		.prot = PROT_READ | PROT_WRITE,
+		.extents = exts,
 		.nextents = aresp.nextents,
 	};
 	void *mapped = NULL;
@@ -623,29 +623,37 @@ static void test_surface_alloc_budget_present_and_disconnect(void)
 	/* 4. Present with valid rect + move succeeds; out-of-bounds rect fails with -EINVAL */
 	struct {
 		struct macrdna_display_present_req hdr;
-		struct macrdna_display_rect_wire   rect;
-		struct macrdna_display_move_wire   move;
+		struct macrdna_display_rect_wire rect;
+		struct macrdna_display_move_wire move;
 	} preq;
 	memset(&preq, 0, sizeof(preq));
 	preq.hdr.surface_id = aresp.surface_id;
 	preq.hdr.rect_count = 1;
 	preq.hdr.move_count = 1;
-	preq.rect.x = 16; preq.rect.y = 16; preq.rect.width = 64; preq.rect.height = 64;
-	preq.move.x = 0; preq.move.y = 64; preq.move.width = 512; preq.move.height = 128; preq.move.src_y = 0;
+	preq.rect.x = 16;
+	preq.rect.y = 16;
+	preq.rect.width = 64;
+	preq.rect.height = 64;
+	preq.move.x = 0;
+	preq.move.y = 64;
+	preq.move.width = 512;
+	preq.move.height = 128;
+	preq.move.src_y = 0;
 
 	struct macrdna_display_stats_wire pstats = {0};
-	assert(macrdna_client_call(cli, MACRDNA_OP_DISPLAY_PRESENT,
-				   &preq, sizeof(preq), &pstats, sizeof(pstats)) == 0);
+	assert(macrdna_client_call(cli, MACRDNA_OP_DISPLAY_PRESENT, &preq, sizeof(preq), &pstats,
+	                           sizeof(pstats)) == 0);
 	assert(pstats.frames_flipped == 1 && env.last_rect_count == 1 && env.last_move_count == 1);
 
-	preq.rect.x = 500; preq.rect.width = 64; /* exceeds 512 */
-	assert(macrdna_client_call(cli, MACRDNA_OP_DISPLAY_PRESENT,
-				   &preq, sizeof(preq), &pstats, sizeof(pstats)) == -MACRDNA_LX_EINVAL);
+	preq.rect.x = 500;
+	preq.rect.width = 64; /* exceeds 512 */
+	assert(macrdna_client_call(cli, MACRDNA_OP_DISPLAY_PRESENT, &preq, sizeof(preq), &pstats,
+	                           sizeof(pstats)) == -MACRDNA_LX_EINVAL);
 
 	/* 5. Free surface 1 explicitly; leave surface 2 live to verify disconnect cleanup */
-	struct macrdna_display_surface_free_req freq = { .surface_id = aresp.surface_id };
-	assert(macrdna_client_call(cli, MACRDNA_OP_DISPLAY_SURFACE_FREE,
-				   &freq, sizeof(freq), NULL, 0) == 0);
+	struct macrdna_display_surface_free_req freq = {.surface_id = aresp.surface_id};
+	assert(macrdna_client_call(cli, MACRDNA_OP_DISPLAY_SURFACE_FREE, &freq, sizeof(freq), NULL,
+	                           0) == 0);
 	assert(atomic_load(&env.active_surfaces) == 1u);
 
 	macrdna_client_close(cli);
@@ -774,7 +782,8 @@ static void test_full_surface_table_does_not_leak_budget(void)
 	struct macrdnad_display *disp = macrdnad_display_create(&g_surf_ops, &env, true);
 	assert(disp != NULL);
 	/* 64x64 BGRA is one 16 KiB page: the budget has room for one page more than the table. */
-	macrdnad_display_set_surface_budget(disp, (uint64_t)(MACRDNA_DISPLAY_MAX_SURFACES + 1u) * 16384ULL);
+	macrdnad_display_set_surface_budget(disp, (uint64_t)(MACRDNA_DISPLAY_MAX_SURFACES + 1u) *
+	                                                  16384ULL);
 	struct surf_conn c;
 	surf_conn_open(&c, &env, disp, 1, 0);
 
@@ -809,7 +818,7 @@ static void test_surface_ops_do_not_wait_for_control_ops(void)
 
 	/* A mode set (modelled by STATUS) sits in the driver holding the control lock. */
 	gate_close(&env.status_gate);
-	struct async_call stuck = { .cli = ctrl.cli };
+	struct async_call stuck = {.cli = ctrl.cli};
 	async_start(&stuck, async_ctrl_status);
 	assert(gate_wait_entered(&env.status_gate, 1u, CALL_TIMEOUT_MS));
 
@@ -843,7 +852,7 @@ static void test_present_not_blocked_by_slow_surface_alloc(void)
 	assert(surf_alloc_mib(present_conn.cli, &s) == 0);
 
 	gate_close(&env.alloc_gate);
-	struct async_call slow = { .cli = alloc_conn.cli };
+	struct async_call slow = {.cli = alloc_conn.cli};
 	async_start(&slow, async_alloc_mib);
 	/* One arrival came from the first allocation above; the second is the slow one. */
 	assert(gate_wait_entered(&env.alloc_gate, 2u, CALL_TIMEOUT_MS));
@@ -874,11 +883,11 @@ static void test_cleanup_waits_for_inflight_present(void)
 	assert(surf_alloc_mib(c.cli, &s) == 0);
 
 	gate_close(&env.present_gate);
-	struct async_call present = { .cli = c.cli, .surface_id = s.surface_id };
+	struct async_call present = {.cli = c.cli, .surface_id = s.surface_id};
 	async_start(&present, async_present);
 	assert(gate_wait_entered(&env.present_gate, 1u, CALL_TIMEOUT_MS));
 
-	struct async_call cleanup = { .disp = disp, .owner = &c.sc.owner_id };
+	struct async_call cleanup = {.disp = disp, .owner = &c.sc.owner_id};
 	async_start(&cleanup, async_cleanup_owner);
 	usleep(50 * 1000); /* the cleanup has every chance to release the surface early */
 	assert(atomic_load(&env.release_calls) == 0u);
@@ -1021,27 +1030,27 @@ static void test_destroy_stops_display_before_releasing_surfaces(void)
 
 struct test_case {
 	const char *name;
-	void      (*run)(void);
+	void (*run)(void);
 };
 
 static const struct test_case k_tests[] = {
-	{ "surface_alloc_budget_present_and_disconnect",
-	  test_surface_alloc_budget_present_and_disconnect },
-	{ "delayed_backing_release_keeps_budget_charged",
-	  test_delayed_backing_release_keeps_budget_charged },
-	{ "backing_release_after_destroy", test_backing_release_after_destroy },
-	{ "failed_hw_alloc_refunds_budget", test_failed_hw_alloc_refunds_budget },
-	{ "failed_extent_export_refunds_budget", test_failed_extent_export_refunds_budget },
-	{ "full_surface_table_does_not_leak_budget", test_full_surface_table_does_not_leak_budget },
-	{ "surface_ops_do_not_wait_for_control_ops", test_surface_ops_do_not_wait_for_control_ops },
-	{ "present_not_blocked_by_slow_surface_alloc",
-	  test_present_not_blocked_by_slow_surface_alloc },
-	{ "cleanup_waits_for_inflight_present", test_cleanup_waits_for_inflight_present },
-	{ "null_owner_tag_is_rejected", test_null_owner_tag_is_rejected },
-	{ "surfaces_belong_to_their_owner", test_surfaces_belong_to_their_owner },
-	{ "surface_id_wrap_skips_live_ids", test_surface_id_wrap_skips_live_ids },
-	{ "destroy_stops_display_before_releasing_surfaces",
-	  test_destroy_stops_display_before_releasing_surfaces },
+	{"surface_alloc_budget_present_and_disconnect",
+         test_surface_alloc_budget_present_and_disconnect},
+	{"delayed_backing_release_keeps_budget_charged",
+         test_delayed_backing_release_keeps_budget_charged},
+	{"backing_release_after_destroy", test_backing_release_after_destroy},
+	{"failed_hw_alloc_refunds_budget", test_failed_hw_alloc_refunds_budget},
+	{"failed_extent_export_refunds_budget", test_failed_extent_export_refunds_budget},
+	{"full_surface_table_does_not_leak_budget", test_full_surface_table_does_not_leak_budget},
+	{"surface_ops_do_not_wait_for_control_ops", test_surface_ops_do_not_wait_for_control_ops},
+	{"present_not_blocked_by_slow_surface_alloc",
+         test_present_not_blocked_by_slow_surface_alloc},
+	{"cleanup_waits_for_inflight_present", test_cleanup_waits_for_inflight_present},
+	{"null_owner_tag_is_rejected", test_null_owner_tag_is_rejected},
+	{"surfaces_belong_to_their_owner", test_surfaces_belong_to_their_owner},
+	{"surface_id_wrap_skips_live_ids", test_surface_id_wrap_skips_live_ids},
+	{"destroy_stops_display_before_releasing_surfaces",
+         test_destroy_stops_display_before_releasing_surfaces},
 };
 
 int main(int argc, char **argv)

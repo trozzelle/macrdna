@@ -29,8 +29,13 @@
 #include <time.h>
 #include <unistd.h>
 
-#define CHECK(c) do { if (!(c)) { fprintf(stderr, "%s:%d: CHECK failed: %s\n", \
-	__FILE__, __LINE__, #c); abort(); } } while (0)
+#define CHECK(c)                                                                                   \
+	do {                                                                                       \
+		if (!(c)) {                                                                        \
+			fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #c);      \
+			abort();                                                                   \
+		}                                                                                  \
+	} while (0)
 
 /* The daemon's local copies of the UAPI layouts and IDs must match the UAPI. */
 _Static_assert(AMDGPU_INFO_GTT_USAGE == MACRDNA_AMDGPU_QUERY_GTT_USAGE, "AMDGPU_INFO_GTT_USAGE");
@@ -38,15 +43,17 @@ _Static_assert(AMDGPU_INFO_VRAM_GTT == MACRDNA_AMDGPU_QUERY_VRAM_GTT, "AMDGPU_IN
 _Static_assert(AMDGPU_INFO_MEMORY == MACRDNA_AMDGPU_QUERY_MEMORY, "AMDGPU_INFO_MEMORY");
 _Static_assert(DRM_IOCTL_AMDGPU_INFO == MACRDNA_DRM_IOCTL_AMDGPU_INFO, "DRM_IOCTL_AMDGPU_INFO");
 _Static_assert(sizeof(struct drm_amdgpu_memory_info) == sizeof(struct macrdna_gaming_memory_info),
-	       "drm_amdgpu_memory_info");
+               "drm_amdgpu_memory_info");
 _Static_assert(offsetof(struct drm_amdgpu_memory_info, gtt) ==
-	       offsetof(struct macrdna_gaming_memory_info, gtt), "drm_amdgpu_memory_info.gtt");
+                       offsetof(struct macrdna_gaming_memory_info, gtt),
+               "drm_amdgpu_memory_info.gtt");
 _Static_assert(sizeof(struct drm_amdgpu_heap_info) == sizeof(struct macrdna_gaming_heap),
-	       "drm_amdgpu_heap_info");
+               "drm_amdgpu_heap_info");
 _Static_assert(sizeof(struct drm_amdgpu_info_vram_gtt) == sizeof(struct macrdna_gaming_vram_gtt),
-	       "drm_amdgpu_info_vram_gtt");
+               "drm_amdgpu_info_vram_gtt");
 _Static_assert(offsetof(struct drm_amdgpu_info_vram_gtt, gtt_size) ==
-	       offsetof(struct macrdna_gaming_vram_gtt, gtt_size), "drm_amdgpu_info_vram_gtt.gtt_size");
+                       offsetof(struct macrdna_gaming_vram_gtt, gtt_size),
+               "drm_amdgpu_info_vram_gtt.gtt_size");
 
 static uint64_t g_iova = 0x10000000ULL;
 
@@ -74,7 +81,7 @@ static int alloc_small_slab(void *ctx, size_t req, struct macrdna_slab_backing *
 	out->shm_fd = fd;
 	out->nsegments = 1;
 	out->segments[0].iova = g_iova;
-	out->segments[0].len  = req;
+	out->segments[0].len = req;
 	g_iova += req;
 	return 0;
 }
@@ -88,12 +95,12 @@ static void test_24_slab_growth_and_gaming_constants(void)
 	       MACRDNA_DART_SAFE_CEILING_BYTES);
 
 	struct macrdna_slab_pool_config cfg = {
-		.initial_slabs   = 2,
-		.max_slabs       = 24,
+		.initial_slabs = 2,
+		.max_slabs = 24,
 		.slab_size_bytes = 64ULL << 10, /* 64 KiB test slabs */
-		.page_size       = 16384ULL,
+		.page_size = 16384ULL,
 	};
-	struct macrdna_slab_allocator_ops ops = { .alloc_slab = alloc_small_slab };
+	struct macrdna_slab_allocator_ops ops = {.alloc_slab = alloc_small_slab};
 	struct macrdna_slab_pool *pool = NULL;
 	assert(macrdna_slab_pool_create(&cfg, &ops, &pool) == 0);
 
@@ -122,16 +129,18 @@ static void test_slab_pool_geometry(void)
 		size_t count, max, size;
 		size_t want_initial, want_max, want_size;
 	} cases[] = {
-		{ 0,  0,  1,     4,  4,  32768 },  /* 0 means 4; a sliver is two pages */
-		{ 3,  0,  20000, 3,  3,  32768 },  /* max defaults to the count; sizes round up to a page */
-		{ 2,  1,  50000, 2,  2,  65536 },  /* max is raised to the count */
-		{ 30, 0,  16384, 24, 24, 32768 },  /* both are capped at MACRDNA_SLAB_MAX_SLABS */
-		{ 1,  100, 65536, 1, 24, 65536 },  /* growth headroom is capped as well */
-		{ 24, 24, 40000, 24, 24, 49152 },
+		{0, 0, 1, 4, 4, 32768}, /* 0 means 4; a sliver is two pages */
+		{3, 0, 20000, 3, 3,
+	         32768}, /* max defaults to the count; sizes round up to a page */
+		{2, 1, 50000, 2, 2, 65536},    /* max is raised to the count */
+		{30, 0, 16384, 24, 24, 32768}, /* both are capped at MACRDNA_SLAB_MAX_SLABS */
+		{1, 100, 65536, 1, 24, 65536}, /* growth headroom is capped as well */
+		{24, 24, 40000, 24, 24, 49152},
 	};
 	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
 		struct macrdnad_gaming_pool_geometry g;
-		CHECK(macrdnad_gaming_resolve_pool(cases[i].count, cases[i].max, cases[i].size, &g));
+		CHECK(macrdnad_gaming_resolve_pool(cases[i].count, cases[i].max, cases[i].size,
+		                                   &g));
 		CHECK(g.initial_slabs == cases[i].want_initial);
 		CHECK(g.max_slabs == cases[i].want_max);
 		CHECK(g.slab_size_bytes == cases[i].want_size);
@@ -140,12 +149,12 @@ static void test_slab_pool_geometry(void)
 		/* The real pool, configured the way macrdna_bridge_open() configures it, agrees. */
 		size_t count = cases[i].count ? cases[i].count : 4;
 		struct macrdna_slab_pool_config cfg = {
-			.initial_slabs   = count,
-			.max_slabs       = cases[i].max ? cases[i].max : count,
+			.initial_slabs = count,
+			.max_slabs = cases[i].max ? cases[i].max : count,
 			.slab_size_bytes = cases[i].size,
-			.page_size       = MACRDNA_SLAB_PAGE_SIZE,
+			.page_size = MACRDNA_SLAB_PAGE_SIZE,
 		};
-		struct macrdna_slab_allocator_ops ops = { .alloc_slab = alloc_small_slab };
+		struct macrdna_slab_allocator_ops ops = {.alloc_slab = alloc_small_slab};
 		struct macrdna_slab_pool *pool = NULL;
 		CHECK(macrdna_slab_pool_create(&cfg, &ops, &pool) == 0);
 		struct macrdna_slab_pool_stats st;
@@ -153,7 +162,8 @@ static void test_slab_pool_geometry(void)
 		CHECK(st.slab_count == g.initial_slabs);
 		CHECK(st.max_slab_count == g.max_slabs);
 		CHECK(st.pool_bytes == (uint64_t)g.initial_slabs * g.slab_size_bytes);
-		CHECK(g.ceiling_bytes == (uint64_t)st.max_slab_count * (st.pool_bytes / st.slab_count));
+		CHECK(g.ceiling_bytes ==
+		      (uint64_t)st.max_slab_count * (st.pool_bytes / st.slab_count));
 		macrdna_slab_pool_destroy(pool);
 	}
 
@@ -162,18 +172,21 @@ static void test_slab_pool_geometry(void)
 	CHECK(g.initial_slabs == 4 && g.max_slabs == 4 && g.slab_size_bytes == (64ULL << 20));
 	CHECK(g.ceiling_bytes == (256ULL << 20));
 	CHECK(macrdnad_gaming_resolve_pool(MACRDNA_GAMING_SLAB_COUNT, MACRDNA_GAMING_MAX_SLAB_COUNT,
-					   MACRDNA_GAMING_SLAB_SIZE_BYTES, &g));
-	CHECK(g.ceiling_bytes == (uint64_t)MACRDNA_GAMING_MAX_SLAB_COUNT * MACRDNA_GAMING_SLAB_SIZE_BYTES);
+	                                   MACRDNA_GAMING_SLAB_SIZE_BYTES, &g));
+	CHECK(g.ceiling_bytes ==
+	      (uint64_t)MACRDNA_GAMING_MAX_SLAB_COUNT * MACRDNA_GAMING_SLAB_SIZE_BYTES);
 	CHECK(g.ceiling_bytes == (1536ULL << 20));
-	CHECK(macrdnad_gaming_resolve_pool(8, 16, 64ULL << 20, &g) && g.ceiling_bytes == (1024ULL << 20));
+	CHECK(macrdnad_gaming_resolve_pool(8, 16, 64ULL << 20, &g) &&
+	      g.ceiling_bytes == (1024ULL << 20));
 
 	/* A slab size or ceiling that does not fit in 64 bits is refused and leaves *out alone. */
-	struct macrdnad_gaming_pool_geometry sentinel = { 7, 8, 9, 10 };
+	struct macrdnad_gaming_pool_geometry sentinel = {7, 8, 9, 10};
 	g = sentinel;
 	CHECK(!macrdnad_gaming_resolve_pool(1, 1, SIZE_MAX, &g));
 	CHECK(!macrdnad_gaming_resolve_pool(1, 24, (size_t)1 << 60, &g));
 	CHECK(memcmp(&g, &sentinel, sizeof(g)) == 0);
-	CHECK(macrdnad_gaming_resolve_pool(1, 1, (size_t)1 << 62, &g) && g.ceiling_bytes == (1ULL << 62));
+	CHECK(macrdnad_gaming_resolve_pool(1, 1, (size_t)1 << 62, &g) &&
+	      g.ceiling_bytes == (1ULL << 62));
 	CHECK(!macrdnad_gaming_resolve_pool(1, 1, 1, NULL));
 
 	/* --slab-mib: whole MiB that fit in size_t, nothing else. */
@@ -181,7 +194,8 @@ static void test_slab_pool_geometry(void)
 	CHECK(macrdnad_gaming_parse_mib("64", &bytes) && bytes == (64ULL << 20));
 	CHECK(macrdnad_gaming_parse_mib("0x10", &bytes) && bytes == (16ULL << 20));
 	CHECK(macrdnad_gaming_parse_mib("0", &bytes) && bytes == 0);
-	CHECK(macrdnad_gaming_parse_mib("17592186044415", &bytes) && bytes == ((SIZE_MAX >> 20) << 20));
+	CHECK(macrdnad_gaming_parse_mib("17592186044415", &bytes) &&
+	      bytes == ((SIZE_MAX >> 20) << 20));
 	bytes = 123;
 	CHECK(!macrdnad_gaming_parse_mib("17592186044416", &bytes)); /* 2^44 MiB is 2^64 bytes */
 	CHECK(!macrdnad_gaming_parse_mib("99999999999999999999999", &bytes));
@@ -205,9 +219,9 @@ static void test_slab_pool_geometry(void)
 
 struct info_call {
 	uint8_t frame[1024];
-	size_t  frame_len;
+	size_t frame_len;
 	uint8_t reply[1024];
-	size_t  reply_len;
+	size_t reply_len;
 };
 
 /* The request frame mlg_ioctl() sends for DRM_IOCTL_AMDGPU_INFO with argument block arg. */
@@ -217,9 +231,9 @@ static void encode_info(struct info_call *c, struct drm_amdgpu_info *arg)
 	uint32_t n = 0;
 	uint64_t timeout_va = 0, out_bytes = 0;
 	CHECK(mlg_lx_describe(MLG_LX_DEV_RENDER, DRM_IOCTL_AMDGPU_INFO, (uint64_t)(uintptr_t)arg,
-			      spans, 8, &n, &timeout_va) == 0);
+	                      spans, 8, &n, &timeout_va) == 0);
 	long len = mlg_lx_encode(DRM_IOCTL_AMDGPU_INFO, (uint64_t)(uintptr_t)arg, spans, n, 0, 0,
-				 c->frame, sizeof(c->frame), &out_bytes);
+	                         c->frame, sizeof(c->frame), &out_bytes);
 	CHECK(len > 0);
 	c->frame_len = (size_t)len;
 	CHECK(mlg_lx_frame_check(c->frame, c->frame_len, DRM_IOCTL_AMDGPU_INFO, &out_bytes) == 0);
@@ -244,10 +258,10 @@ static void build_reply(struct info_call *c)
 		outs++;
 	}
 	struct mlg_lx_reply rh = {
-		.magic        = MLG_LX_REPLY_MAGIC,
-		.version      = MLG_LX_VERSION,
+		.magic = MLG_LX_REPLY_MAGIC,
+		.version = MLG_LX_VERSION,
 		.header_bytes = sizeof(rh),
-		.total_bytes  = (uint32_t)(p - c->reply),
+		.total_bytes = (uint32_t)(p - c->reply),
 		.out_segments = outs,
 	};
 	memcpy(c->reply, &rh, sizeof(rh));
@@ -282,15 +296,14 @@ static bool info_roundtrip(struct drm_amdgpu_info *arg, uint64_t ceiling, uint64
 	build_reply(&c);
 
 	struct info_call async = c;
-	bool sync_clamped = macrdnad_gaming_clamp_ioctl_reply(DRM_IOCTL_AMDGPU_INFO, c.frame,
-							      c.frame_len, c.reply, c.reply_len,
-							      ceiling, used);
+	bool sync_clamped = macrdnad_gaming_clamp_ioctl_reply(
+		DRM_IOCTL_AMDGPU_INFO, c.frame, c.frame_len, c.reply, c.reply_len, ceiling, used);
 	struct macrdnad_gaming_info_target target;
 	bool found = macrdnad_gaming_find_info_target(DRM_IOCTL_AMDGPU_INFO, async.frame,
-						      async.frame_len, &target);
+	                                              async.frame_len, &target);
 	CHECK(found == (target.query != 0));
-	bool async_clamped = found && macrdnad_gaming_clamp_info_reply(&target, async.reply,
-								       async.reply_len, ceiling, used);
+	bool async_clamped = found && macrdnad_gaming_clamp_info_reply(
+					      &target, async.reply, async.reply_len, ceiling, used);
 	CHECK(sync_clamped == async_clamped);
 	CHECK(c.reply_len == async.reply_len && memcmp(c.reply, async.reply, c.reply_len) == 0);
 
@@ -301,13 +314,13 @@ static bool info_roundtrip(struct drm_amdgpu_info *arg, uint64_t ceiling, uint64
 	return sync_clamped;
 }
 
-static bool info_query(uint32_t query, void *result, uint32_t return_size,
-		       uint64_t ceiling, uint64_t used)
+static bool info_query(uint32_t query, void *result, uint32_t return_size, uint64_t ceiling,
+                       uint64_t used)
 {
 	struct drm_amdgpu_info req = {
 		.return_pointer = (uintptr_t)result,
-		.return_size    = return_size,
-		.query          = query,
+		.return_size = return_size,
+		.query = query,
 	};
 	return info_roundtrip(&req, ceiling, used);
 }
@@ -317,14 +330,14 @@ static void test_amdgpu_info_memory_clamping(void)
 	const uint64_t ceiling = MIB(1536), used = MIB(256);
 	struct drm_amdgpu_memory_info mem;
 	memset(&mem, 0, sizeof(mem));
-	mem.vram.total_heap_size         = GIB(32);
-	mem.vram.usable_heap_size        = GIB(32);
-	mem.vram.heap_usage              = MIB(100);
+	mem.vram.total_heap_size = GIB(32);
+	mem.vram.usable_heap_size = GIB(32);
+	mem.vram.heap_usage = MIB(100);
 	mem.cpu_accessible_vram.total_heap_size = MIB(256);
-	mem.gtt.total_heap_size          = GIB(32);
-	mem.gtt.usable_heap_size         = GIB(32);
-	mem.gtt.max_allocation           = GIB(16);
-	mem.gtt.heap_usage               = MIB(64);
+	mem.gtt.total_heap_size = GIB(32);
+	mem.gtt.usable_heap_size = GIB(32);
+	mem.gtt.max_allocation = GIB(16);
+	mem.gtt.heap_usage = MIB(64);
 	CHECK(info_query(AMDGPU_INFO_MEMORY, &mem, sizeof(mem), ceiling, used));
 	CHECK(mem.vram.total_heap_size == GIB(32)); /* VRAM and the visible window are untouched */
 	CHECK(mem.vram.heap_usage == MIB(100));
@@ -332,7 +345,8 @@ static void test_amdgpu_info_memory_clamping(void)
 	CHECK(mem.gtt.total_heap_size == ceiling);
 	CHECK(mem.gtt.usable_heap_size == ceiling);
 	CHECK(mem.gtt.max_allocation == ceiling);
-	CHECK(mem.gtt.heap_usage == used); /* the daemon's real DART usage wins over the smaller report */
+	CHECK(mem.gtt.heap_usage ==
+	      used); /* the daemon's real DART usage wins over the smaller report */
 
 	/* Smaller-than-ceiling values are kept; usable and the largest allocation never exceed the total. */
 	memset(&mem, 0, sizeof(mem));
@@ -355,7 +369,8 @@ static void test_amdgpu_info_memory_clamping(void)
 	CHECK(mem.gtt.total_heap_size == ceiling);
 	CHECK(mem.gtt.usable_heap_size == MIB(1024)); /* already below the clamped total: kept */
 	CHECK(mem.gtt.max_allocation == MIB(512));
-	CHECK(mem.gtt.heap_usage == MIB(300)); /* the reported usage is above the DART usage: kept */
+	CHECK(mem.gtt.heap_usage ==
+	      MIB(300)); /* the reported usage is above the DART usage: kept */
 
 	/* Usage never exceeds the clamped total, however much the pool reports in use. */
 	memset(&mem, 0, sizeof(mem));
@@ -403,9 +418,9 @@ static void test_amdgpu_info_vram_gtt_clamping(void)
 {
 	const uint64_t ceiling = MIB(1536);
 	struct drm_amdgpu_info_vram_gtt info = {
-		.vram_size                = GIB(32),
+		.vram_size = GIB(32),
 		.vram_cpu_accessible_size = MIB(256),
-		.gtt_size                 = GIB(48),
+		.gtt_size = GIB(48),
 	};
 	CHECK(info_query(AMDGPU_INFO_VRAM_GTT, &info, sizeof(info), ceiling, MIB(256)));
 	CHECK(info.vram_size == GIB(32));
@@ -458,11 +473,11 @@ static void test_amdgpu_info_ineligible_requests(void)
 	CHECK(!info_query(AMDGPU_INFO_MEMORY, &big.mem, sizeof(big.mem) - 1, ceiling, used));
 	CHECK(big.mem.gtt.total_heap_size == GIB(32));
 
-	struct drm_amdgpu_info_vram_gtt vg = { .gtt_size = GIB(32) };
+	struct drm_amdgpu_info_vram_gtt vg = {.gtt_size = GIB(32)};
 	CHECK(!info_query(AMDGPU_INFO_VRAM_GTT, &vg, sizeof(vg) - 1, ceiling, used));
 	CHECK(vg.gtt_size == GIB(32));
 
-	uint64_t usage[2] = { GIB(32), 0 };
+	uint64_t usage[2] = {GIB(32), 0};
 	CHECK(!info_query(AMDGPU_INFO_GTT_USAGE, usage, sizeof(usage[0]) - 1, ceiling, used));
 	CHECK(usage[0] == GIB(32));
 
@@ -486,12 +501,13 @@ static void test_amdgpu_info_ineligible_requests(void)
 
 	/* A command that is not AMDGPU_INFO is never a target. */
 	struct info_call c;
-	struct drm_amdgpu_info req = { .return_pointer = (uintptr_t)&vg, .return_size = sizeof(vg),
-				       .query = AMDGPU_INFO_VRAM_GTT };
+	struct drm_amdgpu_info req = {.return_pointer = (uintptr_t)&vg,
+	                              .return_size = sizeof(vg),
+	                              .query = AMDGPU_INFO_VRAM_GTT};
 	encode_info(&c, &req);
-	struct macrdnad_gaming_info_target target = { 1, 2 };
+	struct macrdnad_gaming_info_target target = {1, 2};
 	CHECK(!macrdnad_gaming_find_info_target(DRM_IOCTL_AMDGPU_GEM_CREATE, c.frame, c.frame_len,
-						&target));
+	                                        &target));
 	CHECK(target.query == 0 && target.reply_offset == 0);
 	CHECK(!macrdnad_gaming_find_info_target(DRM_IOCTL_AMDGPU_INFO, NULL, 0, &target));
 	CHECK(!macrdnad_gaming_find_info_target(DRM_IOCTL_AMDGPU_INFO, c.frame, c.frame_len, NULL));
@@ -504,19 +520,19 @@ static void test_amdgpu_info_result_in_merged_segment(void)
 	 * IN|OUT segment and the result sits 16 bytes into it. */
 	union {
 		struct drm_amdgpu_info req;
-		uint8_t                raw[128];
+		uint8_t raw[128];
 	} blob;
 	memset(&blob, 0, sizeof(blob));
 	struct drm_amdgpu_memory_info mem;
 	memset(&mem, 0, sizeof(mem));
-	mem.gtt.total_heap_size  = GIB(32);
+	mem.gtt.total_heap_size = GIB(32);
 	mem.gtt.usable_heap_size = GIB(32);
-	mem.gtt.max_allocation   = GIB(16);
-	mem.gtt.heap_usage       = MIB(8);
+	mem.gtt.max_allocation = GIB(16);
+	mem.gtt.heap_usage = MIB(8);
 	memcpy(blob.raw + 16, &mem, sizeof(mem));
 	blob.req.return_pointer = (uintptr_t)(blob.raw + 16);
-	blob.req.return_size    = sizeof(mem);
-	blob.req.query          = AMDGPU_INFO_MEMORY;
+	blob.req.return_size = sizeof(mem);
+	blob.req.query = AMDGPU_INFO_MEMORY;
 
 	struct info_call c;
 	encode_info(&c, &blob.req);
@@ -528,7 +544,8 @@ static void test_amdgpu_info_result_in_merged_segment(void)
 	CHECK(seg.dir == MLG_LX_SEG_INOUT && seg.size == 16 + sizeof(mem));
 
 	struct macrdnad_gaming_info_target target;
-	CHECK(macrdnad_gaming_find_info_target(DRM_IOCTL_AMDGPU_INFO, c.frame, c.frame_len, &target));
+	CHECK(macrdnad_gaming_find_info_target(DRM_IOCTL_AMDGPU_INFO, c.frame, c.frame_len,
+	                                       &target));
 	CHECK(target.query == AMDGPU_INFO_MEMORY);
 	CHECK(target.reply_offset == sizeof(struct mlg_lx_reply) + 16);
 
@@ -548,28 +565,28 @@ static void test_amdgpu_info_result_after_other_out_segments(void)
 	enum { FIRST_OUT = 40, RESULT = 96 };
 	const uint64_t va_first = 0x10000, va_arg = 0x20000, va_result = 0x30000;
 	struct mlg_lx_segment segs[3] = {
-		{ .va = va_first,  .size = FIRST_OUT,                     .dir = MLG_LX_SEG_OUT },
-		{ .va = va_arg,    .size = sizeof(struct drm_amdgpu_info), .dir = MLG_LX_SEG_IN },
-		{ .va = va_result, .size = RESULT,                        .dir = MLG_LX_SEG_OUT },
+		{.va = va_first, .size = FIRST_OUT, .dir = MLG_LX_SEG_OUT},
+		{.va = va_arg, .size = sizeof(struct drm_amdgpu_info), .dir = MLG_LX_SEG_IN},
+		{.va = va_result, .size = RESULT, .dir = MLG_LX_SEG_OUT},
 	};
 	uint8_t frame[sizeof(struct mlg_lx_frame) + sizeof(segs) + sizeof(struct drm_amdgpu_info)];
 	memset(frame, 0, sizeof(frame));
 	struct mlg_lx_frame head = {
-		.magic        = MLG_LX_FRAME_MAGIC,
-		.version      = MLG_LX_VERSION,
+		.magic = MLG_LX_FRAME_MAGIC,
+		.version = MLG_LX_VERSION,
 		.header_bytes = sizeof(head),
-		.total_bytes  = sizeof(frame),
-		.cmd          = DRM_IOCTL_AMDGPU_INFO,
-		.arg          = va_arg,
-		.nsegs        = 3,
+		.total_bytes = sizeof(frame),
+		.cmd = DRM_IOCTL_AMDGPU_INFO,
+		.arg = va_arg,
+		.nsegs = 3,
 	};
 	segs[1].data_offset = sizeof(head) + sizeof(segs);
 	memcpy(frame, &head, sizeof(head));
 	memcpy(frame + sizeof(head), segs, sizeof(segs));
 	struct drm_amdgpu_info req = {
 		.return_pointer = va_result,
-		.return_size    = RESULT,
-		.query          = AMDGPU_INFO_MEMORY,
+		.return_size = RESULT,
+		.query = AMDGPU_INFO_MEMORY,
 	};
 	memcpy(frame + segs[1].data_offset, &req, sizeof(req));
 	uint64_t out_bytes = 0;
@@ -577,7 +594,8 @@ static void test_amdgpu_info_result_after_other_out_segments(void)
 	CHECK(out_bytes == FIRST_OUT + RESULT);
 
 	struct macrdnad_gaming_info_target target;
-	CHECK(macrdnad_gaming_find_info_target(DRM_IOCTL_AMDGPU_INFO, frame, sizeof(frame), &target));
+	CHECK(macrdnad_gaming_find_info_target(DRM_IOCTL_AMDGPU_INFO, frame, sizeof(frame),
+	                                       &target));
 	CHECK(target.query == AMDGPU_INFO_MEMORY);
 	CHECK(target.reply_offset == sizeof(struct mlg_lx_reply) + FIRST_OUT);
 
@@ -593,20 +611,24 @@ static void test_amdgpu_info_result_after_other_out_segments(void)
 	memcpy(&mem, reply + target.reply_offset, sizeof(mem));
 	CHECK(mem.gtt.total_heap_size == MIB(1536) && mem.gtt.usable_heap_size == MIB(1536));
 	CHECK(mem.gtt.heap_usage == MIB(256));
-	for (size_t i = 0; i < target.reply_offset; i++) /* the first OUT segment is not ours to touch */
+	for (size_t i = 0; i < target.reply_offset;
+	     i++) /* the first OUT segment is not ours to touch */
 		CHECK(reply[i] == 0xA5);
 
 	/* A result pointer in the IN segment, or in no segment, is not a target. */
 	req.return_pointer = va_arg;
 	memcpy(frame + segs[1].data_offset, &req, sizeof(req));
-	CHECK(!macrdnad_gaming_find_info_target(DRM_IOCTL_AMDGPU_INFO, frame, sizeof(frame), &target));
+	CHECK(!macrdnad_gaming_find_info_target(DRM_IOCTL_AMDGPU_INFO, frame, sizeof(frame),
+	                                        &target));
 	req.return_pointer = 0x90000;
 	memcpy(frame + segs[1].data_offset, &req, sizeof(req));
-	CHECK(!macrdnad_gaming_find_info_target(DRM_IOCTL_AMDGPU_INFO, frame, sizeof(frame), &target));
+	CHECK(!macrdnad_gaming_find_info_target(DRM_IOCTL_AMDGPU_INFO, frame, sizeof(frame),
+	                                        &target));
 	/* A result that runs past its segment is not a target either. */
 	req.return_pointer = va_result + 8;
 	memcpy(frame + segs[1].data_offset, &req, sizeof(req));
-	CHECK(!macrdnad_gaming_find_info_target(DRM_IOCTL_AMDGPU_INFO, frame, sizeof(frame), &target));
+	CHECK(!macrdnad_gaming_find_info_target(DRM_IOCTL_AMDGPU_INFO, frame, sizeof(frame),
+	                                        &target));
 	printf("[PASS] amdgpu_info_result_after_other_out_segments\n");
 }
 
@@ -615,8 +637,8 @@ static void test_amdgpu_info_malformed_input_is_ignored(void)
 	uint64_t usage = GIB(32);
 	struct drm_amdgpu_info req = {
 		.return_pointer = (uintptr_t)&usage,
-		.return_size    = sizeof(usage),
-		.query          = AMDGPU_INFO_GTT_USAGE,
+		.return_size = sizeof(usage),
+		.query = AMDGPU_INFO_GTT_USAGE,
 	};
 	struct info_call c;
 	encode_info(&c, &req);
@@ -628,7 +650,7 @@ static void test_amdgpu_info_malformed_input_is_ignored(void)
 		uint8_t *copy = malloc(cut ? cut : 1);
 		CHECK(copy != NULL);
 		memcpy(copy, c.frame, cut);
-		struct macrdnad_gaming_info_target t = { 1, 2 };
+		struct macrdnad_gaming_info_target t = {1, 2};
 		CHECK(!macrdnad_gaming_find_info_target(DRM_IOCTL_AMDGPU_INFO, copy, cut, &t));
 		CHECK(t.query == 0);
 		free(copy);
@@ -641,20 +663,32 @@ static void test_amdgpu_info_malformed_input_is_ignored(void)
 		struct mlg_lx_frame head;
 		memcpy(&head, bad, sizeof(head));
 		switch (field) {
-		case 0: head.magic ^= 1u; break;
-		case 1: head.version++; break;
-		case 2: head.total_bytes++; break;
-		case 3: head.cmd ^= 1u; break;
-		default: head.nsegs = 0; break;
+		case 0:
+			head.magic ^= 1u;
+			break;
+		case 1:
+			head.version++;
+			break;
+		case 2:
+			head.total_bytes++;
+			break;
+		case 3:
+			head.cmd ^= 1u;
+			break;
+		default:
+			head.nsegs = 0;
+			break;
 		}
 		memcpy(bad, &head, sizeof(head));
 		struct macrdnad_gaming_info_target t;
-		CHECK(!macrdnad_gaming_find_info_target(DRM_IOCTL_AMDGPU_INFO, bad, c.frame_len, &t));
+		CHECK(!macrdnad_gaming_find_info_target(DRM_IOCTL_AMDGPU_INFO, bad, c.frame_len,
+		                                        &t));
 	}
 
 	/* A reply too short for the result is left unchanged. */
 	struct macrdnad_gaming_info_target target;
-	CHECK(macrdnad_gaming_find_info_target(DRM_IOCTL_AMDGPU_INFO, c.frame, c.frame_len, &target));
+	CHECK(macrdnad_gaming_find_info_target(DRM_IOCTL_AMDGPU_INFO, c.frame, c.frame_len,
+	                                       &target));
 	for (size_t len = 0; len < c.reply_len; len++) {
 		uint8_t *copy = malloc(len ? len : 1);
 		CHECK(copy != NULL);
@@ -663,7 +697,7 @@ static void test_amdgpu_info_malformed_input_is_ignored(void)
 		CHECK(memcmp(copy, c.reply, len) == 0);
 		free(copy);
 	}
-	struct macrdnad_gaming_info_target none = { 0, 0 };
+	struct macrdnad_gaming_info_target none = {0, 0};
 	CHECK(!macrdnad_gaming_clamp_info_reply(&none, c.reply, c.reply_len, MIB(1536), MIB(256)));
 	CHECK(!macrdnad_gaming_clamp_info_reply(NULL, c.reply, c.reply_len, MIB(1536), MIB(256)));
 	CHECK(!macrdnad_gaming_clamp_info_reply(&target, NULL, c.reply_len, MIB(1536), MIB(256)));
@@ -674,37 +708,47 @@ static void test_amdgpu_info_malformed_input_is_ignored(void)
 /* A mock driver behind libmlg_drm's transport seam                           */
 /* ------------------------------------------------------------------------- */
 
-#define MOCK_DEVS     16
-#define MOCK_OBJS     256
-#define MOCK_FENCES   256
-#define MOCK_DEV_FD0  40
+#define MOCK_DEVS 16
+#define MOCK_OBJS 256
+#define MOCK_FENCES 256
+#define MOCK_DEV_FD0 40
 #define MOCK_SYNC_FD0 1000
-#define LX_ETIME      62 /* Linux errno numbers the library maps to this platform's */
-#define LX_EIO        5
+#define LX_ETIME 62 /* Linux errno numbers the library maps to this platform's */
+#define LX_EIO 5
 
-struct mock_dev   { bool open; uint32_t next_handle; };
-struct mock_obj   { bool live; int dev; uint32_t handle; int fence; };
-struct mock_fence { bool created, fd_open, signaled; };
+struct mock_dev {
+	bool open;
+	uint32_t next_handle;
+};
+struct mock_obj {
+	bool live;
+	int dev;
+	uint32_t handle;
+	int fence;
+};
+struct mock_fence {
+	bool created, fd_open, signaled;
+};
 
 static struct {
-	pthread_mutex_t   lock;
-	pthread_cond_t    changed; /* a fence signaled */
-	struct mock_dev   dev[MOCK_DEVS];
-	struct mock_obj   obj[MOCK_OBJS];
+	pthread_mutex_t lock;
+	pthread_cond_t changed; /* a fence signaled */
+	struct mock_dev dev[MOCK_DEVS];
+	struct mock_obj obj[MOCK_OBJS];
 	struct mock_fence fence[MOCK_FENCES];
-	int  live_objs, open_devs;
-	int  waits_now, max_waits;      /* blocking waits inside the driver */
-	int  async_now, max_async;      /* calls libmlg_drm sent as sleeping (one slot each) */
-	int  max_wait_handles;          /* handles in the widest wait */
-	int  eintr_budget, eintr_sent;  /* next blocking waits fail with EINTR */
-	int  eagain_budget, eagain_sent;/* ... with EAGAIN (every async slot taken) */
-	int  eio_budget, eio_sent;      /* ... with EIO (the driver fails the call) */
-	int  opens_without_cloexec, unexpected_calls;
-	int  info_calls, last_info_async;
+	int live_objs, open_devs;
+	int waits_now, max_waits;       /* blocking waits inside the driver */
+	int async_now, max_async;       /* calls libmlg_drm sent as sleeping (one slot each) */
+	int max_wait_handles;           /* handles in the widest wait */
+	int eintr_budget, eintr_sent;   /* next blocking waits fail with EINTR */
+	int eagain_budget, eagain_sent; /* ... with EAGAIN (every async slot taken) */
+	int eio_budget, eio_sent;       /* ... with EIO (the driver fails the call) */
+	int opens_without_cloexec, unexpected_calls;
+	int info_calls, last_info_async;
 	uint32_t last_info_query;
-	bool gone;                      /* every call fails with ENODEV, as when the daemon is down */
+	bool gone; /* every call fails with ENODEV, as when the daemon is down */
 } mock = {
-	.lock    = PTHREAD_MUTEX_INITIALIZER,
+	.lock = PTHREAD_MUTEX_INITIALIZER,
 	.changed = PTHREAD_COND_INITIALIZER,
 };
 
@@ -772,7 +816,7 @@ static int mock_new_fence(void)
 	pthread_mutex_lock(&mock.lock);
 	for (int i = 0; i < MOCK_FENCES; i++) {
 		if (!mock.fence[i].created) {
-			mock.fence[i] = (struct mock_fence){ .created = true, .fd_open = true };
+			mock.fence[i] = (struct mock_fence){.created = true, .fd_open = true};
 			fd = MOCK_SYNC_FD0 + i;
 			break;
 		}
@@ -844,7 +888,7 @@ static int mock_open(void *ctx, uint32_t dev, uint32_t flags)
 		mock.opens_without_cloexec++;
 	for (int i = 0; i < MOCK_DEVS; i++) {
 		if (!mock.dev[i].open) {
-			mock.dev[i] = (struct mock_dev){ .open = true, .next_handle = 1 };
+			mock.dev[i] = (struct mock_dev){.open = true, .next_handle = 1};
 			mock.open_devs++;
 			fd = MOCK_DEV_FD0 + i;
 			break;
@@ -896,7 +940,7 @@ static bool frame_in(const uint8_t *frame, uint64_t va, size_t size, void *dst)
  * the argument block replaced by new_arg, which is what a driver that edits only the
  * fields it owns leaves behind. */
 static size_t mock_reply(const uint8_t *frame, uint8_t *rbuf, const void *new_arg, size_t arg_len,
-			 int64_t result)
+                         int64_t result)
 {
 	struct mlg_lx_frame head;
 	memcpy(&head, frame, sizeof(head));
@@ -918,12 +962,12 @@ static size_t mock_reply(const uint8_t *frame, uint8_t *rbuf, const void *new_ar
 		outs++;
 	}
 	struct mlg_lx_reply rh = {
-		.magic        = MLG_LX_REPLY_MAGIC,
-		.version      = MLG_LX_VERSION,
+		.magic = MLG_LX_REPLY_MAGIC,
+		.version = MLG_LX_VERSION,
 		.header_bytes = sizeof(rh),
-		.total_bytes  = (uint32_t)(p - rbuf),
+		.total_bytes = (uint32_t)(p - rbuf),
 		.out_segments = outs,
-		.result       = result,
+		.result = result,
 	};
 	memcpy(rbuf, &rh, sizeof(rh));
 	return (size_t)(p - rbuf);
@@ -931,7 +975,7 @@ static size_t mock_reply(const uint8_t *frame, uint8_t *rbuf, const void *new_ar
 
 /* DRM_IOCTL_SYNCOBJ_WAIT; mock.lock held. Returns a transport error, or 0 with *result set. */
 static int mock_syncobj_wait(const struct mlg_lx_frame *head, const uint8_t *frame, int dev,
-			     int async, struct drm_syncobj_wait *w, int64_t *result)
+                             int async, struct drm_syncobj_wait *w, int64_t *result)
 {
 	uint32_t handles[MOCK_OBJS];
 	int fence_of[MOCK_OBJS];
@@ -1008,8 +1052,8 @@ static int mock_syncobj_wait(const struct mlg_lx_frame *head, const uint8_t *fra
 			break;
 		}
 		const uint64_t nap = deadline - now;
-		struct timespec ts = { .tv_sec = (time_t)(nap / 1000000000ULL),
-				       .tv_nsec = (long)(nap % 1000000000ULL) };
+		struct timespec ts = {.tv_sec = (time_t)(nap / 1000000000ULL),
+		                      .tv_nsec = (long)(nap % 1000000000ULL)};
 		pthread_cond_timedwait_relative_np(&mock.changed, &mock.lock, &ts);
 	}
 	if (async)
@@ -1019,8 +1063,8 @@ static int mock_syncobj_wait(const struct mlg_lx_frame *head, const uint8_t *fra
 	return 0;
 }
 
-static int mock_ioctl(void *ctx, int fd, uint32_t cmd, const void *vframe, size_t bytes,
-		      void *rbuf, size_t cap, size_t *reply_bytes, int64_t *result, int async)
+static int mock_ioctl(void *ctx, int fd, uint32_t cmd, const void *vframe, size_t bytes, void *rbuf,
+                      size_t cap, size_t *reply_bytes, int64_t *result, int async)
 {
 	(void)ctx;
 	const uint8_t *frame = (const uint8_t *)vframe;
@@ -1057,7 +1101,8 @@ static int mock_ioctl(void *ctx, int fd, uint32_t cmd, const void *vframe, size_
 			break;
 		}
 		a.handle = mock.dev[dev].next_handle++;
-		*slot = (struct mock_obj){ .live = true, .dev = dev, .handle = a.handle, .fence = -1 };
+		*slot = (struct mock_obj){
+			.live = true, .dev = dev, .handle = a.handle, .fence = -1};
 		mock.live_objs++;
 		memcpy(argbuf, &a, sizeof(a));
 		argsz = sizeof(a);
@@ -1070,7 +1115,8 @@ static int mock_ioctl(void *ctx, int fd, uint32_t cmd, const void *vframe, size_
 		int f = a.fd - MOCK_SYNC_FD0;
 		if (!(a.flags & DRM_SYNCOBJ_FD_TO_HANDLE_FLAGS_IMPORT_SYNC_FILE) || !o) {
 			res = -MLG_LX_EINVAL;
-		} else if (f < 0 || f >= MOCK_FENCES || !mock.fence[f].created || !mock.fence[f].fd_open) {
+		} else if (f < 0 || f >= MOCK_FENCES || !mock.fence[f].created ||
+		           !mock.fence[f].fd_open) {
 			res = -MLG_LX_EINVAL; /* what Linux answers for a descriptor that is no sync_file */
 		} else {
 			o->fence = f;
@@ -1124,7 +1170,7 @@ static int mock_ioctl(void *ctx, int fd, uint32_t cmd, const void *vframe, size_
 }
 
 static const struct mlg_transport mock_transport = {
-	.open  = mock_open,
+	.open = mock_open,
 	.close = mock_close,
 	.ioctl = mock_ioctl,
 };
@@ -1147,7 +1193,7 @@ static void make_pipe(int *rd, int *wr)
  * (the library closed its end without one), -1 when neither happened. */
 static int read_wake(int rd, int timeout_ms, uint8_t *byte)
 {
-	struct pollfd p = { .fd = rd, .events = POLLIN };
+	struct pollfd p = {.fd = rd, .events = POLLIN};
 	int r = poll(&p, 1, timeout_ms);
 	if (r == 0)
 		return -1;
@@ -1171,13 +1217,14 @@ static void test_sync_watch_wakes_on_signal(void)
 	int fence = mock_new_fence();
 	CHECK(macrdna_mlg_sync_file_watch(fence, wr, LONG_TIMEOUT_NS) == 0);
 	mock_close_sync_fd(fence); /* the watch no longer needs the descriptor... */
-	CHECK(mock_read(&mock.live_objs) == 1); /* ...because the fence is imported before the call returns */
+	CHECK(mock_read(&mock.live_objs) ==
+	      1); /* ...because the fence is imported before the call returns */
 
 	uint8_t b = 0;
 	CHECK(read_wake(rd, 100, &b) == -1); /* nothing while the fence is pending */
 	mock_signal(fence);
 	CHECK(read_wake(rd, 5000, &b) == 1 && b == 1);
-	CHECK(read_wake(rd, 5000, &b) == 0); /* then EOF: the library closed its end */
+	CHECK(read_wake(rd, 5000, &b) == 0);      /* then EOF: the library closed its end */
 	CHECK(wait_eq(&mock.live_objs, 0, 3000)); /* and destroyed the syncobj */
 	CHECK(mock_read(&mock.opens_without_cloexec) == 0);
 	CHECK(mock_read(&mock.unexpected_calls) == 0);
@@ -1218,9 +1265,9 @@ static void test_sync_watch_timeout_is_eof(void)
 	const uint64_t t0 = now_ns();
 	CHECK(macrdna_mlg_sync_file_watch(fence, wr, 80ULL * 1000000ULL) == 0);
 	uint8_t b = 0xFF;
-	CHECK(read_wake(rd, 5000, &b) == 0); /* EOF, never a byte */
+	CHECK(read_wake(rd, 5000, &b) == 0);        /* EOF, never a byte */
 	CHECK(now_ns() - t0 >= 70ULL * 1000000ULL); /* the deadline was honored, not cut short */
-	CHECK(wait_eq(&mock.live_objs, 0, 3000)); /* the syncobj is destroyed on expiry too */
+	CHECK(wait_eq(&mock.live_objs, 0, 3000));   /* the syncobj is destroyed on expiry too */
 	close(rd);
 	printf("[PASS] sync_watch_timeout_is_eof\n");
 }
@@ -1237,7 +1284,8 @@ static void test_sync_watch_rejects_bad_arguments(void)
 
 	/* A descriptor that is not a driver sync_file fails here, not later, and leaves nothing behind. */
 	errno = 0;
-	CHECK(macrdna_mlg_sync_file_watch(MOCK_SYNC_FD0 + MOCK_FENCES - 1, wr, LONG_TIMEOUT_NS) == -1);
+	CHECK(macrdna_mlg_sync_file_watch(MOCK_SYNC_FD0 + MOCK_FENCES - 1, wr, LONG_TIMEOUT_NS) ==
+	      -1);
 	CHECK(errno == EINVAL);
 	CHECK(mock_read(&mock.live_objs) == 0);
 	mock_close_sync_fd(fence);
@@ -1268,7 +1316,8 @@ static void test_sync_watch_wake_fd_cannot_raise_sigpipe(void)
 	make_pipe(&rd, &wr);
 	int fence = mock_new_fence();
 	CHECK(macrdna_mlg_sync_file_watch(fence, wr, LONG_TIMEOUT_NS) == 0);
-	CHECK(fcntl(wr, F_GETNOSIGPIPE) == 1); /* armed with SIGPIPE off, still ours to inspect until it ends */
+	CHECK(fcntl(wr, F_GETNOSIGPIPE) ==
+	      1); /* armed with SIGPIPE off, still ours to inspect until it ends */
 	close(rd);
 	mock_signal(fence); /* the wake races the reader's departure: neither order may signal */
 	CHECK(wait_eq(&mock.live_objs, 0, 3000));
@@ -1285,7 +1334,8 @@ static void test_sync_watch_early_reader_close_is_reaped(void)
 	CHECK(mock_read(&mock.live_objs) == 1);
 	close(rd); /* the reader leaves long before the fence or the 30 s timeout */
 
-	CHECK(wait_eq(&mock.live_objs, 0, 3000)); /* the watch ended without waiting the fence out */
+	CHECK(wait_eq(&mock.live_objs, 0,
+	              3000)); /* the watch ended without waiting the fence out */
 	errno = 0;
 	CHECK(fcntl(wr, F_GETFD) == -1 && errno == EBADF); /* and closed its end */
 	printf("[PASS] sync_watch_early_reader_close_is_reaped\n");
@@ -1464,7 +1514,8 @@ static void test_sync_file_info_emulation(void)
 	memset(&info, 0, sizeof(info));
 	CHECK(macrdna_mlg_ioctl(fence, SYNC_IOC_FILE_INFO, &info) == 0);
 	CHECK(info.status == 1 && info.num_fences == 1);
-	CHECK(wait_eq(&mock.live_objs, 0, 3000)); /* the probe cleans up its syncobj and descriptor */
+	CHECK(wait_eq(&mock.live_objs, 0,
+	              3000)); /* the probe cleans up its syncobj and descriptor */
 	errno = 0;
 	CHECK(macrdna_mlg_ioctl(MOCK_SYNC_FD0 + MOCK_FENCES - 1, SYNC_IOC_FILE_INFO, &info) == -1);
 	CHECK(errno == EINVAL);
@@ -1474,7 +1525,7 @@ static void test_sync_file_info_emulation(void)
 }
 
 static void encode_amdgpu_info_frame(uint32_t query, void *out_buf, size_t out_sz,
-				     uint8_t *frame_buf, size_t frame_cap, size_t *frame_len)
+                                     uint8_t *frame_buf, size_t frame_cap, size_t *frame_len)
 {
 	struct drm_amdgpu_info req;
 	memset(&req, 0, sizeof(req));
@@ -1485,11 +1536,11 @@ static void encode_amdgpu_info_frame(uint32_t query, void *out_buf, size_t out_s
 	struct mlg_lx_span spans[8];
 	uint32_t nspans = 0;
 	uint64_t timeout_va = 0;
-	CHECK(mlg_lx_describe(MLG_LX_DEV_RENDER, DRM_IOCTL_AMDGPU_INFO,
-			      (uint64_t)(uintptr_t)&req, spans, 8, &nspans, &timeout_va) == 0);
+	CHECK(mlg_lx_describe(MLG_LX_DEV_RENDER, DRM_IOCTL_AMDGPU_INFO, (uint64_t)(uintptr_t)&req,
+	                      spans, 8, &nspans, &timeout_va) == 0);
 	uint64_t out_bytes = 0;
-	long len = mlg_lx_encode(DRM_IOCTL_AMDGPU_INFO, (uint64_t)(uintptr_t)&req,
-				 spans, nspans, timeout_va, 0, frame_buf, frame_cap, &out_bytes);
+	long len = mlg_lx_encode(DRM_IOCTL_AMDGPU_INFO, (uint64_t)(uintptr_t)&req, spans, nspans,
+	                         timeout_va, 0, frame_buf, frame_cap, &out_bytes);
 	CHECK(len > 0);
 	*frame_len = (size_t)len;
 }
@@ -1513,39 +1564,35 @@ static void test_amdgpu_info_sleeps_classification(void)
 		AMDGPU_INFO_GPUVM_FAULT,
 	};
 	static const uint32_t sleep_queries[] = {
-		AMDGPU_INFO_DEV_INFO,
-		AMDGPU_INFO_SENSOR,
-		AMDGPU_INFO_READ_MMR_REG,
-		AMDGPU_INFO_FW_VERSION,
-		AMDGPU_INFO_VBIOS,
-		AMDGPU_INFO_HW_IP_INFO,
-		AMDGPU_INFO_VIDEO_CAPS,
-		AMDGPU_INFO_UQ_FW_AREAS,
-		0xdeadbeefu,
+		AMDGPU_INFO_DEV_INFO,   AMDGPU_INFO_SENSOR,      AMDGPU_INFO_READ_MMR_REG,
+		AMDGPU_INFO_FW_VERSION, AMDGPU_INFO_VBIOS,       AMDGPU_INFO_HW_IP_INFO,
+		AMDGPU_INFO_VIDEO_CAPS, AMDGPU_INFO_UQ_FW_AREAS, 0xdeadbeefu,
 	};
 	uint8_t out_buf[256];
 	uint8_t frame[512];
 	size_t flen = 0;
 
 	for (size_t i = 0; i < sizeof(nosleep_queries) / sizeof(nosleep_queries[0]); i++) {
-		encode_amdgpu_info_frame(nosleep_queries[i], out_buf, sizeof(out_buf),
-					 frame, sizeof(frame), &flen);
-		CHECK(mlg_lx_cmd_sleeps(MLG_LX_DEV_RENDER, DRM_IOCTL_AMDGPU_INFO, frame, flen) == 0);
+		encode_amdgpu_info_frame(nosleep_queries[i], out_buf, sizeof(out_buf), frame,
+		                         sizeof(frame), &flen);
+		CHECK(mlg_lx_cmd_sleeps(MLG_LX_DEV_RENDER, DRM_IOCTL_AMDGPU_INFO, frame, flen) ==
+		      0);
 	}
 	for (size_t i = 0; i < sizeof(sleep_queries) / sizeof(sleep_queries[0]); i++) {
-		encode_amdgpu_info_frame(sleep_queries[i], out_buf, sizeof(out_buf),
-					 frame, sizeof(frame), &flen);
-		CHECK(mlg_lx_cmd_sleeps(MLG_LX_DEV_RENDER, DRM_IOCTL_AMDGPU_INFO, frame, flen) == 1);
+		encode_amdgpu_info_frame(sleep_queries[i], out_buf, sizeof(out_buf), frame,
+		                         sizeof(frame), &flen);
+		CHECK(mlg_lx_cmd_sleeps(MLG_LX_DEV_RENDER, DRM_IOCTL_AMDGPU_INFO, frame, flen) ==
+		      1);
 	}
 
 	/* Fail-closed checks: non-render devices, truncated frames, NULL frame, arg overflow */
-	encode_amdgpu_info_frame(AMDGPU_INFO_MEMORY, out_buf, sizeof(out_buf),
-				 frame, sizeof(frame), &flen);
+	encode_amdgpu_info_frame(AMDGPU_INFO_MEMORY, out_buf, sizeof(out_buf), frame, sizeof(frame),
+	                         &flen);
 	CHECK(mlg_lx_cmd_sleeps(MLG_LX_DEV_PRIMARY, DRM_IOCTL_AMDGPU_INFO, frame, flen) == 1);
 	CHECK(mlg_lx_cmd_sleeps(MLG_LX_DEV_KFD, DRM_IOCTL_AMDGPU_INFO, frame, flen) == 1);
 	CHECK(mlg_lx_cmd_sleeps(MLG_LX_DEV_RENDER, DRM_IOCTL_AMDGPU_INFO, NULL, flen) == 1);
 	CHECK(mlg_lx_cmd_sleeps(MLG_LX_DEV_RENDER, DRM_IOCTL_AMDGPU_INFO, frame,
-				sizeof(struct mlg_lx_frame) - 1) == 1);
+	                        sizeof(struct mlg_lx_frame) - 1) == 1);
 
 	struct mlg_lx_frame bad_head;
 	memcpy(&bad_head, frame, sizeof(bad_head));
@@ -1563,12 +1610,8 @@ static void test_amdgpu_info_client_routing_nosleep_vs_async(void)
 	CHECK(fd >= 0);
 
 	static const uint32_t nosleep_queries[] = {
-		AMDGPU_INFO_MEMORY,
-		AMDGPU_INFO_VRAM_GTT,
-		AMDGPU_INFO_VRAM_USAGE,
-		AMDGPU_INFO_VIS_VRAM_USAGE,
-		AMDGPU_INFO_GTT_USAGE,
-		AMDGPU_INFO_TIMESTAMP,
+		AMDGPU_INFO_MEMORY,         AMDGPU_INFO_VRAM_GTT,  AMDGPU_INFO_VRAM_USAGE,
+		AMDGPU_INFO_VIS_VRAM_USAGE, AMDGPU_INFO_GTT_USAGE, AMDGPU_INFO_TIMESTAMP,
 		AMDGPU_INFO_GPUVM_FAULT,
 	};
 	static const uint32_t sleep_queries[] = {

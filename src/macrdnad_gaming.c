@@ -9,14 +9,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define LX_FRAME_MAGIC       0x58474C4Du /* "MLGX" */
-#define LX_FRAME_VERSION     1u
-#define LX_FRAME_HDR_BYTES   64u
-#define LX_MAX_SEGMENTS      256u
-#define LX_SEG_BYTES         24u
-#define LX_SEG_IN            1u
-#define LX_SEG_OUT           2u
-#define LX_REPLY_HDR_BYTES   24u
+#define LX_FRAME_MAGIC 0x58474C4Du /* "MLGX" */
+#define LX_FRAME_VERSION 1u
+#define LX_FRAME_HDR_BYTES 64u
+#define LX_MAX_SEGMENTS 256u
+#define LX_SEG_BYTES 24u
+#define LX_SEG_IN 1u
+#define LX_SEG_OUT 2u
+#define LX_REPLY_HDR_BYTES 24u
 
 /* struct drm_amdgpu_info: u64 return_pointer, u32 return_size, u32 query, ... (32 B) */
 #define AMDGPU_INFO_HEAD_BYTES 16u
@@ -45,8 +45,7 @@ _Static_assert(sizeof(struct macrdna_gaming_vram_gtt) == 24, "drm_amdgpu_info_vr
 _Static_assert(sizeof(size_t) >= sizeof(uint64_t), "slab sizes are carried in size_t");
 
 void macrdnad_gaming_clamp_memory_info(struct macrdna_gaming_memory_info *mem,
-				       uint64_t dart_ceiling_bytes,
-				       uint64_t dart_used_bytes)
+                                       uint64_t dart_ceiling_bytes, uint64_t dart_used_bytes)
 {
 	if (!mem || dart_ceiling_bytes == 0ULL)
 		return;
@@ -68,7 +67,7 @@ void macrdnad_gaming_clamp_memory_info(struct macrdna_gaming_memory_info *mem,
 }
 
 void macrdnad_gaming_clamp_vram_gtt(struct macrdna_gaming_vram_gtt *info,
-				    uint64_t dart_ceiling_bytes)
+                                    uint64_t dart_ceiling_bytes)
 {
 	if (!info || dart_ceiling_bytes == 0ULL)
 		return;
@@ -76,9 +75,8 @@ void macrdnad_gaming_clamp_vram_gtt(struct macrdna_gaming_vram_gtt *info,
 		info->gtt_size = dart_ceiling_bytes;
 }
 
-uint64_t macrdnad_gaming_clamp_gtt_usage(uint64_t usage,
-					 uint64_t dart_ceiling_bytes,
-					 uint64_t dart_used_bytes)
+uint64_t macrdnad_gaming_clamp_gtt_usage(uint64_t usage, uint64_t dart_ceiling_bytes,
+                                         uint64_t dart_used_bytes)
 {
 	if (dart_ceiling_bytes == 0ULL)
 		return usage;
@@ -117,7 +115,7 @@ static bool segment_covers(const struct lx_seg_wire *seg, uint64_t va, uint64_t 
 
 /* Copy size IN bytes at client address va out of the request frame. */
 static bool frame_read_in(const uint8_t *frame, size_t frame_len, const struct lx_frame_head *head,
-			  uint64_t va, size_t size, void *dst)
+                          uint64_t va, size_t size, void *dst)
 {
 	for (uint32_t i = 0; i < head->nsegs; i++) {
 		struct lx_seg_wire seg = frame_segment(frame, i);
@@ -132,10 +130,8 @@ static bool frame_read_in(const uint8_t *frame, size_t frame_len, const struct l
 	return false;
 }
 
-bool macrdnad_gaming_find_info_target(uint32_t cmd,
-				      const void *req_frame,
-				      size_t req_len,
-				      struct macrdnad_gaming_info_target *out)
+bool macrdnad_gaming_find_info_target(uint32_t cmd, const void *req_frame, size_t req_len,
+                                      struct macrdnad_gaming_info_target *out)
 {
 	if (!out)
 		return false;
@@ -186,10 +182,8 @@ bool macrdnad_gaming_find_info_target(uint32_t cmd,
 }
 
 bool macrdnad_gaming_clamp_info_reply(const struct macrdnad_gaming_info_target *target,
-				      void *reply_frame,
-				      size_t reply_len,
-				      uint64_t dart_ceiling_bytes,
-				      uint64_t dart_used_bytes)
+                                      void *reply_frame, size_t reply_len,
+                                      uint64_t dart_ceiling_bytes, uint64_t dart_used_bytes)
 {
 	if (!target || !reply_frame || dart_ceiling_bytes == 0ULL)
 		return false;
@@ -227,25 +221,19 @@ bool macrdnad_gaming_clamp_info_reply(const struct macrdnad_gaming_info_target *
 	return true;
 }
 
-bool macrdnad_gaming_clamp_ioctl_reply(uint32_t cmd,
-				       const void *req_frame,
-				       size_t req_len,
-				       void *reply_frame,
-				       size_t reply_len,
-				       uint64_t dart_ceiling_bytes,
-				       uint64_t dart_used_bytes)
+bool macrdnad_gaming_clamp_ioctl_reply(uint32_t cmd, const void *req_frame, size_t req_len,
+                                       void *reply_frame, size_t reply_len,
+                                       uint64_t dart_ceiling_bytes, uint64_t dart_used_bytes)
 {
 	struct macrdnad_gaming_info_target target;
 	if (!macrdnad_gaming_find_info_target(cmd, req_frame, req_len, &target))
 		return false;
-	return macrdnad_gaming_clamp_info_reply(&target, reply_frame, reply_len,
-						dart_ceiling_bytes, dart_used_bytes);
+	return macrdnad_gaming_clamp_info_reply(&target, reply_frame, reply_len, dart_ceiling_bytes,
+	                                        dart_used_bytes);
 }
 
-bool macrdnad_gaming_resolve_pool(size_t slab_count,
-				  size_t max_slab_count,
-				  size_t slab_size_bytes,
-				  struct macrdnad_gaming_pool_geometry *out)
+bool macrdnad_gaming_resolve_pool(size_t slab_count, size_t max_slab_count, size_t slab_size_bytes,
+                                  struct macrdnad_gaming_pool_geometry *out)
 {
 	if (!out)
 		return false;
@@ -268,10 +256,10 @@ bool macrdnad_gaming_resolve_pool(size_t slab_count,
 	if (slab_size > UINT64_MAX / max_slabs)
 		return false;
 
-	out->initial_slabs   = initial;
-	out->max_slabs       = max_slabs;
+	out->initial_slabs = initial;
+	out->max_slabs = max_slabs;
 	out->slab_size_bytes = (size_t)slab_size;
-	out->ceiling_bytes   = slab_size * max_slabs;
+	out->ceiling_bytes = slab_size * max_slabs;
 	return true;
 }
 

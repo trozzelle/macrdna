@@ -29,7 +29,8 @@
 /* Dirty-rect geometry                                                        */
 /* ------------------------------------------------------------------------- */
 
-namespace {
+namespace
+{
 
 constexpr uint32_t kPixelFormatBGRA = 0x42475241u; /* kCVPixelFormatType_32BGRA */
 
@@ -37,21 +38,20 @@ using Box = macrdna_display_box;
 
 } /* namespace */
 
-bool macrdna_display_box_clip(const struct macrdna_display_rect_wire *rect,
-			      uint32_t width, uint32_t height,
-			      struct macrdna_display_box *out)
+bool macrdna_display_box_clip(const struct macrdna_display_rect_wire *rect, uint32_t width,
+                              uint32_t height, struct macrdna_display_box *out)
 {
 	const uint64_t x1 = std::min<uint64_t>(static_cast<uint64_t>(rect->x) + rect->width, width);
-	const uint64_t y1 = std::min<uint64_t>(static_cast<uint64_t>(rect->y) + rect->height, height);
+	const uint64_t y1 =
+		std::min<uint64_t>(static_cast<uint64_t>(rect->y) + rect->height, height);
 	if (rect->x >= x1 || rect->y >= y1)
 		return false;
 	*out = Box{rect->x, rect->y, static_cast<uint32_t>(x1), static_cast<uint32_t>(y1)};
 	return true;
 }
 
-bool macrdna_display_box_clip_f(double x, double y, double w, double h,
-				uint32_t width, uint32_t height,
-				struct macrdna_display_box *out)
+bool macrdna_display_box_clip_f(double x, double y, double w, double h, uint32_t width,
+                                uint32_t height, struct macrdna_display_box *out)
 {
 	const double x0 = std::max(0.0, std::floor(x));
 	const double y0 = std::max(0.0, std::floor(y));
@@ -59,16 +59,16 @@ bool macrdna_display_box_clip_f(double x, double y, double w, double h,
 	const double y1 = std::min<double>(height, std::ceil(y + h));
 	if (!(x1 > x0) || !(y1 > y0))
 		return false;
-	*out = Box{static_cast<uint32_t>(x0), static_cast<uint32_t>(y0),
-		   static_cast<uint32_t>(x1), static_cast<uint32_t>(y1)};
+	*out = Box{static_cast<uint32_t>(x0), static_cast<uint32_t>(y0), static_cast<uint32_t>(x1),
+	           static_cast<uint32_t>(y1)};
 	return true;
 }
 
 struct macrdna_display_box macrdna_display_box_union(struct macrdna_display_box a,
-						     struct macrdna_display_box b)
+                                                     struct macrdna_display_box b)
 {
-	return Box{std::min(a.x0, b.x0), std::min(a.y0, b.y0),
-		   std::max(a.x1, b.x1), std::max(a.y1, b.y1)};
+	return Box{std::min(a.x0, b.x0), std::min(a.y0, b.y0), std::max(a.x1, b.x1),
+	           std::max(a.y1, b.y1)};
 }
 
 struct macrdna_display_rect_wire macrdna_display_box_rect(struct macrdna_display_box box)
@@ -80,11 +80,11 @@ struct macrdna_display_rect_wire macrdna_display_box_rect(struct macrdna_display
 void macrdna_display_damage_init(struct macrdna_display_damage *damage)
 {
 	damage->count = 0u;
-	damage->bbox  = Box{};
+	damage->bbox = Box{};
 }
 
 void macrdna_display_damage_add(struct macrdna_display_damage *damage,
-				struct macrdna_display_box box)
+                                struct macrdna_display_box box)
 {
 	damage->bbox = damage->count == 0u ? box : macrdna_display_box_union(damage->bbox, box);
 	if (damage->count < MACRDNA_DISPLAY_MAX_RECTS)
@@ -94,7 +94,7 @@ void macrdna_display_damage_add(struct macrdna_display_damage *damage,
 }
 
 uint32_t macrdna_display_damage_rects(const struct macrdna_display_damage *damage,
-				      struct macrdna_display_rect_wire *out)
+                                      struct macrdna_display_rect_wire *out)
 {
 	if (damage->count == 0u)
 		return 0u;
@@ -111,33 +111,34 @@ uint32_t macrdna_display_damage_rects(const struct macrdna_display_damage *damag
 /* Staging ring                                                               */
 /* ------------------------------------------------------------------------- */
 
-namespace {
+namespace
+{
 
 /* The daemon may still read the frame this surface was last presented with. */
 bool ring_slot_busy(const struct macrdna_display_ring &ring,
-		    const struct macrdna_display_ring_slot &s)
+                    const struct macrdna_display_ring_slot &s)
 {
 	return s.in_flight && !s.replaced && ring.flipped < s.flip_rank;
 }
 
 /* Counters that moved backwards, or that finished more frames than arrived, do not describe one pipeline. */
 bool ring_counters_valid(const struct macrdna_display_ring &ring,
-			 const struct macrdna_display_stats_wire &st)
+                         const struct macrdna_display_stats_wire &st)
 {
 	if (st.frames_flipped > st.frames_received ||
 	    st.frames_replaced > st.frames_received - st.frames_flipped)
 		return false;
-	return !ring.have_stats || (st.frames_received >= ring.received &&
-				    st.frames_flipped >= ring.flipped &&
-				    st.frames_replaced >= ring.replaced);
+	return !ring.have_stats ||
+	       (st.frames_received >= ring.received && st.frames_flipped >= ring.flipped &&
+	        st.frames_replaced >= ring.replaced);
 }
 
 void ring_take_counters(struct macrdna_display_ring *ring,
-			const struct macrdna_display_stats_wire &st)
+                        const struct macrdna_display_stats_wire &st)
 {
-	ring->received   = st.frames_received;
-	ring->flipped    = st.frames_flipped;
-	ring->replaced   = st.frames_replaced;
+	ring->received = st.frames_received;
+	ring->flipped = st.frames_flipped;
+	ring->replaced = st.frames_replaced;
 	ring->have_stats = true;
 }
 
@@ -147,19 +148,19 @@ void macrdna_display_ring_init(struct macrdna_display_ring *ring, uint32_t nslot
 {
 	std::memset(ring, 0, sizeof(*ring));
 	ring->nslots = std::clamp<uint32_t>(nslots, 1u, MACRDNA_DISPLAY_RING_MAX);
-	ring->last   = -1;
+	ring->last = -1;
 	for (struct macrdna_display_ring_slot &s : ring->slot)
 		s.stale = true;
 }
 
 void macrdna_display_ring_add_damage(struct macrdna_display_ring *ring,
-				     struct macrdna_display_box frame)
+                                     struct macrdna_display_box frame)
 {
 	for (uint32_t i = 0; i < ring->nslots; i++) {
 		struct macrdna_display_ring_slot &s = ring->slot[i];
 		if (s.stale)
 			continue;
-		s.acc     = s.has_acc ? macrdna_display_box_union(s.acc, frame) : frame;
+		s.acc = s.has_acc ? macrdna_display_box_union(s.acc, frame) : frame;
 		s.has_acc = true;
 	}
 }
@@ -170,7 +171,7 @@ bool macrdna_display_ring_acquire(struct macrdna_display_ring *ring, uint32_t *s
 		const uint32_t idx = (ring->next + i) % ring->nslots;
 		if (ring_slot_busy(*ring, ring->slot[idx]))
 			continue;
-		*slot      = idx;
+		*slot = idx;
 		ring->next = (idx + 1u) % ring->nslots;
 		return true;
 	}
@@ -178,7 +179,7 @@ bool macrdna_display_ring_acquire(struct macrdna_display_ring *ring, uint32_t *s
 }
 
 bool macrdna_display_ring_region(const struct macrdna_display_ring *ring, uint32_t slot,
-				 struct macrdna_display_box *out)
+                                 struct macrdna_display_box *out)
 {
 	const struct macrdna_display_ring_slot &s = ring->slot[slot];
 	if (s.stale || !s.has_acc)
@@ -189,20 +190,20 @@ bool macrdna_display_ring_region(const struct macrdna_display_ring *ring, uint32
 
 void macrdna_display_ring_written(struct macrdna_display_ring *ring, uint32_t slot)
 {
-	ring->slot[slot].stale   = false;
+	ring->slot[slot].stale = false;
 	ring->slot[slot].has_acc = false;
 }
 
 void macrdna_display_ring_invalidate(struct macrdna_display_ring *ring)
 {
 	for (uint32_t i = 0; i < ring->nslots; i++) {
-		ring->slot[i].stale   = true;
+		ring->slot[i].stale = true;
 		ring->slot[i].has_acc = false;
 	}
 }
 
 bool macrdna_display_ring_presented(struct macrdna_display_ring *ring, uint32_t slot,
-				    const struct macrdna_display_stats_wire *st)
+                                    const struct macrdna_display_stats_wire *st)
 {
 	/* The frame just accepted sits in the mailbox, so it cannot count as replaced yet. */
 	if (!ring_counters_valid(*ring, *st) || st->frames_replaced >= st->frames_received)
@@ -214,22 +215,21 @@ bool macrdna_display_ring_presented(struct macrdna_display_ring *ring, uint32_t 
 	 * (received advanced by more than one) the replaced frame is unknown: leave the
 	 * previous surface to the flip counter instead.
 	 */
-	if (ring->have_stats && ring->last >= 0 &&
-	    st->frames_received == ring->received + 1u &&
+	if (ring->have_stats && ring->last >= 0 && st->frames_received == ring->received + 1u &&
 	    st->frames_replaced == ring->replaced + 1u)
 		ring->slot[ring->last].replaced = true;
 
 	struct macrdna_display_ring_slot &s = ring->slot[slot];
 	s.in_flight = true;
-	s.replaced  = false;
+	s.replaced = false;
 	s.flip_rank = st->frames_received - st->frames_replaced;
-	ring->last  = static_cast<int32_t>(slot);
+	ring->last = static_cast<int32_t>(slot);
 	ring_take_counters(ring, *st);
 	return true;
 }
 
 bool macrdna_display_ring_observe(struct macrdna_display_ring *ring,
-				  const struct macrdna_display_stats_wire *st)
+                                  const struct macrdna_display_stats_wire *st)
 {
 	if (!ring_counters_valid(*ring, *st))
 		return false;
@@ -242,8 +242,8 @@ bool macrdna_display_ring_observe(struct macrdna_display_ring *ring,
 /* ------------------------------------------------------------------------- */
 
 uint32_t macrdna_display_resolve_refresh_mhz(uint32_t lit_refresh,
-					     const struct macrdna_display_modes_wire *modes,
-					     uint32_t width, uint32_t height)
+                                             const struct macrdna_display_modes_wire *modes,
+                                             uint32_t width, uint32_t height)
 {
 	uint32_t mhz = 0u;
 	if (lit_refresh != 0u) {
@@ -271,14 +271,14 @@ uint32_t macrdna_display_resolve_refresh_mhz(uint32_t lit_refresh,
 /* ------------------------------------------------------------------------- */
 
 struct macrdna_display_blit_target {
-	macrdna_metal_buf_t          *buf;
-	id<MTLTexture>                tex;
-	uint32_t                      width;
-	uint32_t                      height;
-	uint32_t                      stride;
+	macrdna_metal_buf_t *buf;
+	id<MTLTexture> tex;
+	uint32_t width;
+	uint32_t height;
+	uint32_t stride;
 	macrdna_metal_backing_free_fn user_free;
-	void                         *user_ctx;
-	bool                          armed;
+	void *user_ctx;
+	bool armed;
 };
 
 static void blit_target_backing_free(void *ctx, void *cpu_ptr, size_t size)
@@ -288,12 +288,10 @@ static void blit_target_backing_free(void *ctx, void *cpu_ptr, size_t size)
 		t->user_free(t->user_ctx, cpu_ptr, size);
 }
 
-int macrdna_display_blit_target_create(macrdna_metal_ctx_t *ctx,
-				       void *cpu_ptr, size_t size,
-				       uint32_t width, uint32_t height, uint32_t stride,
-				       macrdna_metal_backing_free_fn backing_free,
-				       void *backing_ctx,
-				       macrdna_display_blit_target_t **out)
+int macrdna_display_blit_target_create(macrdna_metal_ctx_t *ctx, void *cpu_ptr, size_t size,
+                                       uint32_t width, uint32_t height, uint32_t stride,
+                                       macrdna_metal_backing_free_fn backing_free,
+                                       void *backing_ctx, macrdna_display_blit_target_t **out)
 {
 	if (!out)
 		return -EINVAL;
@@ -314,15 +312,15 @@ int macrdna_display_blit_target_create(macrdna_metal_ctx_t *ctx,
 	auto *t = new (std::nothrow) macrdna_display_blit_target();
 	if (!t)
 		return -ENOMEM;
-	t->width     = width;
-	t->height    = height;
-	t->stride    = stride;
+	t->width = width;
+	t->height = height;
+	t->stride = stride;
 	t->user_free = backing_free;
-	t->user_ctx  = backing_ctx;
-	t->armed     = false;
+	t->user_ctx = backing_ctx;
+	t->armed = false;
 
 	int rc = macrdna_metal_buf_wrap(ctx, cpu_ptr, 0u, size, MACRDNA_METAL_FLAG_ZERO_COPY_ONLY,
-					blit_target_backing_free, t, &t->buf);
+	                                blit_target_backing_free, t, &t->buf);
 	if (rc != 0) {
 		delete t;
 		return rc;
@@ -332,13 +330,13 @@ int macrdna_display_blit_target_create(macrdna_metal_ctx_t *ctx,
 	rc = macrdna_metal_buf_get_info(t->buf, &info);
 	if (rc == 0) {
 		@autoreleasepool {
-			MTLTextureDescriptor *desc =
-				[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-												   width:width
-												  height:height
-											   mipmapped:NO];
+			MTLTextureDescriptor *desc = [MTLTextureDescriptor
+				texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+							     width:width
+							    height:height
+							 mipmapped:NO];
 			desc.storageMode = MTLStorageModeShared;
-			desc.usage       = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+			desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
 			t->tex = [(id<MTLBuffer>)info.mtl_buffer newTextureWithDescriptor:desc
 										   offset:0
 									      bytesPerRow:stride];
@@ -373,19 +371,20 @@ int macrdna_display_blit_target_destroy(macrdna_display_blit_target_t *t)
 	return 0;
 }
 
-int macrdna_display_blit_dirty_rects(macrdna_metal_ctx_t *ctx,
-				     macrdna_display_blit_target_t *t,
-				     IOSurfaceRef src,
-				     const struct macrdna_display_rect_wire *rects,
-				     uint32_t rect_count)
+int macrdna_display_blit_dirty_rects(macrdna_metal_ctx_t *ctx, macrdna_display_blit_target_t *t,
+                                     IOSurfaceRef src,
+                                     const struct macrdna_display_rect_wire *rects,
+                                     uint32_t rect_count)
 {
 	if (!ctx || !t || !src || (rect_count > 0u && !rects))
 		return -EINVAL;
 	if (IOSurfaceGetPixelFormat(src) != kPixelFormatBGRA)
 		return -EINVAL;
 
-	const uint32_t cw = std::min<uint32_t>(static_cast<uint32_t>(IOSurfaceGetWidth(src)), t->width);
-	const uint32_t ch = std::min<uint32_t>(static_cast<uint32_t>(IOSurfaceGetHeight(src)), t->height);
+	const uint32_t cw =
+		std::min<uint32_t>(static_cast<uint32_t>(IOSurfaceGetWidth(src)), t->width);
+	const uint32_t ch =
+		std::min<uint32_t>(static_cast<uint32_t>(IOSurfaceGetHeight(src)), t->height);
 	if (cw == 0u || ch == 0u)
 		return -EINVAL;
 
@@ -416,16 +415,16 @@ int macrdna_display_blit_dirty_rects(macrdna_metal_ctx_t *ctx,
 
 	int rc = 0;
 	@autoreleasepool {
-		id<MTLDevice>       dev = (id<MTLDevice>)macrdna_metal_ctx_mtl_device(ctx);
-		id<MTLCommandQueue> q   = (id<MTLCommandQueue>)macrdna_metal_ctx_mtl_queue(ctx);
+		id<MTLDevice> dev = (id<MTLDevice>)macrdna_metal_ctx_mtl_device(ctx);
+		id<MTLCommandQueue> q = (id<MTLCommandQueue>)macrdna_metal_ctx_mtl_queue(ctx);
 
-		MTLTextureDescriptor *desc =
-			[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-											   width:IOSurfaceGetWidth(src)
-											  height:IOSurfaceGetHeight(src)
-										   mipmapped:NO];
+		MTLTextureDescriptor *desc = [MTLTextureDescriptor
+			texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+						     width:IOSurfaceGetWidth(src)
+						    height:IOSurfaceGetHeight(src)
+						 mipmapped:NO];
 		desc.storageMode = MTLStorageModeShared;
-		desc.usage       = MTLTextureUsageShaderRead;
+		desc.usage = MTLTextureUsageShaderRead;
 		id<MTLTexture> src_tex = [dev newTextureWithDescriptor:desc iosurface:src plane:0];
 		if (src_tex == nil) {
 			rc = -EINVAL;
@@ -438,14 +437,15 @@ int macrdna_display_blit_dirty_rects(macrdna_metal_ctx_t *ctx,
 				for (uint32_t i = 0; i < nbox; i++) {
 					const Box &b = boxes[i];
 					[blit copyFromTexture:src_tex
-						  sourceSlice:0
-						  sourceLevel:0
-						 sourceOrigin:MTLOriginMake(b.x0, b.y0, 0)
-						   sourceSize:MTLSizeMake(b.x1 - b.x0, b.y1 - b.y0, 1)
-						    toTexture:t->tex
-					     destinationSlice:0
-					     destinationLevel:0
-					    destinationOrigin:MTLOriginMake(b.x0, b.y0, 0)];
+						      sourceSlice:0
+						      sourceLevel:0
+						     sourceOrigin:MTLOriginMake(b.x0, b.y0, 0)
+						       sourceSize:MTLSizeMake(b.x1 - b.x0,
+					                                      b.y1 - b.y0, 1)
+							toTexture:t->tex
+						 destinationSlice:0
+						 destinationLevel:0
+						destinationOrigin:MTLOriginMake(b.x0, b.y0, 0)];
 				}
 				[blit endEncoding];
 				[cb commit];
@@ -487,7 +487,8 @@ int macrdna_display_blit_dirty_rects(macrdna_metal_ctx_t *ctx,
 #include <string>
 #include <vector>
 
-namespace {
+namespace
+{
 
 constexpr uint32_t kRingSlots = 3u;
 
@@ -518,7 +519,7 @@ uint64_t now_ns()
 void sleep_ns(uint64_t ns)
 {
 	struct timespec ts;
-	ts.tv_sec  = static_cast<time_t>(ns / 1000000000ull);
+	ts.tv_sec = static_cast<time_t>(ns / 1000000000ull);
 	ts.tv_nsec = static_cast<long>(ns % 1000000000ull);
 	nanosleep(&ts, nullptr);
 }
@@ -541,58 +542,58 @@ const char *wire_err(int32_t rc, char *buf, size_t cap)
 
 struct Options {
 	const char *socket_path = nullptr;
-	std::string connector   = "auto";
-	uint32_t    poll_ms     = 250u;
+	std::string connector = "auto";
+	uint32_t poll_ms = 250u;
 };
 
 void print_usage(FILE *f)
 {
 	std::fprintf(f,
-		"Usage: macrdna-display-agent [options]\n"
-		"\n"
-		"Mirrors a CGVirtualDisplay to a macrdnad connector through DART slab\n"
-		"staging surfaces (Metal dirty-rect blit, zero-copy).\n"
-		"\n"
-		"Options:\n"
-		"  --socket PATH       Daemon Unix socket (default: $MACRDNA_SOCKET)\n"
-		"  --connector NAME    Connector to mirror to, or \"auto\" (default)\n"
-		"  --poll-ms MS        Hotplug poll interval in milliseconds (default 250)\n"
-		"  -h, --help          Show this help\n");
+	             "Usage: macrdna-display-agent [options]\n"
+	             "\n"
+	             "Mirrors a CGVirtualDisplay to a macrdnad connector through DART slab\n"
+	             "staging surfaces (Metal dirty-rect blit, zero-copy).\n"
+	             "\n"
+	             "Options:\n"
+	             "  --socket PATH       Daemon Unix socket (default: $MACRDNA_SOCKET)\n"
+	             "  --connector NAME    Connector to mirror to, or \"auto\" (default)\n"
+	             "  --poll-ms MS        Hotplug poll interval in milliseconds (default 250)\n"
+	             "  -h, --help          Show this help\n");
 }
 
 /* One staging surface of the ring. */
 struct Agent;
 
 struct Slot {
-	Agent                         *agent = nullptr;
-	struct macrdna_disp_surface    surf{};
+	Agent *agent = nullptr;
+	struct macrdna_disp_surface surf{};
 	macrdna_display_blit_target_t *blit = nullptr;
 };
 
 struct Agent {
-	Options                 opt;
-	macrdna_metal_ctx_t    *mtl = nullptr;
-	macrdna_disp_client_t  *cli = nullptr;
+	Options opt;
+	macrdna_metal_ctx_t *mtl = nullptr;
+	macrdna_disp_client_t *cli = nullptr;
 
 	/* Set by the main thread, polled by the frame queue. */
 	std::atomic<bool> active{false};
-	bool        output_on = false;
-	char        connector[MACRDNA_SCANOUT_NAME_BYTES] = {0};
-	uint32_t    width = 0, height = 0, refresh_mhz = 0;
-	uint32_t    session_epoch = 0;
+	bool output_on = false;
+	char connector[MACRDNA_SCANOUT_NAME_BYTES] = {0};
+	uint32_t width = 0, height = 0, refresh_mhz = 0;
+	uint32_t session_epoch = 0;
 
-	Slot        slots[kRingSlots];
+	Slot slots[kRingSlots];
 	struct macrdna_display_ring ring{}; /* damage each slot owes, daemon in-flight tracking */
-	bool        need_full_present = true;
-	uint64_t    presents = 0;
+	bool need_full_present = true;
+	uint64_t presents = 0;
 
-	CGVirtualDisplay        *vdisp = nil;
-	dispatch_queue_t         frame_queue = nullptr;
-	dispatch_queue_t         vd_queue = nullptr;
-	SCStream                *stream = nil;
-	id                       output = nil;
-	bool                     output_added = false;   /* addStreamOutput succeeded */
-	bool                     stream_started = false; /* startCapture was issued: stop it on teardown */
+	CGVirtualDisplay *vdisp = nil;
+	dispatch_queue_t frame_queue = nullptr;
+	dispatch_queue_t vd_queue = nullptr;
+	SCStream *stream = nil;
+	id output = nil;
+	bool output_added = false;   /* addStreamOutput succeeded */
+	bool stream_started = false; /* startCapture was issued: stop it on teardown */
 
 	/* Set by the frame queue and the main thread. */
 	std::atomic<bool> fatal{false};
@@ -620,7 +621,7 @@ void slot_backing_free(void *ctx, void * /*cpu_ptr*/, size_t /*size*/)
 
 /* SCStreamFrameInfoDirtyRects entries are CGRect dictionaries (or NSValues). */
 uint32_t parse_dirty_rects(NSArray *arr, uint32_t fw, uint32_t fh,
-			   struct macrdna_display_rect_wire *out, Box *bbox)
+                           struct macrdna_display_rect_wire *out, Box *bbox)
 {
 	struct macrdna_display_damage damage;
 	macrdna_display_damage_init(&damage);
@@ -634,8 +635,8 @@ uint32_t parse_dirty_rects(NSArray *arr, uint32_t fw, uint32_t fh,
 			ok = true;
 		}
 		Box b;
-		if (ok && macrdna_display_box_clip_f(r.origin.x, r.origin.y, r.size.width, r.size.height,
-						     fw, fh, &b))
+		if (ok && macrdna_display_box_clip_f(r.origin.x, r.origin.y, r.size.width,
+		                                     r.size.height, fw, fh, &b))
 			macrdna_display_damage_add(&damage, b);
 	}
 	if (damage.count == 0u)
@@ -690,7 +691,8 @@ bool acquire_slot(Agent *a, uint32_t *slot)
 				return false;
 			}
 			if (st.error != 0) {
-				agent_log("daemon display worker stopped (%d); rebuilding", st.error);
+				agent_log("daemon display worker stopped (%d); rebuilding",
+				          st.error);
 				a->fatal.store(true);
 				return false;
 			}
@@ -763,7 +765,7 @@ void agent_on_frame(Agent *a, IOSurfaceRef io, NSArray *dirty)
 
 	struct macrdna_display_stats_wire stats;
 	int32_t prc = macrdna_disp_client_present(a->cli, slot.surf.surface_id, present_rects,
-						  present_count, nullptr, 0u, now_ns(), &stats);
+	                                          present_count, nullptr, 0u, now_ns(), &stats);
 	if (prc != 0) {
 		char eb[96];
 		agent_log("present failed: %s", wire_err(prc, eb, sizeof(eb)));
@@ -790,7 +792,7 @@ void agent_on_frame(Agent *a, IOSurfaceRef io, NSArray *dirty)
 @end
 
 @implementation MacrdnaStreamOutput {
-	std::atomic<Agent *>               _agent;
+	std::atomic<Agent *> _agent;
 	std::shared_ptr<std::atomic<bool>> _dead;
 }
 
@@ -809,11 +811,14 @@ void agent_on_frame(Agent *a, IOSurfaceRef io, NSArray *dirty)
 	_agent.store(nullptr, std::memory_order_release);
 }
 
-- (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer ofType:(SCStreamOutputType)type
+- (void)stream:(SCStream *)stream
+	didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
+		       ofType:(SCStreamOutputType)type
 {
 	(void)stream;
 	Agent *agent = _agent.load(std::memory_order_acquire);
-	if (agent == nullptr || type != SCStreamOutputTypeScreen || !CMSampleBufferIsValid(sampleBuffer))
+	if (agent == nullptr || type != SCStreamOutputTypeScreen ||
+	    !CMSampleBufferIsValid(sampleBuffer))
 		return;
 	@autoreleasepool {
 		CFArrayRef atts = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, false);
@@ -842,19 +847,19 @@ void agent_on_frame(Agent *a, IOSurfaceRef io, NSArray *dirty)
 
 @end
 
-namespace {
+namespace
+{
 
 /* ---- connector probing ---- */
 
-bool ctrl(Agent *a, uint32_t subop, const char *connector,
-	  uint32_t w, uint32_t h, uint32_t mhz,
-	  struct macrdna_display_ctrl_resp *resp, const char *what)
+bool ctrl(Agent *a, uint32_t subop, const char *connector, uint32_t w, uint32_t h, uint32_t mhz,
+          struct macrdna_display_ctrl_resp *resp, const char *what)
 {
 	struct macrdna_display_ctrl_req req;
 	std::memset(&req, 0, sizeof(req));
-	req.subop       = subop;
-	req.width       = w;
-	req.height      = h;
+	req.subop = subop;
+	req.width = w;
+	req.height = h;
 	req.refresh_mhz = mhz;
 	if (connector)
 		std::snprintf(req.connector, sizeof(req.connector), "%s", connector);
@@ -867,8 +872,8 @@ bool ctrl(Agent *a, uint32_t subop, const char *connector,
 	return true;
 }
 
-const macrdna_display_connector_wire *
-pick_connector(const struct macrdna_display_report_wire &r, const std::string &want)
+const macrdna_display_connector_wire *pick_connector(const struct macrdna_display_report_wire &r,
+                                                     const std::string &want)
 {
 	const uint32_t n = std::min<uint32_t>(r.connectors, MACRDNA_DISPLAY_CONNECTORS_MAX);
 	const bool any = want.empty() || want == "auto";
@@ -904,12 +909,12 @@ bool mirror_output_intact(const struct macrdna_display_report_wire &r, const Age
  * keeps the content only while somebody is still waiting for it.
  */
 struct ShareableRequest {
-	std::mutex           lock;
+	std::mutex lock;
 	dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-	bool                 abandoned = false; /* the waiter timed out */
-	bool                 delivered = false;
-	SCShareableContent  *content   = nil;   /* retained while held here */
-	std::string          error;             /* why no content arrived */
+	bool abandoned = false; /* the waiter timed out */
+	bool delivered = false;
+	SCShareableContent *content = nil; /* retained while held here */
+	std::string error;                 /* why no content arrived */
 
 	~ShareableRequest()
 	{
@@ -922,19 +927,21 @@ SCDisplay *wait_for_scdisplay(CGDirectDisplayID did)
 {
 	for (int attempt = 0; attempt < 50 && !g_stop; attempt++) {
 		auto req = std::make_shared<ShareableRequest>();
-		[SCShareableContent getShareableContentWithCompletionHandler:^(SCShareableContent *c, NSError *e) {
-			std::lock_guard<std::mutex> hold(req->lock);
-			if (req->abandoned)
-				return; /* nobody is waiting any more: keep nothing */
-			req->content = [c retain];
-			if (c == nil) {
-				const char *msg = e ? [[e localizedDescription] UTF8String] : nullptr;
-				req->error = msg ? msg : "unknown error";
-			}
-			req->delivered = true;
-			dispatch_semaphore_signal(req->sem);
+		[SCShareableContent getShareableContentWithCompletionHandler:^(
+					    SCShareableContent *c, NSError *e) {
+		  std::lock_guard<std::mutex> hold(req->lock);
+		  if (req->abandoned)
+			  return; /* nobody is waiting any more: keep nothing */
+		  req->content = [c retain];
+		  if (c == nil) {
+			  const char *msg = e ? [[e localizedDescription] UTF8String] : nullptr;
+			  req->error = msg ? msg : "unknown error";
+		  }
+		  req->delivered = true;
+		  dispatch_semaphore_signal(req->sem);
 		}];
-		(void)dispatch_semaphore_wait(req->sem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+		(void)dispatch_semaphore_wait(req->sem,
+		                              dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
 
 		SCShareableContent *content = nil;
 		std::string error;
@@ -943,10 +950,11 @@ SCDisplay *wait_for_scdisplay(CGDirectDisplayID did)
 			std::lock_guard<std::mutex> hold(req->lock);
 			delivered = req->delivered;
 			if (!delivered)
-				req->abandoned = true; /* a late handler must not retain the content */
-			content      = req->content;
+				req->abandoned =
+					true; /* a late handler must not retain the content */
+			content = req->content;
 			req->content = nil; /* ownership moves to this frame */
-			error        = req->error;
+			error = req->error;
 		}
 		if (!delivered) {
 			agent_log("shareable content request timed out");
@@ -954,8 +962,9 @@ SCDisplay *wait_for_scdisplay(CGDirectDisplayID did)
 		}
 		if (content == nil) {
 			/* Typically missing Screen Recording permission: asking again will not change the answer. */
-			agent_log("shareable content unavailable: %s (grant Screen Recording permission)",
-				  error.c_str());
+			agent_log("shareable content unavailable: %s (grant Screen Recording "
+			          "permission)",
+			          error.c_str());
 			return nil;
 		}
 		SCDisplay *found = nil;
@@ -973,8 +982,9 @@ SCDisplay *wait_for_scdisplay(CGDirectDisplayID did)
 	return nil;
 }
 
-bool create_virtual_display(Agent *a, const struct macrdna_display_modes_wire &modes, const char *name,
-			    uint32_t width_mm, uint32_t height_mm, uint32_t connector_id)
+bool create_virtual_display(Agent *a, const struct macrdna_display_modes_wire &modes,
+                            const char *name, uint32_t width_mm, uint32_t height_mm,
+                            uint32_t connector_id)
 {
 	Class dcls = NSClassFromString(@"CGVirtualDisplayDescriptor");
 	Class mcls = NSClassFromString(@"CGVirtualDisplayMode");
@@ -986,7 +996,10 @@ bool create_virtual_display(Agent *a, const struct macrdna_display_modes_wire &m
 	}
 
 	/* The lit mode first so the virtual display comes up at the scanout size. */
-	struct M { uint32_t w, h; double hz; };
+	struct M {
+		uint32_t w, h;
+		double hz;
+	};
 	std::vector<M> list;
 	list.push_back(M{a->width, a->height, a->refresh_mhz / 1000.0});
 	const uint32_t n = std::min<uint32_t>(modes.count, MACRDNA_DISPLAY_MODES_MAX);
@@ -1010,31 +1023,32 @@ bool create_virtual_display(Agent *a, const struct macrdna_display_modes_wire &m
 	}
 
 	if (width_mm == 0u || height_mm == 0u) {
-		width_mm  = static_cast<uint32_t>(a->width * 25.4 / 96.0);
+		width_mm = static_cast<uint32_t>(a->width * 25.4 / 96.0);
 		height_mm = static_cast<uint32_t>(a->height * 25.4 / 96.0);
 	}
 
-	a->vd_queue = dispatch_queue_create("macrdna.display-agent.vdisplay", DISPATCH_QUEUE_SERIAL);
+	a->vd_queue =
+		dispatch_queue_create("macrdna.display-agent.vdisplay", DISPATCH_QUEUE_SERIAL);
 	NSString *ns_name = [NSString stringWithUTF8String:name];
 	if (ns_name == nil) /* a monitor name that is not valid UTF-8 */
 		ns_name = [NSString stringWithFormat:@"macrdna %s", a->connector];
 	std::shared_ptr<std::atomic<bool>> dead = a->session_dead;
 	CGVirtualDisplayDescriptor *d = [[dcls alloc] init];
-	d.name              = ns_name;
-	d.vendorID          = 0x4D52u;
-	d.productID         = 0x0001u;
-	d.serialNum         = connector_id;
+	d.name = ns_name;
+	d.vendorID = 0x4D52u;
+	d.productID = 0x0001u;
+	d.serialNum = connector_id;
 	d.sizeInMillimeters = CGSizeMake(width_mm, height_mm);
-	d.maxPixelsWide     = max_w;
-	d.maxPixelsHigh     = max_h;
-	d.redPrimary        = CGPointMake(0.640, 0.330);
-	d.greenPrimary      = CGPointMake(0.300, 0.600);
-	d.bluePrimary       = CGPointMake(0.150, 0.060);
-	d.whitePoint        = CGPointMake(0.3127, 0.3290);
-	d.queue             = a->vd_queue;
+	d.maxPixelsWide = max_w;
+	d.maxPixelsHigh = max_h;
+	d.redPrimary = CGPointMake(0.640, 0.330);
+	d.greenPrimary = CGPointMake(0.300, 0.600);
+	d.bluePrimary = CGPointMake(0.150, 0.060);
+	d.whitePoint = CGPointMake(0.3127, 0.3290);
+	d.queue = a->vd_queue;
 	d.terminationHandler = ^(id, id) {
-		agent_log("virtual display terminated");
-		dead->store(true, std::memory_order_release);
+	  agent_log("virtual display terminated");
+	  dead->store(true, std::memory_order_release);
 	};
 
 	CGVirtualDisplay *vd = [[vcls alloc] initWithDescriptor:d];
@@ -1046,13 +1060,15 @@ bool create_virtual_display(Agent *a, const struct macrdna_display_modes_wire &m
 
 	NSMutableArray *marr = [NSMutableArray arrayWithCapacity:list.size()];
 	for (const M &e : list) {
-		CGVirtualDisplayMode *m = [[mcls alloc] initWithWidth:e.w height:e.h refreshRate:e.hz];
+		CGVirtualDisplayMode *m = [[mcls alloc] initWithWidth:e.w
+							       height:e.h
+							  refreshRate:e.hz];
 		[marr addObject:m];
 		[m release];
 	}
 	CGVirtualDisplaySettings *s = [[scls alloc] init];
-	s.modes           = marr;
-	s.hiDPI           = 0;
+	s.modes = marr;
+	s.hiDPI = 0;
 	s.refreshDeadline = 0.004;
 	const BOOL applied = [vd applySettings:s];
 	[s release];
@@ -1062,8 +1078,8 @@ bool create_virtual_display(Agent *a, const struct macrdna_display_modes_wire &m
 		return false;
 	}
 	a->vdisp = vd;
-	agent_log("virtual display %u created (%ux%u@%.3fHz, %ux%u mm)", vd.displayID, a->width, a->height,
-	     a->refresh_mhz / 1000.0, width_mm, height_mm);
+	agent_log("virtual display %u created (%ux%u@%.3fHz, %ux%u mm)", vd.displayID, a->width,
+	          a->height, a->refresh_mhz / 1000.0, width_mm, height_mm);
 	return true;
 }
 
@@ -1077,24 +1093,27 @@ bool start_capture(Agent *a)
 
 	SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:sd excludingWindows:@[]];
 	SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
-	cfg.width                = a->width;
-	cfg.height               = a->height;
-	cfg.pixelFormat          = kCVPixelFormatType_32BGRA;
-	cfg.queueDepth           = kRingSlots;
-	cfg.showsCursor          = YES;
-	cfg.scalesToFit          = NO;
-	cfg.colorSpaceName       = kCGColorSpaceSRGB;
+	cfg.width = a->width;
+	cfg.height = a->height;
+	cfg.pixelFormat = kCVPixelFormatType_32BGRA;
+	cfg.queueDepth = kRingSlots;
+	cfg.showsCursor = YES;
+	cfg.scalesToFit = NO;
+	cfg.colorSpaceName = kCGColorSpaceSRGB;
 	cfg.minimumFrameInterval = CMTimeMake(1000, static_cast<int32_t>(a->refresh_mhz));
 
-	a->frame_queue = dispatch_queue_create("macrdna.display-agent.frames", DISPATCH_QUEUE_SERIAL);
+	a->frame_queue =
+		dispatch_queue_create("macrdna.display-agent.frames", DISPATCH_QUEUE_SERIAL);
 	a->output = [[MacrdnaStreamOutput alloc] initWithAgent:a dead:a->session_dead];
 	a->stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:a->output];
 	[filter release];
 	[cfg release];
 
 	NSError *err = nil;
-	if (![a->stream addStreamOutput:a->output type:SCStreamOutputTypeScreen
-		     sampleHandlerQueue:a->frame_queue error:&err]) {
+	if (![a->stream addStreamOutput:a->output
+				   type:SCStreamOutputTypeScreen
+		     sampleHandlerQueue:a->frame_queue
+				  error:&err]) {
 		agent_log("addStreamOutput failed: %s", [[err localizedDescription] UTF8String]);
 		return false;
 	}
@@ -1102,14 +1121,16 @@ bool start_capture(Agent *a)
 
 	__block bool ok = false;
 	dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-	a->stream_started = true; /* a start is in flight: teardown stops it even if it never reports back */
+	a->stream_started =
+		true; /* a start is in flight: teardown stops it even if it never reports back */
 	[a->stream startCaptureWithCompletionHandler:^(NSError *e) {
-		if (e)
-			agent_log("startCapture failed: %s", [[e localizedDescription] UTF8String]);
-		ok = (e == nil);
-		dispatch_semaphore_signal(sem);
+	  if (e)
+		  agent_log("startCapture failed: %s", [[e localizedDescription] UTF8String]);
+	  ok = (e == nil);
+	  dispatch_semaphore_signal(sem);
 	}];
-	const long timed_out = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
+	const long timed_out =
+		dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
 	dispatch_release(sem);
 	if (timed_out) {
 		agent_log("startCapture timed out");
@@ -1132,15 +1153,18 @@ void session_teardown(Agent *a)
 			if (a->stream_started) {
 				dispatch_semaphore_t sem = dispatch_semaphore_create(0);
 				[a->stream stopCaptureWithCompletionHandler:^(NSError *) {
-					dispatch_semaphore_signal(sem);
+				  dispatch_semaphore_signal(sem);
 				}];
-				(void)dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC));
+				(void)dispatch_semaphore_wait(
+					sem, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC));
 				dispatch_release(sem);
 				a->stream_started = false;
 			}
 			if (a->output_added) {
 				NSError *err = nil;
-				[a->stream removeStreamOutput:a->output type:SCStreamOutputTypeScreen error:&err];
+				[a->stream removeStreamOutput:a->output
+							 type:SCStreamOutputTypeScreen
+							error:&err];
 				a->output_added = false;
 			}
 			[a->stream release];
@@ -1215,7 +1239,7 @@ bool session_build(Agent *a, const struct macrdna_display_report_wire &status)
 		if (mon[0] != '\0')
 			name = mon;
 		if (width_mm == 0u || height_mm == 0u) {
-			width_mm  = resp.u.monitor.width_mm;
+			width_mm = resp.u.monitor.width_mm;
 			height_mm = resp.u.monitor.height_mm;
 		}
 	}
@@ -1225,32 +1249,35 @@ bool session_build(Agent *a, const struct macrdna_display_report_wire &status)
 	a->output_on = true;
 	const auto &rep = resp.u.report;
 	const macrdna_display_connector_wire *lit = nullptr;
-	for (uint32_t i = 0; i < std::min<uint32_t>(rep.connectors, MACRDNA_DISPLAY_CONNECTORS_MAX); i++)
+	for (uint32_t i = 0; i < std::min<uint32_t>(rep.connectors, MACRDNA_DISPLAY_CONNECTORS_MAX);
+	     i++)
 		if (std::strncmp(rep.connector[i].name, a->connector, sizeof(a->connector)) == 0)
 			lit = &rep.connector[i];
 	if (!lit || !lit->lit || lit->lit_width == 0u || lit->lit_height == 0u) {
 		agent_log("connector %s did not light", a->connector);
 		return false;
 	}
-	a->width         = lit->lit_width;
-	a->height        = lit->lit_height;
-	a->refresh_mhz   = macrdna_display_resolve_refresh_mhz(lit->lit_refresh, &modes, a->width, a->height);
+	a->width = lit->lit_width;
+	a->height = lit->lit_height;
+	a->refresh_mhz =
+		macrdna_display_resolve_refresh_mhz(lit->lit_refresh, &modes, a->width, a->height);
 	a->session_epoch = rep.hotplug_epoch;
 	agent_log("connector %s lit at %ux%u@%.3fHz", a->connector, a->width, a->height,
-	     a->refresh_mhz / 1000.0);
+	          a->refresh_mhz / 1000.0);
 
 	macrdna_display_ring_init(&a->ring, kRingSlots);
 	for (Slot &s : a->slots) {
 		s.agent = a;
-		int32_t rc = macrdna_disp_client_surface_alloc(a->cli, a->width, a->height, &s.surf);
+		int32_t rc =
+			macrdna_disp_client_surface_alloc(a->cli, a->width, a->height, &s.surf);
 		if (rc != 0) {
 			char eb[96];
 			agent_log("surface alloc failed: %s", wire_err(rc, eb, sizeof(eb)));
 			return false;
 		}
-		int mrc = macrdna_display_blit_target_create(a->mtl, s.surf.cpu_ptr, (size_t)s.surf.size,
-							     s.surf.width, s.surf.height, s.surf.stride,
-							     slot_backing_free, &s, &s.blit);
+		int mrc = macrdna_display_blit_target_create(
+			a->mtl, s.surf.cpu_ptr, (size_t)s.surf.size, s.surf.width, s.surf.height,
+			s.surf.stride, slot_backing_free, &s, &s.blit);
 		if (mrc != 0) {
 			agent_log("zero-copy Metal wrap failed (%d)", mrc);
 			return false;
@@ -1274,7 +1301,8 @@ bool parse_args(int argc, char **argv, Options *o, bool *help)
 		const char *arg = argv[i];
 		auto need = [&](const char *flag) -> const char * {
 			if (i + 1 >= argc) {
-				std::fprintf(stderr, "macrdna-display-agent: %s requires a value\n", flag);
+				std::fprintf(stderr, "macrdna-display-agent: %s requires a value\n",
+				             flag);
 				return nullptr;
 			}
 			return argv[++i];
@@ -1291,7 +1319,8 @@ bool parse_args(int argc, char **argv, Options *o, bool *help)
 				return false;
 			o->connector = v;
 			if (o->connector.size() >= MACRDNA_SCANOUT_NAME_BYTES) {
-				std::fprintf(stderr, "macrdna-display-agent: connector name too long\n");
+				std::fprintf(stderr,
+				             "macrdna-display-agent: connector name too long\n");
 				return false;
 			}
 		} else if (!std::strcmp(arg, "--poll-ms")) {
@@ -1302,7 +1331,8 @@ bool parse_args(int argc, char **argv, Options *o, bool *help)
 			errno = 0;
 			unsigned long ms = std::strtoul(v, &end, 10);
 			if (errno != 0 || end == v || *end != '\0' || ms == 0ul || ms > 60000ul) {
-				std::fprintf(stderr, "macrdna-display-agent: invalid --poll-ms '%s'\n", v);
+				std::fprintf(stderr,
+				             "macrdna-display-agent: invalid --poll-ms '%s'\n", v);
 				return false;
 			}
 			o->poll_ms = static_cast<uint32_t>(ms);
@@ -1325,7 +1355,7 @@ void interruptible_sleep_ms(uint32_t ms)
 		const uint64_t left = deadline - t;
 		struct timespec ts;
 		const uint64_t slice = std::min<uint64_t>(left, 50ull * 1000000ull);
-		ts.tv_sec  = static_cast<time_t>(slice / 1000000000ull);
+		ts.tv_sec = static_cast<time_t>(slice / 1000000000ull);
 		ts.tv_nsec = static_cast<long>(slice % 1000000000ull);
 		nanosleep(&ts, nullptr);
 	}
@@ -1376,19 +1406,23 @@ int main(int argc, char **argv)
 					a->cli = nullptr;
 				}
 				if (!a->cli) {
-					int32_t rc = macrdna_disp_client_open(opt.socket_path, &a->cli);
+					int32_t rc =
+						macrdna_disp_client_open(opt.socket_path, &a->cli);
 					if (rc != 0) {
 						a->cli = nullptr;
 						char eb[96];
-						agent_log("cannot connect to macrdnad: %s", wire_err(rc, eb, sizeof(eb)));
-						interruptible_sleep_ms(std::max<uint32_t>(opt.poll_ms, 1000u));
+						agent_log("cannot connect to macrdnad: %s",
+						          wire_err(rc, eb, sizeof(eb)));
+						interruptible_sleep_ms(
+							std::max<uint32_t>(opt.poll_ms, 1000u));
 						continue;
 					}
 				}
 
 				struct macrdna_display_ctrl_resp resp;
 				if (!ctrl(a, MACRDNA_DISP_STATUS, "", 0, 0, 0, &resp, "status")) {
-					interruptible_sleep_ms(std::max<uint32_t>(opt.poll_ms, 1000u));
+					interruptible_sleep_ms(
+						std::max<uint32_t>(opt.poll_ms, 1000u));
 					continue;
 				}
 				const uint32_t epoch = resp.u.report.hotplug_epoch;
@@ -1398,20 +1432,24 @@ int main(int argc, char **argv)
 						agent_log("hotplug or capture change; rebuilding");
 						changed = true;
 					} else if (!mirror_output_intact(resp.u.report, a)) {
-						agent_log("connector %s is no longer lit at %ux%u; rebuilding",
-							  a->connector, a->width, a->height);
+						agent_log("connector %s is no longer lit at %ux%u; "
+						          "rebuilding",
+						          a->connector, a->width, a->height);
 						changed = true;
 					}
 				}
 				if (changed)
 					session_teardown(a);
-				if (!a->active.load(std::memory_order_acquire) && now_ns() >= next_attempt_ns &&
+				if (!a->active.load(std::memory_order_acquire) &&
+				    now_ns() >= next_attempt_ns &&
 				    pick_connector(resp.u.report, opt.connector)) {
 					if (session_build(a, resp.u.report)) {
 						retry_ms = kRetryMinMs;
 					} else {
 						session_teardown(a);
-						next_attempt_ns = now_ns() + static_cast<uint64_t>(retry_ms) * 1000000ull;
+						next_attempt_ns =
+							now_ns() + static_cast<uint64_t>(retry_ms) *
+									   1000000ull;
 						retry_ms = std::min(retry_ms * 2u, kRetryMaxMs);
 					}
 				}

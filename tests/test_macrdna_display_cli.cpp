@@ -35,7 +35,8 @@ static bool contains(const std::string &hay, const std::string &needle)
 static size_t count_of(const std::string &hay, const std::string &needle)
 {
 	size_t n = 0u;
-	for (size_t at = hay.find(needle); at != std::string::npos; at = hay.find(needle, at + needle.size()))
+	for (size_t at = hay.find(needle); at != std::string::npos;
+	     at = hay.find(needle, at + needle.size()))
 		++n;
 	return n;
 }
@@ -99,9 +100,9 @@ static void test_mode_spec_parsing()
 
 	/* strtod accepts every one of these; the syntax is digits with at most one '.'. */
 	static const char *const bad_hz[] = {
-		"1920x1080@ 60",      "1920x1080@60 ",   "1920x1080@+60",   "1920x1080@-60",
-		"1920x1080@6e1",      "1920x1080@0x3C",  "1920x1080@0x1.ep5", "1920x1080@1.2.3",
-		"1920x1080@.",        "1920x1080@inf",   "1920x1080@nan",   "1920x1080@60Hz",
+		"1920x1080@ 60", "1920x1080@60 ",  "1920x1080@+60",     "1920x1080@-60",
+		"1920x1080@6e1", "1920x1080@0x3C", "1920x1080@0x1.ep5", "1920x1080@1.2.3",
+		"1920x1080@.",   "1920x1080@inf",  "1920x1080@nan",     "1920x1080@60Hz",
 	};
 	for (const char *spec : bad_hz) {
 		w = h = hz = 0xdeadu;
@@ -113,14 +114,17 @@ static void test_mode_spec_parsing()
 
 	/* An embedded NUL must not truncate the number: "60\0" "5" is not 60 Hz. */
 	{
-		const std::string with_nul("1920x1080@60\0" "5", 14u);
+		const std::string with_nul("1920x1080@60\0"
+		                           "5",
+		                           14u);
 		w = h = hz = 0xdeadu;
 		assert(parse_display_mode_spec(with_nul, &w, &h, &hz, err) == -EINVAL);
 		assert(w == 0xdeadu && h == 0xdeadu && hz == 0xdeadu);
 	}
 
 	/* Digit strings far beyond double range overflow strtod and are rejected. */
-	assert(parse_display_mode_spec("1920x1080@" + std::string(400, '9'), &w, &h, &hz, err) != 0);
+	assert(parse_display_mode_spec("1920x1080@" + std::string(400, '9'), &w, &h, &hz, err) !=
+	       0);
 
 	std::printf("[PASS] mode_spec_parsing\n");
 }
@@ -137,12 +141,13 @@ static void test_cli_arg_parsing()
 	assert(p.action == DisplayCliParsed::Action::Probe && p.json_out);
 
 	assert(parse_display_cli_args({"modes", "DP-1"}, p, err) == 0);
-	assert(p.action == DisplayCliParsed::Action::Modes && std::strcmp(p.req.connector, "DP-1") == 0);
+	assert(p.action == DisplayCliParsed::Action::Modes &&
+	       std::strcmp(p.req.connector, "DP-1") == 0);
 
 	assert(parse_display_cli_args({"on", "auto", "2560x1440@120"}, p, err) == 0);
 	assert(p.action == DisplayCliParsed::Action::On &&
-	       std::strcmp(p.req.connector, "auto") == 0 &&
-	       p.req.width == 2560u && p.req.height == 1440u && p.req.refresh_mhz == 120000u);
+	       std::strcmp(p.req.connector, "auto") == 0 && p.req.width == 2560u &&
+	       p.req.height == 1440u && p.req.refresh_mhz == 120000u);
 
 	assert(parse_display_cli_args({"pattern", "DP-1", "gradient"}, p, err) == 0);
 	assert(p.action == DisplayCliParsed::Action::Pattern && p.req.pattern == 2u);
@@ -151,7 +156,8 @@ static void test_cli_arg_parsing()
 	assert(parse_display_cli_args({"unknown-sub"}, p, err) != 0);
 	assert(parse_display_cli_args({"--socket"}, p, err) != 0);
 
-	assert(parse_display_cli_args({"probe", "-h"}, p, err) == 0 && p.action == DisplayCliParsed::Action::Help);
+	assert(parse_display_cli_args({"probe", "-h"}, p, err) == 0 &&
+	       p.action == DisplayCliParsed::Action::Help);
 
 	/* `on` with a lone argument: a leading digit means a mode, anything else is a connector. */
 	assert(parse_display_cli_args({"on"}, p, err) == 0);
@@ -183,7 +189,8 @@ static void test_cli_arg_parsing()
 
 	/* `pattern` with a lone argument: a pattern name selects the pattern, anything else is a connector. */
 	assert(parse_display_cli_args({"pattern"}, p, err) == 0);
-	assert(p.action == DisplayCliParsed::Action::Pattern && p.req.subop == MACRDNA_DISP_SHOW_PATTERN);
+	assert(p.action == DisplayCliParsed::Action::Pattern &&
+	       p.req.subop == MACRDNA_DISP_SHOW_PATTERN);
 	assert(std::strcmp(p.req.connector, "auto") == 0 && p.req.pattern == 0u);
 
 	assert(parse_display_cli_args({"pattern", "bars"}, p, err) == 0);
@@ -247,7 +254,8 @@ static void test_formatting()
 	resp.u.report.crtcs = 4;
 	resp.u.report.connectors = 1;
 	resp.u.report.hotplug_epoch = 3;
-	std::snprintf(resp.u.report.connector[0].name, sizeof(resp.u.report.connector[0].name), "DP-1");
+	std::snprintf(resp.u.report.connector[0].name, sizeof(resp.u.report.connector[0].name),
+	              "DP-1");
 	resp.u.report.connector[0].id = 100;
 	resp.u.report.connector[0].status = 1;
 	resp.u.report.connector[0].preferred_width = 3840;
@@ -270,8 +278,9 @@ static void test_formatting()
 	/* A name stops at its first NUL; bytes after it are not part of the name. */
 	std::memcpy(resp.u.report.connector[0].name, "DP-1\0junk", 9u);
 	assert(contains(format_display_resp_human(resp), "  DP-1 (id=100)"));
-	assert(field(field(parse_json(format_display_resp_json(resp)), "connectors").as_array()[0], "name")
-		       .as_string() == "DP-1");
+	assert(field(field(parse_json(format_display_resp_json(resp)), "connectors").as_array()[0],
+	             "name")
+	               .as_string() == "DP-1");
 
 	/* A corrupt connector count never indexes past the connector table. */
 	resp.u.report.connectors = 99;
@@ -288,34 +297,38 @@ static void test_formatting()
 	resp.u.modes.total = 5;
 	resp.u.modes.width_mm = 700;
 	resp.u.modes.height_mm = 390;
-	resp.u.modes.mode[0] = { 3840, 2160, 60000, 0, MACRDNA_DISPLAY_MODE_PREFERRED };
-	resp.u.modes.mode[1] = { 2560, 1440, 143998, 0, 0 };
-	resp.u.modes.mode[2] = { 1920, 1080, 59940, 0, MACRDNA_DISPLAY_MODE_INTERLACE };
+	resp.u.modes.mode[0] = {3840, 2160, 60000, 0, MACRDNA_DISPLAY_MODE_PREFERRED};
+	resp.u.modes.mode[1] = {2560, 1440, 143998, 0, 0};
+	resp.u.modes.mode[2] = {1920, 1080, 59940, 0, MACRDNA_DISPLAY_MODE_INTERLACE};
 
-	assert(format_display_resp_human(resp) ==
-	       "Modes (3/5, status=connected, size=700x390mm):\n"
-	       "  3840x2160 @ 60.000 Hz [preferred]\n"
-	       "  2560x1440 @ 143.998 Hz\n"
-	       "  1920x1080 @ 59.940 Hz [interlace]\n");
+	assert(format_display_resp_human(resp) == "Modes (3/5, status=connected, size=700x390mm):\n"
+	                                          "  3840x2160 @ 60.000 Hz [preferred]\n"
+	                                          "  2560x1440 @ 143.998 Hz\n"
+	                                          "  1920x1080 @ 59.940 Hz [interlace]\n");
 	{
 		const JsonValue j = parse_json(format_display_resp_json(resp));
 		assert(field(j, "subop").as_int() == MACRDNA_DISP_MODES);
 		assert(field(j, "status").as_string() == "connected");
 		assert(field(j, "total").as_int() == 5);
-		assert(field(j, "width_mm").as_int() == 700 && field(j, "height_mm").as_int() == 390);
+		assert(field(j, "width_mm").as_int() == 700 &&
+		       field(j, "height_mm").as_int() == 390);
 		const JsonValue::Array &modes = field(j, "modes").as_array();
 		assert(modes.size() == 3u);
-		assert(field(modes[0], "width").as_int() == 3840 && field(modes[0], "height").as_int() == 2160);
-		assert(field(modes[0], "refresh_mhz").as_int() == 60000 && field(modes[0], "preferred").as_bool());
-		assert(field(modes[1], "refresh_mhz").as_int() == 143998 && !field(modes[1], "preferred").as_bool());
+		assert(field(modes[0], "width").as_int() == 3840 &&
+		       field(modes[0], "height").as_int() == 2160);
+		assert(field(modes[0], "refresh_mhz").as_int() == 60000 &&
+		       field(modes[0], "preferred").as_bool());
+		assert(field(modes[1], "refresh_mhz").as_int() == 143998 &&
+		       !field(modes[1], "preferred").as_bool());
 		assert(!field(modes[2], "preferred").as_bool());
 	}
 
 	/* A corrupt mode count never indexes past the mode table. */
 	resp.u.modes.count = 1000;
 	for (uint32_t i = 0; i < MACRDNA_DISPLAY_MODES_MAX; ++i)
-		resp.u.modes.mode[i] = { 1920, 1080, 60000, 0, 0 };
-	assert(count_of(format_display_resp_human(resp), " @ 60.000 Hz") == MACRDNA_DISPLAY_MODES_MAX);
+		resp.u.modes.mode[i] = {1920, 1080, 60000, 0, 0};
+	assert(count_of(format_display_resp_human(resp), " @ 60.000 Hz") ==
+	       MACRDNA_DISPLAY_MODES_MAX);
 	assert(field(parse_json(format_display_resp_json(resp)), "modes").as_array().size() ==
 	       MACRDNA_DISPLAY_MODES_MAX);
 
@@ -334,7 +347,8 @@ static void test_formatting()
 		assert(field(j, "subop").as_int() == MACRDNA_DISP_MONITOR);
 		assert(field(j, "name").as_string() == "TEST4K");
 		assert(field(j, "status").as_string() == "connected");
-		assert(field(j, "width_mm").as_int() == 700 && field(j, "height_mm").as_int() == 390);
+		assert(field(j, "width_mm").as_int() == 700 &&
+		       field(j, "height_mm").as_int() == 390);
 	}
 
 	/* STATS */
@@ -347,12 +361,15 @@ static void test_formatting()
 	resp.u.stats.error = -5;
 
 	assert(format_display_resp_human(resp) ==
-	       "Display stats: frames_received=42 frames_flipped=41 frames_replaced=1 bytes=33177600 error=-5\n");
+	       "Display stats: frames_received=42 frames_flipped=41 frames_replaced=1 "
+	       "bytes=33177600 error=-5\n");
 	{
 		const JsonValue j = parse_json(format_display_resp_json(resp));
 		assert(field(j, "subop").as_int() == MACRDNA_DISP_STATS);
-		assert(field(j, "frames_received").as_int() == 42 && field(j, "frames_flipped").as_int() == 41);
-		assert(field(j, "frames_replaced").as_int() == 1 && field(j, "bytes").as_int() == 33177600);
+		assert(field(j, "frames_received").as_int() == 42 &&
+		       field(j, "frames_flipped").as_int() == 41);
+		assert(field(j, "frames_replaced").as_int() == 1 &&
+		       field(j, "bytes").as_int() == 33177600);
 		assert(field(j, "error").as_int() == -5);
 	}
 
@@ -382,11 +399,13 @@ static void test_unterminated_wire_strings()
 	resp->u.report.connectors = MACRDNA_DISPLAY_CONNECTORS_MAX;
 
 	std::string human = format_display_resp_human(*resp);
-	assert(count_of(human, "  " + std::string(32, 'A') + " (id=") == MACRDNA_DISPLAY_CONNECTORS_MAX);
+	assert(count_of(human, "  " + std::string(32, 'A') + " (id=") ==
+	       MACRDNA_DISPLAY_CONNECTORS_MAX);
 	assert(longest_run(human, 'A') == 32u);
 
 	std::string js = format_display_resp_json(*resp);
-	assert(count_of(js, "\"name\":\"" + std::string(32, 'A') + "\"") == MACRDNA_DISPLAY_CONNECTORS_MAX);
+	assert(count_of(js, "\"name\":\"" + std::string(32, 'A') + "\"") ==
+	       MACRDNA_DISPLAY_CONNECTORS_MAX);
 	assert(longest_run(js, 'A') == 32u);
 
 	/* Monitor name (14-byte array followed by padding that is also non-NUL). */
@@ -411,19 +430,19 @@ static void test_unterminated_wire_strings()
 
 /* What the fake daemon observed, as seen by both the wire handler and its hardware ops. */
 struct Seen {
-	uint32_t                        requests = 0u;
+	uint32_t requests = 0u;
 	struct macrdna_display_ctrl_req last_req{};
-	uint32_t                        on_calls = 0u, on_w = 0u, on_h = 0u, on_hz = 0u;
-	char                            on_conn[MACRDNA_SCANOUT_NAME_BYTES] = {};
-	uint32_t                        off_calls = 0u;
-	uint32_t                        pattern_calls = 0u, pattern = 0xffu;
-	char                            pattern_conn[MACRDNA_SCANOUT_NAME_BYTES] = {};
+	uint32_t on_calls = 0u, on_w = 0u, on_h = 0u, on_hz = 0u;
+	char on_conn[MACRDNA_SCANOUT_NAME_BYTES] = {};
+	uint32_t off_calls = 0u;
+	uint32_t pattern_calls = 0u, pattern = 0xffu;
+	char pattern_conn[MACRDNA_SCANOUT_NAME_BYTES] = {};
 };
 
 struct FakeHw {
 	std::mutex mu;
-	bool       unterminated_names = false;
-	Seen       seen;
+	bool unterminated_names = false;
+	Seen seen;
 };
 
 static void fill_report(FakeHw *hw, struct macrdna_display_report_wire *out)
@@ -474,9 +493,9 @@ static int fake_modes(void *ctx, const char *connector, struct macrdna_display_m
 	out->total = 3u;
 	out->width_mm = 700u;
 	out->height_mm = 390u;
-	out->mode[0] = { 3840, 2160, 60000, 594000, MACRDNA_DISPLAY_MODE_PREFERRED };
-	out->mode[1] = { 2560, 1440, 143998, 0, 0 };
-	out->mode[2] = { 1920, 1080, 59940, 0, MACRDNA_DISPLAY_MODE_INTERLACE };
+	out->mode[0] = {3840, 2160, 60000, 594000, MACRDNA_DISPLAY_MODE_PREFERRED};
+	out->mode[1] = {2560, 1440, 143998, 0, 0};
+	out->mode[2] = {1920, 1080, 59940, 0, MACRDNA_DISPLAY_MODE_INTERLACE};
 	return 0;
 }
 
@@ -502,8 +521,8 @@ static int fake_monitor(void *ctx, const char *connector, struct macrdna_display
 	return 0;
 }
 
-static int fake_output_on(void *ctx, const char *connector, uint32_t w, uint32_t h,
-			  uint32_t hz, struct macrdna_display_report_wire *out)
+static int fake_output_on(void *ctx, const char *connector, uint32_t w, uint32_t h, uint32_t hz,
+                          struct macrdna_display_report_wire *out)
 {
 	auto *hw = static_cast<FakeHw *>(ctx);
 	{
@@ -512,7 +531,8 @@ static int fake_output_on(void *ctx, const char *connector, uint32_t w, uint32_t
 		hw->seen.on_w = w;
 		hw->seen.on_h = h;
 		hw->seen.on_hz = hz;
-		std::snprintf(hw->seen.on_conn, sizeof(hw->seen.on_conn), "%s", connector ? connector : "");
+		std::snprintf(hw->seen.on_conn, sizeof(hw->seen.on_conn), "%s",
+		              connector ? connector : "");
 	}
 	fill_report(hw, out);
 	out->showing = 1u;
@@ -537,7 +557,7 @@ static int fake_output_off(void *ctx, struct macrdna_display_report_wire *out)
 }
 
 static int fake_show_pattern(void *ctx, const char *connector, uint32_t pattern,
-			     struct macrdna_display_report_wire *out)
+                             struct macrdna_display_report_wire *out)
 {
 	auto *hw = static_cast<FakeHw *>(ctx);
 	{
@@ -545,7 +565,7 @@ static int fake_show_pattern(void *ctx, const char *connector, uint32_t pattern,
 		hw->seen.pattern_calls++;
 		hw->seen.pattern = pattern;
 		std::snprintf(hw->seen.pattern_conn, sizeof(hw->seen.pattern_conn), "%s",
-			      connector ? connector : "<auto>");
+		              connector ? connector : "<auto>");
 	}
 	fill_report(hw, out);
 	out->showing = 1u;
@@ -572,21 +592,21 @@ static void fake_stop(void *ctx)
 }
 
 static const struct macrdnad_display_ops k_fake_ops = {
-	.status        = fake_status,
-	.probe         = fake_probe,
-	.modes         = fake_modes,
-	.monitor       = fake_monitor,
-	.output_on     = fake_output_on,
-	.output_off    = fake_output_off,
-	.show_pattern  = fake_show_pattern,
-	.stats         = fake_stats,
-	.stop          = fake_stop,
+	.status = fake_status,
+	.probe = fake_probe,
+	.modes = fake_modes,
+	.monitor = fake_monitor,
+	.output_on = fake_output_on,
+	.output_off = fake_output_off,
+	.show_pattern = fake_show_pattern,
+	.stats = fake_stats,
+	.stop = fake_stop,
 	.attach_client = nullptr,
-	.scanout       = nullptr,
+	.scanout = nullptr,
 };
 
 static void on_request(struct macrdna_peer *peer, const struct macrdna_msg_hdr *hdr,
-		       const uint8_t *payload, void *user);
+                       const uint8_t *payload, void *user);
 
 /*
  * The real macrdnad_display dispatcher over injected fake hardware, served on a
@@ -594,13 +614,13 @@ static void on_request(struct macrdna_peer *peer, const struct macrdna_msg_hdr *
  * connects, makes one call, and closes.
  */
 struct MockDaemon {
-	std::string              dir;
-	std::string              sock;
-	FakeHw                   hw;
+	std::string dir;
+	std::string sock;
+	FakeHw hw;
 	struct macrdnad_display *disp = nullptr;
-	int                      lfd = -1;
-	std::atomic<bool>        stop{false};
-	std::thread              th;
+	int lfd = -1;
+	std::atomic<bool> stop{false};
+	std::thread th;
 
 	void start(bool display_enabled)
 	{
@@ -617,9 +637,10 @@ struct MockDaemon {
 		assert(lfd >= 0);
 
 		th = std::thread([this] {
-			static const struct macrdna_peer_callbacks cb = { nullptr, on_request, nullptr };
+			static const struct macrdna_peer_callbacks cb = {nullptr, on_request,
+			                                                 nullptr};
 			while (!stop.load()) {
-				struct pollfd pfd = { lfd, POLLIN, 0 };
+				struct pollfd pfd = {lfd, POLLIN, 0};
 				if (::poll(&pfd, 1, 20) <= 0)
 					continue;
 				int fd = ::accept(lfd, nullptr, nullptr);
@@ -657,24 +678,26 @@ struct MockDaemon {
 };
 
 static void on_request(struct macrdna_peer *peer, const struct macrdna_msg_hdr *hdr,
-		       const uint8_t *payload, void *user)
+                       const uint8_t *payload, void *user)
 {
 	auto *d = static_cast<MockDaemon *>(user);
 	{
 		std::lock_guard<std::mutex> lk(d->hw.mu);
 		d->hw.seen.requests++;
-		if (hdr->op == MACRDNA_OP_DISPLAY_CTRL && hdr->payload_len == sizeof(d->hw.seen.last_req))
+		if (hdr->op == MACRDNA_OP_DISPLAY_CTRL &&
+		    hdr->payload_len == sizeof(d->hw.seen.last_req))
 			std::memcpy(&d->hw.seen.last_req, payload, sizeof(d->hw.seen.last_req));
 	}
 	if (hdr->op == MACRDNA_OP_DISPLAY_CTRL) {
 		macrdnad_display_handle_ctrl(d->disp, peer, hdr->req_id, payload, hdr->payload_len);
 		return;
 	}
-	(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, -MACRDNA_LX_ENOTTY, nullptr, 0u);
+	(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, -MACRDNA_LX_ENOTTY, nullptr,
+	                                0u);
 }
 
 struct Run {
-	int         rc = -1;
+	int rc = -1;
 	std::string out;
 	std::string err;
 };
@@ -751,10 +774,9 @@ static void test_cmd_display_queries()
 	/* status, including the default subcommand */
 	Run r = run_display(d, {"status"});
 	assert(r.rc == 0 && r.err.empty());
-	assert(r.out ==
-	       "Display: crtcs=4 connectors=2 showing=no hotplug_epoch=7\n"
-	       "  HDMI-A-1 (id=101): disconnected\n"
-	       "  DP-1 (id=102): connected preferred=3840x2160@60Hz\n");
+	assert(r.out == "Display: crtcs=4 connectors=2 showing=no hotplug_epoch=7\n"
+	                "  HDMI-A-1 (id=101): disconnected\n"
+	                "  DP-1 (id=102): connected preferred=3840x2160@60Hz\n");
 	assert(d.seen().last_req.subop == MACRDNA_DISP_STATUS);
 
 	r = run_display(d, {});
@@ -784,11 +806,10 @@ static void test_cmd_display_queries()
 	/* modes: auto goes to the daemon as "auto"; an unknown connector fails in the daemon */
 	r = run_display(d, {"modes"});
 	assert(r.rc == 0);
-	assert(r.out ==
-	       "Modes (3/3, status=connected, size=700x390mm):\n"
-	       "  3840x2160 @ 60.000 Hz [preferred]\n"
-	       "  2560x1440 @ 143.998 Hz\n"
-	       "  1920x1080 @ 59.940 Hz [interlace]\n");
+	assert(r.out == "Modes (3/3, status=connected, size=700x390mm):\n"
+	                "  3840x2160 @ 60.000 Hz [preferred]\n"
+	                "  2560x1440 @ 143.998 Hz\n"
+	                "  1920x1080 @ 59.940 Hz [interlace]\n");
 	assert(d.seen().last_req.subop == MACRDNA_DISP_MODES);
 	assert(std::strcmp(d.seen().last_req.connector, "auto") == 0);
 
@@ -797,12 +818,16 @@ static void test_cmd_display_queries()
 	assert(std::strcmp(d.seen().last_req.connector, "DP-1") == 0);
 	{
 		const JsonValue j = parse_json(r.out);
-		assert(field(j, "status").as_string() == "connected" && field(j, "total").as_int() == 3);
-		assert(field(j, "width_mm").as_int() == 700 && field(j, "height_mm").as_int() == 390);
+		assert(field(j, "status").as_string() == "connected" &&
+		       field(j, "total").as_int() == 3);
+		assert(field(j, "width_mm").as_int() == 700 &&
+		       field(j, "height_mm").as_int() == 390);
 		const JsonValue::Array &modes = field(j, "modes").as_array();
 		assert(modes.size() == 3u);
-		assert(field(modes[0], "width").as_int() == 3840 && field(modes[0], "preferred").as_bool());
-		assert(field(modes[1], "refresh_mhz").as_int() == 143998 && !field(modes[1], "preferred").as_bool());
+		assert(field(modes[0], "width").as_int() == 3840 &&
+		       field(modes[0], "preferred").as_bool());
+		assert(field(modes[1], "refresh_mhz").as_int() == 143998 &&
+		       !field(modes[1], "preferred").as_bool());
 	}
 
 	r = run_display(d, {"modes", "HDMI-A-1"});
@@ -820,23 +845,27 @@ static void test_cmd_display_queries()
 	assert(r.rc == 0);
 	{
 		const JsonValue j = parse_json(r.out);
-		assert(field(j, "name").as_string() == "TEST4K" && field(j, "status").as_string() == "connected");
-		assert(field(j, "width_mm").as_int() == 700 && field(j, "height_mm").as_int() == 390);
+		assert(field(j, "name").as_string() == "TEST4K" &&
+		       field(j, "status").as_string() == "connected");
+		assert(field(j, "width_mm").as_int() == 700 &&
+		       field(j, "height_mm").as_int() == 390);
 	}
 
 	/* stats */
 	r = run_display(d, {"stats"});
 	assert(r.rc == 0);
-	assert(r.out ==
-	       "Display stats: frames_received=42 frames_flipped=41 frames_replaced=1 bytes=33177600 error=-5\n");
+	assert(r.out == "Display stats: frames_received=42 frames_flipped=41 frames_replaced=1 "
+	                "bytes=33177600 error=-5\n");
 	assert(d.seen().last_req.subop == MACRDNA_DISP_STATS);
 
 	r = run_display(d, {"stats", "--json"});
 	assert(r.rc == 0);
 	{
 		const JsonValue j = parse_json(r.out);
-		assert(field(j, "frames_received").as_int() == 42 && field(j, "frames_flipped").as_int() == 41);
-		assert(field(j, "frames_replaced").as_int() == 1 && field(j, "bytes").as_int() == 33177600);
+		assert(field(j, "frames_received").as_int() == 42 &&
+		       field(j, "frames_flipped").as_int() == 41);
+		assert(field(j, "frames_replaced").as_int() == 1 &&
+		       field(j, "bytes").as_int() == 33177600);
 		assert(field(j, "error").as_int() == -5);
 	}
 
@@ -858,7 +887,8 @@ static void test_cmd_display_output_control()
 		const Seen s = d.seen();
 		assert(s.last_req.subop == MACRDNA_DISP_OUTPUT_ON);
 		assert(std::strcmp(s.last_req.connector, "auto") == 0);
-		assert(s.last_req.width == 2560u && s.last_req.height == 1440u && s.last_req.refresh_mhz == 120000u);
+		assert(s.last_req.width == 2560u && s.last_req.height == 1440u &&
+		       s.last_req.refresh_mhz == 120000u);
 		assert(s.on_calls == 1u && std::strcmp(s.on_conn, "DP-1") == 0);
 		assert(s.on_w == 2560u && s.on_h == 1440u && s.on_hz == 120000u);
 	}
@@ -868,7 +898,8 @@ static void test_cmd_display_output_control()
 	{
 		const Seen s = d.seen();
 		assert(std::strcmp(s.last_req.connector, "auto") == 0);
-		assert(s.last_req.width == 2560u && s.last_req.height == 1440u && s.last_req.refresh_mhz == 0u);
+		assert(s.last_req.width == 2560u && s.last_req.height == 1440u &&
+		       s.last_req.refresh_mhz == 0u);
 		assert(std::strcmp(s.on_conn, "DP-1") == 0);
 		assert(s.on_w == 2560u && s.on_h == 1440u && s.on_hz == 143998u);
 	}
@@ -877,7 +908,8 @@ static void test_cmd_display_output_control()
 	assert(r.rc == 0);
 	{
 		const Seen s = d.seen();
-		assert(std::strcmp(s.last_req.connector, "DP-1") == 0 && s.last_req.refresh_mhz == 59940u);
+		assert(std::strcmp(s.last_req.connector, "DP-1") == 0 &&
+		       s.last_req.refresh_mhz == 59940u);
 		assert(std::strcmp(s.on_conn, "DP-1") == 0);
 		assert(s.on_w == 3840u && s.on_h == 2160u && s.on_hz == 59940u);
 	}
@@ -887,7 +919,8 @@ static void test_cmd_display_output_control()
 	{
 		const Seen s = d.seen();
 		assert(std::strcmp(s.last_req.connector, "auto") == 0);
-		assert(s.last_req.width == 0u && s.last_req.height == 0u && s.last_req.refresh_mhz == 0u);
+		assert(s.last_req.width == 0u && s.last_req.height == 0u &&
+		       s.last_req.refresh_mhz == 0u);
 		assert(std::strcmp(s.on_conn, "DP-1") == 0);
 		assert(s.on_w == 3840u && s.on_h == 2160u && s.on_hz == 60000u);
 	}
@@ -944,10 +977,13 @@ static void test_cmd_display_error_paths()
 	assert(longest_ok == d.seen().last_req.connector);
 	assert(d.seen().last_req.connector[MACRDNA_SCANOUT_NAME_BYTES - 1u] == '\0');
 
-	expect_usage_error(d, {"modes", std::string(MACRDNA_SCANOUT_NAME_BYTES, 'c')}, "connector name too long");
+	expect_usage_error(d, {"modes", std::string(MACRDNA_SCANOUT_NAME_BYTES, 'c')},
+	                   "connector name too long");
 	expect_usage_error(d, {"monitor", std::string(40u, 'c')}, "connector name too long");
-	expect_usage_error(d, {"on", std::string(40u, 'c'), "1920x1080"}, "connector name too long");
-	expect_usage_error(d, {"pattern", std::string(40u, 'c'), "white"}, "connector name too long");
+	expect_usage_error(d, {"on", std::string(40u, 'c'), "1920x1080"},
+	                   "connector name too long");
+	expect_usage_error(d, {"pattern", std::string(40u, 'c'), "white"},
+	                   "connector name too long");
 
 	/* @Hz must be plain digits. */
 	expect_usage_error(d, {"on", "1920x1080@ 60"}, "invalid refresh rate");
@@ -967,7 +1003,8 @@ static void test_cmd_display_error_paths()
 
 		const uint32_t before = d.seen().requests;
 		r = run_display_args({"status", "--socket", ""});
-		assert(r.rc == 2 && contains(r.err, "--socket requires a non-empty path") && r.out.empty());
+		assert(r.rc == 2 && contains(r.err, "--socket requires a non-empty path") &&
+		       r.out.empty());
 		assert(d.seen().requests == before);
 
 		if (had_prev)
@@ -1011,7 +1048,8 @@ static void test_cmd_display_unterminated_names()
 
 	r = run_display(d, {"monitor"});
 	assert(r.rc == 0);
-	assert(r.out == "Monitor: name=\"" + std::string(14, 'M') + "\" status=connected size=700x390mm\n");
+	assert(r.out ==
+	       "Monitor: name=\"" + std::string(14, 'M') + "\" status=connected size=700x390mm\n");
 
 	r = run_display(d, {"monitor", "--json"});
 	assert(r.rc == 0);
@@ -1057,10 +1095,14 @@ static void test_cmd_display_desktop()
 	assert(contains(field(j, "agent_binary").as_string(), "macrdna-display-agent"));
 
 	r = run_display_args({"desktop"});
-	assert(r.rc == 0 && contains(r.out, "Desktop mirror:") && contains(r.out, "com.macrdna.display-agent"));
+	assert(r.rc == 0 && contains(r.out, "Desktop mirror:") &&
+	       contains(r.out, "com.macrdna.display-agent"));
 
 	/* validation errors exit 2 with a diagnostic and no output */
-	const struct { std::vector<std::string> args; const char *needle; } bad[] = {
+	const struct {
+		std::vector<std::string> args;
+		const char *needle;
+	} bad[] = {
 		{{"desktop", "on", "--connector", "DP 1"}, "invalid --connector"},
 		{{"desktop", "on", "--connector", "../x"}, "invalid --connector"},
 		{{"desktop", "on", "--connector", ""}, "invalid --connector"},

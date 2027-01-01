@@ -12,32 +12,32 @@
 #include <string.h>
 #include <time.h>
 
-#define LX_FRAME_MAGIC     0x58474C4Du /* "MLGX" */
-#define LX_REPLY_MAGIC     0x52474C4Du /* "MLGR" */
-#define LX_FRAME_VERSION   1u
+#define LX_FRAME_MAGIC 0x58474C4Du /* "MLGX" */
+#define LX_REPLY_MAGIC 0x52474C4Du /* "MLGR" */
+#define LX_FRAME_VERSION 1u
 #define LX_FRAME_HDR_BYTES 64u
 #define LX_REPLY_HDR_BYTES 24u
-#define LX_MAX_SEGMENTS    256u
-#define LX_SEG_BYTES       24u
-#define LX_SEG_IN          1u
-#define LX_SEG_OUT         2u
+#define LX_MAX_SEGMENTS 256u
+#define LX_SEG_BYTES 24u
+#define LX_SEG_IN 1u
+#define LX_SEG_OUT 2u
 
 #define GEM_VA_STRUCT_BYTES 64u
-#define GEM_VA_OFF_OP       8u
-#define GEM_VA_OFF_VA       16u
-#define GEM_VA_OFF_SIZE     32u
+#define GEM_VA_OFF_OP 8u
+#define GEM_VA_OFF_VA 16u
+#define GEM_VA_OFF_SIZE 32u
 
-#define CS_IN_STRUCT_BYTES  24u
-#define CS_IN_OFF_CTX_ID    0u
-#define CS_IN_OFF_NCHUNKS   8u
-#define CS_IN_OFF_CHUNKS    16u
-#define CS_OUT_BYTES        8u
+#define CS_IN_STRUCT_BYTES 24u
+#define CS_IN_OFF_CTX_ID 0u
+#define CS_IN_OFF_NCHUNKS 8u
+#define CS_IN_OFF_CHUNKS 16u
+#define CS_OUT_BYTES 8u
 
-#define CS_CHUNK_BYTES      16u
-#define CS_CHUNK_ID_IB      1u
-#define CS_CHUNK_IB_BYTES   24u
-#define CS_CHUNK_IB_OFF_IP  20u
-#define CS_MAX_CHUNKS_WALK  64u
+#define CS_CHUNK_BYTES 16u
+#define CS_CHUNK_ID_IB 1u
+#define CS_CHUNK_IB_BYTES 24u
+#define CS_CHUNK_IB_OFF_IP 20u
+#define CS_MAX_CHUNKS_WALK 64u
 
 struct lx_frame_head {
 	uint32_t magic;
@@ -64,19 +64,19 @@ struct lx_reply_head {
 	uint16_t header_bytes;
 	uint32_t total_bytes;
 	uint32_t out_segments;
-	int64_t  result;
+	int64_t result;
 };
 
 struct macrdna_fault_journal {
-	pthread_mutex_t             lock;
-	atomic_uint                 pasid;
-	uint64_t                    next_seq;
-	struct macrdna_fault_event  va_events[MACRDNA_FAULT_VA_RING_CAP];
-	uint32_t                    va_head;
-	uint32_t                    va_count;
+	pthread_mutex_t lock;
+	atomic_uint pasid;
+	uint64_t next_seq;
+	struct macrdna_fault_event va_events[MACRDNA_FAULT_VA_RING_CAP];
+	uint32_t va_head;
+	uint32_t va_count;
 	struct macrdna_fault_cs_event cs_events[MACRDNA_FAULT_CS_RING_CAP];
-	uint32_t                    cs_head;
-	uint32_t                    cs_count;
+	uint32_t cs_head;
+	uint32_t cs_count;
 };
 
 struct active_interval {
@@ -93,8 +93,7 @@ static uint64_t monotonic_ns(void)
 
 struct macrdna_fault_journal *macrdna_fault_journal_create(void)
 {
-	struct macrdna_fault_journal *j =
-		(struct macrdna_fault_journal *)calloc(1, sizeof(*j));
+	struct macrdna_fault_journal *j = (struct macrdna_fault_journal *)calloc(1, sizeof(*j));
 	if (!j)
 		return NULL;
 	if (pthread_mutex_init(&j->lock, NULL) != 0) {
@@ -134,11 +133,10 @@ static uint64_t interval_size(struct active_interval iv)
 }
 
 static size_t build_active_intervals_locked(const struct macrdna_fault_journal *j,
-					    struct active_interval *active,
-					    size_t cap);
+                                            struct active_interval *active, size_t cap);
 
-void macrdna_fault_journal_record_va(struct macrdna_fault_journal *j,
-				     uint64_t va, uint64_t size, bool is_map)
+void macrdna_fault_journal_record_va(struct macrdna_fault_journal *j, uint64_t va, uint64_t size,
+                                     bool is_map)
 {
 	if (!j || (is_map && size == 0ULL))
 		return;
@@ -146,8 +144,8 @@ void macrdna_fault_journal_record_va(struct macrdna_fault_journal *j,
 	pthread_mutex_lock(&j->lock);
 	if (!is_map && size == 0ULL && j->va_count > 0u) {
 		struct active_interval active[MACRDNA_FAULT_VA_RING_CAP * 2u + 4u];
-		size_t n_active = build_active_intervals_locked(
-			j, active, sizeof(active) / sizeof(active[0]));
+		size_t n_active = build_active_intervals_locked(j, active,
+		                                                sizeof(active) / sizeof(active[0]));
 		for (size_t i = 0; i < n_active; i++) {
 			if (active[i].start == va) {
 				size = interval_size(active[i]);
@@ -157,7 +155,7 @@ void macrdna_fault_journal_record_va(struct macrdna_fault_journal *j,
 		if (size == 0ULL) {
 			for (uint32_t k = 0; k < j->va_count; k++) {
 				uint32_t idx = (j->va_head + MACRDNA_FAULT_VA_RING_CAP - 1u - k) %
-					       MACRDNA_FAULT_VA_RING_CAP;
+				               MACRDNA_FAULT_VA_RING_CAP;
 				const struct macrdna_fault_event *prev = &j->va_events[idx];
 				if (prev->va == va && prev->size > 0ULL) {
 					if (prev->is_map)
@@ -183,8 +181,8 @@ void macrdna_fault_journal_record_va(struct macrdna_fault_journal *j,
 	pthread_mutex_unlock(&j->lock);
 }
 
-void macrdna_fault_journal_record_cs(struct macrdna_fault_journal *j,
-				     uint32_t ctx_id, uint32_t ip_type, uint64_t seq)
+void macrdna_fault_journal_record_cs(struct macrdna_fault_journal *j, uint32_t ctx_id,
+                                     uint32_t ip_type, uint64_t seq)
 {
 	if (!j)
 		return;
@@ -252,12 +250,12 @@ static void format_range(char *buf, size_t cap, const char *label, uint64_t va, 
 	if (size == 0ULL) {
 		snprintf(buf, cap, "%s=none", label);
 	} else if (size <= UINT64_MAX - va) {
-		snprintf(buf, cap, "%s=[0x%llx,0x%llx)", label,
-			 (unsigned long long)va, (unsigned long long)(va + size));
+		snprintf(buf, cap, "%s=[0x%llx,0x%llx)", label, (unsigned long long)va,
+		         (unsigned long long)(va + size));
 	} else {
 		uint64_t last = va + (size - 1ULL);
-		snprintf(buf, cap, "%s=[0x%llx,0x%llx]", label,
-			 (unsigned long long)va, (unsigned long long)last);
+		snprintf(buf, cap, "%s=[0x%llx,0x%llx]", label, (unsigned long long)va,
+		         (unsigned long long)last);
 	}
 }
 
@@ -266,17 +264,14 @@ static bool event_covers_addr(const struct macrdna_fault_event *ev, uint64_t add
 	return ev->size > 0ULL && ev->va <= addr && (addr - ev->va) < ev->size;
 }
 
-static void apply_va_event_active(struct active_interval *active,
-				  size_t *n_active_io,
-				  size_t cap,
-				  const struct macrdna_fault_event *ev)
+static void apply_va_event_active(struct active_interval *active, size_t *n_active_io, size_t cap,
+                                  const struct macrdna_fault_event *ev)
 {
 	if (ev->size == 0ULL)
 		return;
 	uint64_t ev_s = ev->va;
-	uint64_t ev_l = ((ev->size - 1ULL) > UINT64_MAX - ev->va)
-				? UINT64_MAX
-				: (ev->va + (ev->size - 1ULL));
+	uint64_t ev_l = ((ev->size - 1ULL) > UINT64_MAX - ev->va) ? UINT64_MAX
+	                                                          : (ev->va + (ev->size - 1ULL));
 	size_t n_active = *n_active_io;
 
 	for (size_t i = 0; i < n_active;) {
@@ -289,7 +284,7 @@ static void apply_va_event_active(struct active_interval *active,
 		if (s < ev_s && l > ev_l) {
 			active[i].last = ev_s - 1ULL;
 			if (n_active < cap)
-				active[n_active++] = (struct active_interval){ ev_l + 1ULL, l };
+				active[n_active++] = (struct active_interval){ev_l + 1ULL, l};
 			i++;
 		} else if (s < ev_s) {
 			active[i].last = ev_s - 1ULL;
@@ -302,17 +297,16 @@ static void apply_va_event_active(struct active_interval *active,
 		}
 	}
 	if (ev->is_map && n_active < cap)
-		active[n_active++] = (struct active_interval){ ev_s, ev_l };
+		active[n_active++] = (struct active_interval){ev_s, ev_l};
 	*n_active_io = n_active;
 }
 
 static size_t build_active_intervals_locked(const struct macrdna_fault_journal *j,
-					    struct active_interval *active,
-					    size_t cap)
+                                            struct active_interval *active, size_t cap)
 {
 	size_t n_active = 0u;
-	uint32_t oldest = (j->va_head + MACRDNA_FAULT_VA_RING_CAP - j->va_count) %
-			  MACRDNA_FAULT_VA_RING_CAP;
+	uint32_t oldest =
+		(j->va_head + MACRDNA_FAULT_VA_RING_CAP - j->va_count) % MACRDNA_FAULT_VA_RING_CAP;
 	for (uint32_t k = 0; k < j->va_count; k++) {
 		uint32_t idx = (oldest + k) % MACRDNA_FAULT_VA_RING_CAP;
 		apply_va_event_active(active, &n_active, cap, &j->va_events[idx]);
@@ -320,15 +314,13 @@ static size_t build_active_intervals_locked(const struct macrdna_fault_journal *
 	return n_active;
 }
 
-enum macrdna_va_verdict macrdna_fault_journal_lookup(struct macrdna_fault_journal *j,
-						     uint64_t addr,
-						     char *summary_out,
-						     size_t summary_cap)
+enum macrdna_va_verdict macrdna_fault_journal_lookup(struct macrdna_fault_journal *j, uint64_t addr,
+                                                     char *summary_out, size_t summary_cap)
 {
 	if (!j) {
 		if (summary_out && summary_cap > 0u)
 			snprintf(summary_out, summary_cap,
-				 "verdict=unmapped range=none recent_cs=none");
+			         "verdict=unmapped range=none recent_cs=none");
 		return MACRDNA_VA_UNMAPPED;
 	}
 
@@ -345,7 +337,7 @@ enum macrdna_va_verdict macrdna_fault_journal_lookup(struct macrdna_fault_journa
 	bool covered = false;
 	for (uint32_t k = 0; k < j->va_count; k++) {
 		uint32_t idx = (j->va_head + MACRDNA_FAULT_VA_RING_CAP - 1u - k) %
-			       MACRDNA_FAULT_VA_RING_CAP;
+		               MACRDNA_FAULT_VA_RING_CAP;
 		const struct macrdna_fault_event *ev = &j->va_events[idx];
 		if (!event_covers_addr(ev, addr))
 			continue;
@@ -362,8 +354,8 @@ enum macrdna_va_verdict macrdna_fault_journal_lookup(struct macrdna_fault_journa
 	 */
 	if (j->va_count > 0u && (!covered || verdict == MACRDNA_VA_MAPPED)) {
 		struct active_interval active[MACRDNA_FAULT_VA_RING_CAP * 2u + 4u];
-		size_t n_active = build_active_intervals_locked(
-			j, active, sizeof(active) / sizeof(active[0]));
+		size_t n_active = build_active_intervals_locked(j, active,
+		                                                sizeof(active) / sizeof(active[0]));
 
 		if (verdict == MACRDNA_VA_MAPPED) {
 			for (size_t i = 0; i < n_active; i++) {
@@ -376,7 +368,7 @@ enum macrdna_va_verdict macrdna_fault_journal_lookup(struct macrdna_fault_journa
 		} else {
 			bool have_near = false;
 			uint64_t best_dist = 0ULL;
-			struct active_interval best_iv = { 0ULL, 0ULL };
+			struct active_interval best_iv = {0ULL, 0ULL};
 			for (size_t i = 0; i < n_active; i++) {
 				uint64_t s = active[i].start;
 				uint64_t l = active[i].last;
@@ -408,7 +400,7 @@ enum macrdna_va_verdict macrdna_fault_journal_lookup(struct macrdna_fault_journa
 	uint32_t cs_take = j->cs_count < 3u ? j->cs_count : 3u;
 	for (uint32_t k = 0; k < cs_take; k++) {
 		uint32_t idx = (j->cs_head + MACRDNA_FAULT_CS_RING_CAP - 1u - k) %
-			       MACRDNA_FAULT_CS_RING_CAP;
+		               MACRDNA_FAULT_CS_RING_CAP;
 		recent_cs[n_recent_cs++] = j->cs_events[idx];
 	}
 
@@ -422,7 +414,7 @@ enum macrdna_va_verdict macrdna_fault_journal_lookup(struct macrdna_fault_journa
 		if (verdict == MACRDNA_VA_NEAR_MAPPING) {
 			format_range(range_buf, sizeof(range_buf), "nearest", range_va, range_size);
 			snprintf(dist_buf, sizeof(dist_buf), " dist=%llu",
-				 (unsigned long long)near_dist);
+			         (unsigned long long)near_dist);
 		} else {
 			format_range(range_buf, sizeof(range_buf), "range", range_va, range_size);
 			dist_buf[0] = '\0';
@@ -435,13 +427,12 @@ enum macrdna_va_verdict macrdna_fault_journal_lookup(struct macrdna_fault_journa
 			pos += (size_t)snprintf(cs_buf + pos, sizeof(cs_buf) - pos, "[");
 			for (uint32_t i = 0; i < n_recent_cs && pos < sizeof(cs_buf); i++) {
 				char ip_num[16];
-				const char *ip = hw_ip_name(recent_cs[i].ip_type,
-							    ip_num, sizeof(ip_num));
+				const char *ip =
+					hw_ip_name(recent_cs[i].ip_type, ip_num, sizeof(ip_num));
 				int w = snprintf(cs_buf + pos, sizeof(cs_buf) - pos,
-						 "%s(ctx=%u,ip=%s,seq=%llu)",
-						 i ? "," : "",
-						 recent_cs[i].ctx_id, ip,
-						 (unsigned long long)recent_cs[i].seq);
+				                 "%s(ctx=%u,ip=%s,seq=%llu)", i ? "," : "",
+				                 recent_cs[i].ctx_id, ip,
+				                 (unsigned long long)recent_cs[i].seq);
 				if (w <= 0)
 					break;
 				pos += (size_t)w;
@@ -455,7 +446,7 @@ enum macrdna_va_verdict macrdna_fault_journal_lookup(struct macrdna_fault_journa
 		}
 
 		snprintf(summary_out, summary_cap, "verdict=%s %s%s recent_cs=%s",
-			 macrdna_va_verdict_name(verdict), range_buf, dist_buf, cs_buf);
+		         macrdna_va_verdict_name(verdict), range_buf, dist_buf, cs_buf);
 	}
 
 	return verdict;
@@ -478,7 +469,7 @@ static bool segment_covers(const struct lx_seg_wire *seg, uint64_t va, uint64_t 
 }
 
 static bool frame_read_in(const uint8_t *frame, size_t frame_len, const struct lx_frame_head *head,
-			  uint64_t va, size_t size, void *dst)
+                          uint64_t va, size_t size, void *dst)
 {
 	for (uint32_t i = 0; i < head->nsegs; i++) {
 		struct lx_seg_wire seg = frame_segment(frame, i);
@@ -496,10 +487,8 @@ static bool frame_read_in(const uint8_t *frame, size_t frame_len, const struct l
 	return false;
 }
 
-static bool validate_req_frame(uint32_t cmd,
-			       const void *req_frame,
-			       size_t req_len,
-			       struct lx_frame_head *head_out)
+static bool validate_req_frame(uint32_t cmd, const void *req_frame, size_t req_len,
+                               struct lx_frame_head *head_out)
 {
 	if (!req_frame || req_len < LX_FRAME_HDR_BYTES)
 		return false;
@@ -533,10 +522,8 @@ bool macrdna_fault_va_op_is_map(uint32_t operation, bool *is_map_out)
 	}
 }
 
-bool macrdna_fault_decode_gem_va(uint32_t cmd,
-				 const void *req_frame,
-				 size_t req_len,
-				 struct macrdna_fault_gem_va_info *out)
+bool macrdna_fault_decode_gem_va(uint32_t cmd, const void *req_frame, size_t req_len,
+                                 struct macrdna_fault_gem_va_info *out)
 {
 	if (!out)
 		return false;
@@ -558,10 +545,8 @@ bool macrdna_fault_decode_gem_va(uint32_t cmd,
 	return true;
 }
 
-bool macrdna_fault_decode_cs(uint32_t cmd,
-			     const void *req_frame,
-			     size_t req_len,
-			     struct macrdna_fault_cs_info *out)
+bool macrdna_fault_decode_cs(uint32_t cmd, const void *req_frame, size_t req_len,
+                             struct macrdna_fault_cs_info *out)
 {
 	if (!out)
 		return false;
@@ -593,11 +578,11 @@ bool macrdna_fault_decode_cs(uint32_t cmd,
 				break;
 			uint64_t chunk_va = 0ULL;
 			if (!frame_read_in(frame, req_len, &head, chunks_va + elem_off,
-					   sizeof(chunk_va), &chunk_va))
+			                   sizeof(chunk_va), &chunk_va))
 				break;
 			uint8_t chunk_buf[CS_CHUNK_BYTES];
-			if (!frame_read_in(frame, req_len, &head, chunk_va,
-					   sizeof(chunk_buf), chunk_buf))
+			if (!frame_read_in(frame, req_len, &head, chunk_va, sizeof(chunk_buf),
+			                   chunk_buf))
 				break;
 			uint32_t chunk_id = 0u;
 			uint32_t length_dw = 0u;
@@ -607,8 +592,8 @@ bool macrdna_fault_decode_cs(uint32_t cmd,
 			memcpy(&chunk_data, chunk_buf + 8, sizeof(chunk_data));
 			if (chunk_id == CS_CHUNK_ID_IB && length_dw >= 6u) {
 				uint8_t ib_buf[CS_CHUNK_IB_BYTES];
-				if (frame_read_in(frame, req_len, &head, chunk_data,
-						  sizeof(ib_buf), ib_buf)) {
+				if (frame_read_in(frame, req_len, &head, chunk_data, sizeof(ib_buf),
+				                  ib_buf)) {
 					memcpy(&out->ip_type, ib_buf + CS_CHUNK_IB_OFF_IP,
 					       sizeof(out->ip_type));
 				}
@@ -638,8 +623,7 @@ bool macrdna_fault_decode_cs(uint32_t cmd,
 }
 
 uint64_t macrdna_fault_decode_cs_reply_seq(const struct macrdna_fault_cs_info *cs_info,
-					   const void *reply_frame,
-					   size_t reply_len)
+                                           const void *reply_frame, size_t reply_len)
 {
 	if (!cs_info || !cs_info->has_reply_offset || !reply_frame ||
 	    reply_len < LX_REPLY_HDR_BYTES)
@@ -647,8 +631,8 @@ uint64_t macrdna_fault_decode_cs_reply_seq(const struct macrdna_fault_cs_info *c
 	struct lx_reply_head rh;
 	memcpy(&rh, reply_frame, sizeof(rh));
 	if (rh.magic != LX_REPLY_MAGIC || rh.version != LX_FRAME_VERSION ||
-	    rh.header_bytes != LX_REPLY_HDR_BYTES ||
-	    rh.total_bytes < LX_REPLY_HDR_BYTES || rh.total_bytes > reply_len)
+	    rh.header_bytes != LX_REPLY_HDR_BYTES || rh.total_bytes < LX_REPLY_HDR_BYTES ||
+	    rh.total_bytes > reply_len)
 		return 0ULL;
 	if (cs_info->reply_offset > rh.total_bytes ||
 	    CS_OUT_BYTES > rh.total_bytes - cs_info->reply_offset)

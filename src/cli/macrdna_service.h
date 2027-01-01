@@ -42,16 +42,16 @@ struct ServiceInstallConfig {
 	uint32_t                 power_limit_w   = 0u;
 	bool                     no_overdrive    = false;
 	/* --gaming: macrdnad uses its gaming DART preset unless a slab flag is given explicitly. */
-	bool                     gaming          = false;
-	bool                     slabs_explicit     = false;
-	bool                     max_slabs_explicit = false;
-	bool                     slab_mib_explicit  = false;
+	bool gaming = false;
+	bool slabs_explicit = false;
+	bool max_slabs_explicit = false;
+	bool slab_mib_explicit = false;
 	/* --display: enable the macrdnad display engine. */
-	bool                     display         = false;
+	bool display = false;
 	/* --desktop: also run macrdna-display-agent (implies display). */
-	bool                     desktop         = false;
-	std::string              desktop_connector = "auto";
-	uint32_t                 desktop_poll_ms = 250u;
+	bool desktop = false;
+	std::string desktop_connector = "auto";
+	uint32_t desktop_poll_ms = 250u;
 };
 
 /*
@@ -119,11 +119,8 @@ const char *display_agent_service_label();
 
 /* Remediation text for a missing macrdna-display-agent, by layout mode. */
 const char *display_agent_missing_hint(const InstallPaths &paths);
-int enable_display_agent_service(const InstallPaths &paths,
-				 const std::string &socket_path,
-				 const std::string &connector,
-				 uint32_t poll_ms,
-				 std::string &err);
+int enable_display_agent_service(const InstallPaths &paths, const std::string &socket_path,
+                                 const std::string &connector, uint32_t poll_ms, std::string &err);
 int disable_display_agent_service(std::string &err);
 
 /* True when connector is a non-empty name of [A-Za-z0-9._-] characters (or "auto"). */

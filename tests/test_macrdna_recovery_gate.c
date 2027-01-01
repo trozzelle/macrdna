@@ -50,7 +50,8 @@ int main(void)
 	assert(snap.vram_lost == 0u);
 	assert(snap.last_result == 0);
 
-	macrdna_recovery_record_state(2u, 1u, 1u, MACRDNA_RECOVERY_FLAG_WEDGED | MACRDNA_RECOVERY_FLAG_VRAM_LOST, -19);
+	macrdna_recovery_record_state(
+		2u, 1u, 1u, MACRDNA_RECOVERY_FLAG_WEDGED | MACRDNA_RECOVERY_FLAG_VRAM_LOST, -19);
 	assert(macrdna_recovery_is_wedged());
 	macrdna_recovery_get_snapshot(&snap);
 	assert(snap.generation == 2u);

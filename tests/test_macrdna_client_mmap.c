@@ -30,19 +30,24 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#define CHECK(c) do { if (!(c)) { fprintf(stderr, "%s:%d: CHECK failed: %s\n", \
-	__FILE__, __LINE__, #c); abort(); } } while (0)
+#define CHECK(c)                                                                                   \
+	do {                                                                                       \
+		if (!(c)) {                                                                        \
+			fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #c);      \
+			abort();                                                                   \
+		}                                                                                  \
+	} while (0)
 
 /* The test's own copy of the host's page size, so it checks the contract and not the library constant. */
 #define CLIENT_PAGE 16384u
 
 #define SLAB_BYTES (1u << 20)
-#define DAEMON_FD  7
-#define MAX_VMAS   256u
+#define DAEMON_FD 7
+#define MAX_VMAS 256u
 
 struct mock_vma {
-	bool     in_use;
-	bool     committed;
+	bool in_use;
+	bool committed;
 	uint64_t handle;
 	uint64_t length;
 	uint64_t va;
@@ -50,10 +55,10 @@ struct mock_vma {
 
 struct held_ioctl {
 	struct macrdna_peer *peer;
-	uint32_t             op;
-	uint32_t             req_id;
-	uint8_t             *rbuf;
-	uint32_t             rlen;
+	uint32_t op;
+	uint32_t req_id;
+	uint8_t *rbuf;
+	uint32_t rlen;
 };
 
 /* ------------------------------------------------------------------------- */
@@ -61,25 +66,26 @@ struct held_ioctl {
 /* ------------------------------------------------------------------------- */
 
 static struct {
-	char             sock_path[104];
-	int              listen_fd;
-	int              slab_fd;
-	uint8_t         *slab;           /* the daemon's own view of the slab */
-	_Atomic uint32_t backing;        /* what the next LX_MMAP reply describes */
-	_Atomic bool     check_mapped_on_munmap;
-	_Atomic bool     hold_async_ioctls;
+	char sock_path[104];
+	int listen_fd;
+	int slab_fd;
+	uint8_t *slab;            /* the daemon's own view of the slab */
+	_Atomic uint32_t backing; /* what the next LX_MMAP reply describes */
+	_Atomic bool check_mapped_on_munmap;
+	_Atomic bool hold_async_ioctls;
 	_Atomic uint32_t mmaps, commits, munmaps, ebusy_collisions, unmapped_before_rpc;
 	_Atomic uint32_t held_async_count, sync_ioctl_count;
 	_Atomic uint64_t last_length, last_handle, last_commit_va, last_munmap_handle;
-	uint64_t         next_handle;    /* serving thread only */
-	struct mock_vma  vmas[MAX_VMAS]; /* serving thread only */
+	uint64_t next_handle;                           /* serving thread only */
+	struct mock_vma vmas[MAX_VMAS];                 /* serving thread only */
 	struct held_ioctl held[MLG_LX_MAX_ASYNC + 16u]; /* serving thread only */
-	size_t           held_len;       /* serving thread only */
-} dmn = { .listen_fd = -1, .slab_fd = -1 };
+	size_t held_len;                                /* serving thread only */
+} dmn = {.listen_fd = -1, .slab_fd = -1};
 
 static bool range_is_free(void *addr, size_t len);
 
-static int dmn_va_to_slab(void *ctx, const void *va, uint32_t *slab_id, uint64_t *off, uint64_t *rem)
+static int dmn_va_to_slab(void *ctx, const void *va, uint32_t *slab_id, uint64_t *off,
+                          uint64_t *rem)
 {
 	(void)ctx;
 	(void)va;
@@ -99,18 +105,18 @@ static int dmn_slab_fd(void *ctx, uint32_t slab_id, size_t *size)
 }
 
 static void dmn_reply(struct macrdna_peer *peer, const struct macrdna_msg_hdr *hdr, int32_t status,
-		      const void *payload, uint32_t len)
+                      const void *payload, uint32_t len)
 {
 	(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, status, payload, len);
 }
 
 static void dmn_on_request(struct macrdna_peer *peer, const struct macrdna_msg_hdr *hdr,
-			   const uint8_t *payload, void *ctx)
+                           const uint8_t *payload, void *ctx)
 {
 	(void)ctx;
 	switch (hdr->op) {
 	case MACRDNA_OP_LX_OPEN: {
-		struct macrdna_lx_open_resp resp = { .fd = DAEMON_FD };
+		struct macrdna_lx_open_resp resp = {.fd = DAEMON_FD};
 		dmn_reply(peer, hdr, 0, &resp, sizeof(resp));
 		return;
 	}
@@ -127,7 +133,8 @@ static void dmn_on_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 		atomic_store(&dmn.last_length, rq.length);
 		atomic_fetch_add(&dmn.mmaps, 1u);
 		/* The driver maps whole 16 KiB pages and nothing else. */
-		if (rq.length == 0u || (rq.length & (CLIENT_PAGE - 1u)) != 0u || rq.length > SLAB_BYTES) {
+		if (rq.length == 0u || (rq.length & (CLIENT_PAGE - 1u)) != 0u ||
+		    rq.length > SLAB_BYTES) {
 			dmn_reply(peer, hdr, -MACRDNA_LX_EINVAL, NULL, 0);
 			return;
 		}
@@ -145,23 +152,23 @@ static void dmn_on_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 			}
 		}
 		struct macrdna_lx_mmap_resp resp = {
-			.handle   = handle,
-			.length   = rq.length,
-			.backing  = backing,
+			.handle = handle,
+			.length = rq.length,
+			.backing = backing,
 			.nextents = 1,
 		};
 		struct macrdna_mmap_extent ext = {
-			.backing     = backing,
+			.backing = backing,
 			.slab_or_bar = 0,
-			.offset      = 0,
-			.bytes       = rq.length,
+			.offset = 0,
+			.bytes = rq.length,
 		};
 		struct macrdna_reply_spec rs = {
-			.op        = hdr->op,
-			.req_id    = hdr->req_id,
-			.part0     = &resp,
+			.op = hdr->op,
+			.req_id = hdr->req_id,
+			.part0 = &resp,
 			.part0_len = sizeof(resp),
-			.part1     = &ext,
+			.part1 = &ext,
 			.part1_len = sizeof(ext),
 			.slab_mask = backing == MACRDNA_RANGE_CPU ? 1u : 0u,
 		};
@@ -215,12 +222,12 @@ static void dmn_on_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 		uint8_t *rbuf = (uint8_t *)calloc(1, (size_t)rcap);
 		CHECK(rbuf != NULL);
 		struct mlg_lx_reply rh = {
-			.magic        = MLG_LX_REPLY_MAGIC,
-			.version      = MLG_LX_VERSION,
+			.magic = MLG_LX_REPLY_MAGIC,
+			.version = MLG_LX_VERSION,
 			.header_bytes = sizeof(rh),
-			.total_bytes  = (uint32_t)rcap,
+			.total_bytes = (uint32_t)rcap,
 			.out_segments = 0,
-			.result       = 0,
+			.result = 0,
 		};
 		const struct mlg_lx_frame *fhead = (const struct mlg_lx_frame *)frame;
 		const struct mlg_lx_segment *segs =
@@ -230,7 +237,7 @@ static void dmn_on_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 				rh.out_segments++;
 		}
 		memcpy(rbuf, &rh, sizeof(rh));
-		struct macrdna_lx_ioctl_resp resp = { .result = 0 };
+		struct macrdna_lx_ioctl_resp resp = {.result = 0};
 		if ((hdr->flags & MACRDNA_FLAG_ASYNC) != 0u &&
 		    atomic_load(&dmn.hold_async_ioctls)) {
 			CHECK(dmn.held_len < sizeof(dmn.held) / sizeof(dmn.held[0]));
@@ -244,11 +251,11 @@ static void dmn_on_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 			return;
 		}
 		struct macrdna_reply_spec rs = {
-			.op        = hdr->op,
-			.req_id    = hdr->req_id,
-			.part0     = &resp,
+			.op = hdr->op,
+			.req_id = hdr->req_id,
+			.part0 = &resp,
 			.part0_len = sizeof(resp),
-			.part1     = rbuf,
+			.part1 = rbuf,
 			.part1_len = (uint32_t)rcap,
 		};
 		if ((hdr->flags & MACRDNA_FLAG_ASYNC) == 0u) {
@@ -257,11 +264,11 @@ static void dmn_on_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 			free(rbuf);
 			for (size_t i = 0; i < dmn.held_len; i++) {
 				struct macrdna_reply_spec hrs = {
-					.op        = dmn.held[i].op,
-					.req_id    = dmn.held[i].req_id,
-					.part0     = &resp,
+					.op = dmn.held[i].op,
+					.req_id = dmn.held[i].req_id,
+					.part0 = &resp,
 					.part0_len = sizeof(resp),
-					.part1     = dmn.held[i].rbuf,
+					.part1 = dmn.held[i].rbuf,
 					.part1_len = dmn.held[i].rlen,
 				};
 				(void)macrdna_peer_reply(dmn.held[i].peer, &hrs);
@@ -283,9 +290,10 @@ static void dmn_on_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 		memcpy(&rq, payload, sizeof(rq));
 		for (size_t i = 0; i < MAX_VMAS; i++) {
 			if (dmn.vmas[i].in_use && dmn.vmas[i].handle == rq.handle) {
-				if (atomic_load(&dmn.check_mapped_on_munmap) && dmn.vmas[i].committed) {
+				if (atomic_load(&dmn.check_mapped_on_munmap) &&
+				    dmn.vmas[i].committed) {
 					if (range_is_free((void *)(uintptr_t)dmn.vmas[i].va,
-							  (size_t)dmn.vmas[i].length))
+					                  (size_t)dmn.vmas[i].length))
 						atomic_fetch_add(&dmn.unmapped_before_rpc, 1u);
 				}
 				dmn.vmas[i].in_use = false;
@@ -309,10 +317,10 @@ static void *dmn_thread(void *unused)
 	(void)unused;
 	int fd = accept(dmn.listen_fd, NULL, NULL);
 	if (fd >= 0) {
-		static const struct macrdna_peer_callbacks cb = { .on_request = dmn_on_request };
+		static const struct macrdna_peer_callbacks cb = {.on_request = dmn_on_request};
 		const struct macrdna_slab_ops ops = {
 			.va_to_slab = dmn_va_to_slab,
-			.slab_fd    = dmn_slab_fd,
+			.slab_fd = dmn_slab_fd,
 		};
 		(void)macrdna_peer_serve(fd, &ops, &cb, NULL);
 	}
@@ -338,7 +346,8 @@ static void dmn_start(void)
 	CHECK(dmn.slab_fd >= 0);
 	(void)shm_unlink(shm);
 	CHECK(ftruncate(dmn.slab_fd, (off_t)SLAB_BYTES) == 0);
-	dmn.slab = (uint8_t *)mmap(NULL, SLAB_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, dmn.slab_fd, 0);
+	dmn.slab = (uint8_t *)mmap(NULL, SLAB_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED,
+	                           dmn.slab_fd, 0);
 	CHECK(dmn.slab != (uint8_t *)MAP_FAILED);
 
 	dmn.listen_fd = macrdna_wire_listen_unix(dmn.sock_path, 1);
@@ -381,13 +390,15 @@ static void test_mlg_mmap_sends_whole_client_pages(void)
 	const int fd = mlg_open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
 	CHECK(fd == DAEMON_FD);
 
-	static const struct { size_t length, span; } cases[] = {
-		{ 1u, 16384u }, { 4096u, 16384u }, { 16384u, 16384u }, { 16385u, 32768u }, { 40000u, 49152u },
+	static const struct {
+		size_t length, span;
+	} cases[] = {
+		{1u, 16384u}, {4096u, 16384u}, {16384u, 16384u}, {16385u, 32768u}, {40000u, 49152u},
 	};
 	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
 		const uint32_t munmaps = atomic_load(&dmn.munmaps);
 		uint8_t *p = (uint8_t *)mlg_mmap(NULL, cases[i].length, PROT_READ | PROT_WRITE,
-						 MAP_SHARED, fd, 0);
+		                                 MAP_SHARED, fd, 0);
 		CHECK(p != (uint8_t *)MAP_FAILED);
 		CHECK(atomic_load(&dmn.last_length) == cases[i].span);
 		CHECK(atomic_load(&dmn.last_commit_va) == (uint64_t)(uintptr_t)p);
@@ -423,7 +434,8 @@ static void test_unplaced_mappings_are_client_page_aligned(void)
 		filler[i] = mmap(NULL, 4096u, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
 		CHECK(filler[i] != MAP_FAILED);
 		len[i] = (size_t)CLIENT_PAGE * (1u + (i % 3u));
-		map[i] = (uint8_t *)mlg_mmap(NULL, len[i], PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+		map[i] = (uint8_t *)mlg_mmap(NULL, len[i], PROT_READ | PROT_WRITE, MAP_SHARED, fd,
+		                             0);
 		CHECK(map[i] != (uint8_t *)MAP_FAILED);
 		CHECK(client_page_aligned(map[i]));
 	}
@@ -442,15 +454,16 @@ static void test_placed_mappings_take_whole_client_pages(void)
 	/* A host reservation with room for a 16 KiB aligned window; its own address may be only
 	 * 4 KiB aligned under Rosetta 2. */
 	const size_t res_len = 6u * CLIENT_PAGE;
-	uint8_t *res = (uint8_t *)macrdna_mlg_mmap(NULL, res_len, PROT_NONE,
-						   MAP_PRIVATE | MAP_ANON, -1, 0);
+	uint8_t *res = (uint8_t *)macrdna_mlg_mmap(NULL, res_len, PROT_NONE, MAP_PRIVATE | MAP_ANON,
+	                                           -1, 0);
 	CHECK(res != (uint8_t *)MAP_FAILED);
-	uint8_t *window = (uint8_t *)(((uintptr_t)res + CLIENT_PAGE - 1u) &
-				      ~(uintptr_t)(CLIENT_PAGE - 1u)) + CLIENT_PAGE;
+	uint8_t *window =
+		(uint8_t *)(((uintptr_t)res + CLIENT_PAGE - 1u) & ~(uintptr_t)(CLIENT_PAGE - 1u)) +
+		CLIENT_PAGE;
 
 	/* 100 bytes are one whole page to the driver, placed where the caller asked. */
 	uint8_t *m = (uint8_t *)macrdna_mlg_mmap(window, 100, PROT_READ | PROT_WRITE,
-						 MAP_SHARED | MAP_FIXED, DAEMON_FD, 0);
+	                                         MAP_SHARED | MAP_FIXED, DAEMON_FD, 0);
 	CHECK(m == window);
 	CHECK(atomic_load(&dmn.last_length) == CLIENT_PAGE);
 	CHECK(atomic_load(&dmn.last_commit_va) == (uint64_t)(uintptr_t)window);
@@ -462,11 +475,11 @@ static void test_placed_mappings_take_whole_client_pages(void)
 	const uint32_t mmaps = atomic_load(&dmn.mmaps);
 	errno = 0;
 	CHECK(macrdna_mlg_mmap(window + 4096u, CLIENT_PAGE, PROT_READ | PROT_WRITE,
-			       MAP_SHARED | MAP_FIXED, DAEMON_FD, 0) == MAP_FAILED);
+	                       MAP_SHARED | MAP_FIXED, DAEMON_FD, 0) == MAP_FAILED);
 	CHECK(errno == EINVAL);
 	errno = 0;
-	CHECK(macrdna_mlg_mmap(window + 4096u, 4096u, PROT_NONE,
-			       MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) == MAP_FAILED);
+	CHECK(macrdna_mlg_mmap(window + 4096u, 4096u, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_FIXED,
+	                       -1, 0) == MAP_FAILED);
 	CHECK(errno == EINVAL);
 	CHECK(atomic_load(&dmn.mmaps) == mmaps);
 
@@ -477,8 +490,8 @@ static void test_placed_mappings_take_whole_client_pages(void)
 	CHECK(range_is_free(window, CLIENT_PAGE));
 
 	/* A superset unmap of the reservation releases a mapping placed in it. */
-	m = (uint8_t *)macrdna_mlg_mmap(window, 100, PROT_READ | PROT_WRITE,
-					MAP_SHARED | MAP_FIXED, DAEMON_FD, 0);
+	m = (uint8_t *)macrdna_mlg_mmap(window, 100, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED,
+	                                DAEMON_FD, 0);
 	CHECK(m == window);
 	CHECK(macrdna_mlg_munmap(res, res_len) == 0);
 	CHECK(atomic_load(&dmn.munmaps) == munmaps + 2u);
@@ -496,8 +509,8 @@ static void test_bar_window_is_served_only_where_it_can_be_emulated(void)
 	const uint32_t munmaps = atomic_load(&dmn.munmaps);
 #if defined(__aarch64__)
 	/* The window is a PROT_NONE page the fault trap serves; it is never touched here. */
-	uint8_t *p = (uint8_t *)macrdna_mlg_mmap(NULL, 100, PROT_READ | PROT_WRITE, MAP_SHARED,
-						 fd, 0);
+	uint8_t *p =
+		(uint8_t *)macrdna_mlg_mmap(NULL, 100, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 	CHECK(p != (uint8_t *)MAP_FAILED);
 	CHECK(client_page_aligned(p));
 	CHECK(atomic_load(&dmn.commits) == commits + 1u);
@@ -527,7 +540,7 @@ static void test_bar_window_is_served_only_where_it_can_be_emulated(void)
 }
 
 struct stress_arg {
-	int  fd;
+	int fd;
 	bool use_ext;
 };
 
@@ -536,11 +549,11 @@ static void *mmap_stress_worker(void *varg)
 	const struct stress_arg *arg = (const struct stress_arg *)varg;
 	for (int i = 0; i < 120; i++) {
 		const size_t len = (i & 1) ? CLIENT_PAGE : (2u * CLIENT_PAGE);
-		uint8_t *p = arg->use_ext
-			? (uint8_t *)macrdna_mlg_mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED,
-						      arg->fd, 0)
-			: (uint8_t *)mlg_mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED,
-					      arg->fd, 0);
+		uint8_t *p = arg->use_ext ? (uint8_t *)macrdna_mlg_mmap(NULL, len,
+		                                                        PROT_READ | PROT_WRITE,
+		                                                        MAP_SHARED, arg->fd, 0)
+		                          : (uint8_t *)mlg_mmap(NULL, len, PROT_READ | PROT_WRITE,
+		                                                MAP_SHARED, arg->fd, 0);
 		CHECK(p != (uint8_t *)MAP_FAILED);
 		p[0] = (uint8_t)i;
 		p[len - 1u] = (uint8_t)(i ^ 0x5Au);
@@ -597,8 +610,8 @@ static void test_mlg_munmap_rejects_partial_tracked_unmap(void)
 	const int fd = mlg_open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
 	CHECK(fd == DAEMON_FD);
 
-	void *p = macrdna_mlg_mmap(NULL, 2u * CLIENT_PAGE, PROT_READ | PROT_WRITE,
-				   MAP_SHARED, fd, 0);
+	void *p =
+		macrdna_mlg_mmap(NULL, 2u * CLIENT_PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 	CHECK(p != MAP_FAILED);
 
 	const uint32_t munmaps_before = atomic_load(&dmn.munmaps);
@@ -622,10 +635,11 @@ static void test_mlg_munmap_rejects_partial_tracked_unmap(void)
 		const size_t hp = (size_t)hps;
 		void *res = mmap(NULL, 4u * CLIENT_PAGE, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
 		CHECK(res != MAP_FAILED);
-		uintptr_t base = ((uintptr_t)res + CLIENT_PAGE - 1u) & ~(uintptr_t)(CLIENT_PAGE - 1u);
+		uintptr_t base =
+			((uintptr_t)res + CLIENT_PAGE - 1u) & ~(uintptr_t)(CLIENT_PAGE - 1u);
 		uint8_t *bo_addr = (uint8_t *)(base + CLIENT_PAGE);
 		void *bo = macrdna_mlg_mmap(bo_addr, CLIENT_PAGE, PROT_READ | PROT_WRITE,
-					    MAP_SHARED | MAP_FIXED, fd, 0);
+		                            MAP_SHARED | MAP_FIXED, fd, 0);
 		CHECK(bo == bo_addr);
 
 		/* Partial overlap: [base + hp, base + CLIENT_PAGE + hp) overlaps first hp of bo. */

@@ -19,18 +19,18 @@ extern "C" {
 #endif
 
 /* Safe ceiling below Apple Silicon's ~2,047 MiB per-client DART IOVA window. */
-#define MACRDNA_DART_SAFE_CEILING_BYTES   (1792ULL << 20)
-#define MACRDNA_GAMING_SLAB_COUNT         4u
-#define MACRDNA_GAMING_MAX_SLAB_COUNT     12u
-#define MACRDNA_GAMING_SLAB_SIZE_BYTES    (128ULL << 20) /* 1,536 MiB ceiling */
+#define MACRDNA_DART_SAFE_CEILING_BYTES (1792ULL << 20)
+#define MACRDNA_GAMING_SLAB_COUNT 4u
+#define MACRDNA_GAMING_MAX_SLAB_COUNT 12u
+#define MACRDNA_GAMING_SLAB_SIZE_BYTES (128ULL << 20) /* 1,536 MiB ceiling */
 
 /* Linux UAPI DRM_IOCTL_AMDGPU_INFO = _IOW('d', 0x45, struct drm_amdgpu_info [32 B]) */
-#define MACRDNA_DRM_IOCTL_AMDGPU_INFO     0x40206445u
+#define MACRDNA_DRM_IOCTL_AMDGPU_INFO 0x40206445u
 
 /* AMDGPU_INFO query IDs whose replies describe GTT and are clamped. */
-#define MACRDNA_AMDGPU_QUERY_GTT_USAGE    0x11u
-#define MACRDNA_AMDGPU_QUERY_VRAM_GTT     0x14u
-#define MACRDNA_AMDGPU_QUERY_MEMORY       0x19u
+#define MACRDNA_AMDGPU_QUERY_GTT_USAGE 0x11u
+#define MACRDNA_AMDGPU_QUERY_VRAM_GTT 0x14u
+#define MACRDNA_AMDGPU_QUERY_MEMORY 0x19u
 
 /* struct drm_amdgpu_heap_info / struct drm_amdgpu_memory_info (AMDGPU_INFO_MEMORY) */
 struct macrdna_gaming_heap {
@@ -62,17 +62,15 @@ struct macrdna_gaming_vram_gtt {
  * the clamped total.
  */
 void macrdnad_gaming_clamp_memory_info(struct macrdna_gaming_memory_info *mem,
-				       uint64_t dart_ceiling_bytes,
-				       uint64_t dart_used_bytes);
+                                       uint64_t dart_ceiling_bytes, uint64_t dart_used_bytes);
 
 /* AMDGPU_INFO_VRAM_GTT: cap gtt_size at the ceiling. */
 void macrdnad_gaming_clamp_vram_gtt(struct macrdna_gaming_vram_gtt *info,
-				    uint64_t dart_ceiling_bytes);
+                                    uint64_t dart_ceiling_bytes);
 
 /* AMDGPU_INFO_GTT_USAGE: min(max(usage, dart_used_bytes), dart_ceiling_bytes). */
-uint64_t macrdnad_gaming_clamp_gtt_usage(uint64_t usage,
-					 uint64_t dart_ceiling_bytes,
-					 uint64_t dart_used_bytes);
+uint64_t macrdnad_gaming_clamp_gtt_usage(uint64_t usage, uint64_t dart_ceiling_bytes,
+                                         uint64_t dart_used_bytes);
 
 /*
  * Where the clamp-eligible result of one DRM_IOCTL_AMDGPU_INFO call sits in
@@ -95,10 +93,8 @@ struct macrdnad_gaming_info_target {
  * segments before it, plus the offset inside its segment. Returns true when a
  * target was found; otherwise false with *out zeroed.
  */
-bool macrdnad_gaming_find_info_target(uint32_t cmd,
-				      const void *req_frame,
-				      size_t req_len,
-				      struct macrdnad_gaming_info_target *out);
+bool macrdnad_gaming_find_info_target(uint32_t cmd, const void *req_frame, size_t req_len,
+                                      struct macrdnad_gaming_info_target *out);
 
 /*
  * Clamp the result at target->reply_offset in a completed reply frame in
@@ -106,29 +102,23 @@ bool macrdnad_gaming_find_info_target(uint32_t cmd,
  * to clamp or the reply is too short to hold the result.
  */
 bool macrdnad_gaming_clamp_info_reply(const struct macrdnad_gaming_info_target *target,
-				      void *reply_frame,
-				      size_t reply_len,
-				      uint64_t dart_ceiling_bytes,
-				      uint64_t dart_used_bytes);
+                                      void *reply_frame, size_t reply_len,
+                                      uint64_t dart_ceiling_bytes, uint64_t dart_used_bytes);
 
 /*
  * Inspect a completed MACRDNA_OP_LX_IOCTL request/reply frame pair: find the
  * target in the request, then clamp the reply with it. Returns true if
  * clamped, false otherwise.
  */
-bool macrdnad_gaming_clamp_ioctl_reply(uint32_t cmd,
-				       const void *req_frame,
-				       size_t req_len,
-				       void *reply_frame,
-				       size_t reply_len,
-				       uint64_t dart_ceiling_bytes,
-				       uint64_t dart_used_bytes);
+bool macrdnad_gaming_clamp_ioctl_reply(uint32_t cmd, const void *req_frame, size_t req_len,
+                                       void *reply_frame, size_t reply_len,
+                                       uint64_t dart_ceiling_bytes, uint64_t dart_used_bytes);
 
 /* The DART slab pool as macrdna_bridge_open() and macrdna_slab_pool_create() build it. */
 struct macrdnad_gaming_pool_geometry {
-	size_t   initial_slabs;
-	size_t   max_slabs;
-	size_t   slab_size_bytes;
+	size_t initial_slabs;
+	size_t max_slabs;
+	size_t slab_size_bytes;
 	uint64_t ceiling_bytes; /* max_slabs * slab_size_bytes */
 };
 
@@ -141,10 +131,8 @@ struct macrdnad_gaming_pool_geometry {
  * *out untouched, when the rounded slab size or the ceiling does not fit in
  * 64 bits.
  */
-bool macrdnad_gaming_resolve_pool(size_t slab_count,
-				  size_t max_slab_count,
-				  size_t slab_size_bytes,
-				  struct macrdnad_gaming_pool_geometry *out);
+bool macrdnad_gaming_resolve_pool(size_t slab_count, size_t max_slab_count, size_t slab_size_bytes,
+                                  struct macrdnad_gaming_pool_geometry *out);
 
 /*
  * Parse a --slab-mib style size: an unsigned integer (decimal, 0x hex or 0

@@ -885,8 +885,8 @@ static void *irq_poller_main(void *arg)
 static void log_pcie_link_status(void)
 {
 	uint16_t pci_status = 0;
-	if (dext_pci_config_read16(0x06, &pci_status) != 0 ||
-	    pci_status == 0xFFFFu || !(pci_status & 0x0010u))
+	if (dext_pci_config_read16(0x06, &pci_status) != 0 || pci_status == 0xFFFFu ||
+	    !(pci_status & 0x0010u))
 		return;
 	uint8_t cap = 0;
 	if (dext_pci_config_read8(0x34, &cap) != 0)
@@ -911,8 +911,9 @@ static void log_pcie_link_status(void)
 				unsigned int cur_spd = lsts & 0x0Fu;
 				unsigned int cur_wid = (lsts >> 4) & 0x3Fu;
 				fprintf(stderr,
-					"[macrdna] PCIe link: Gen%u x%u (cap Gen%u x%u, status=0x%04x)\n",
-					cur_spd, cur_wid, max_spd, max_wid, (unsigned)lsts);
+				        "[macrdna] PCIe link: Gen%u x%u (cap Gen%u x%u, "
+				        "status=0x%04x)\n",
+				        cur_spd, cur_wid, max_spd, max_wid, (unsigned)lsts);
 			}
 			return;
 		}
@@ -1102,13 +1103,14 @@ int macrdna_bridge_open(const struct macrdna_bridge_config *cfg)
 			unsigned long v = 0;
 			if (env_irq[0] >= '0' && env_irq[0] <= '9')
 				v = strtoul(env_irq, &end, 10);
-			if (errno == 0 && end && end != env_irq && *end == '\0' &&
-			    v >= 1ul && v <= 5000ul) {
+			if (errno == 0 && end && end != env_irq && *end == '\0' && v >= 1ul &&
+			    v <= 5000ul) {
 				g_irq_poll_us = (unsigned int)v;
 			} else {
 				fprintf(stderr,
-					"[macrdna] Warning: ignoring invalid MACRDNA_IRQ_POLL_US='%s' (expected 1..5000)\n",
-					env_irq);
+				        "[macrdna] Warning: ignoring invalid "
+				        "MACRDNA_IRQ_POLL_US='%s' (expected 1..5000)\n",
+				        env_irq);
 			}
 		}
 	}
@@ -1261,9 +1263,11 @@ void macrdna_bridge_get_stats(struct macrdna_bridge_stats *out)
 void macrdna_bridge_get_bar0_traps(uint64_t *reads_out, uint64_t *writes_out)
 {
 	if (reads_out)
-		*reads_out = (uint64_t)atomic_load_explicit(&g_bar0_trap_reads, memory_order_relaxed);
+		*reads_out =
+			(uint64_t)atomic_load_explicit(&g_bar0_trap_reads, memory_order_relaxed);
 	if (writes_out)
-		*writes_out = (uint64_t)atomic_load_explicit(&g_bar0_trap_writes, memory_order_relaxed);
+		*writes_out =
+			(uint64_t)atomic_load_explicit(&g_bar0_trap_writes, memory_order_relaxed);
 }
 
 void macrdna_bridge_get_identity(struct macrdna_pci_identity *out)

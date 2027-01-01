@@ -1079,7 +1079,7 @@ static void run_live_arm64_suites(void)
 #if !defined(__aarch64__)
 static void test_register_refused_off_arm64(void)
 {
-	struct fake_bar fb = { .expected_bar = 0, .fail_after = -1 };
+	struct fake_bar fb = {.expected_bar = 0, .fail_after = -1};
 	void *page = mmap(NULL, 16384u, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
 	CHECK(page != MAP_FAILED, "mmap PROT_NONE page");
 

@@ -17,28 +17,33 @@
 #include <sstream>
 #include <unistd.h>
 
-namespace macrdna::cli {
-namespace {
+namespace macrdna::cli
+{
+namespace
+{
 
 const char *connector_status_str(uint32_t st)
 {
 	switch (st) {
-	case 1u: return "connected";
-	case 2u: return "disconnected";
-	default: return "unknown";
+	case 1u:
+		return "connected";
+	case 2u:
+		return "disconnected";
+	default:
+		return "unknown";
 	}
 }
 
 /* Wire char[] fields are not guaranteed to be NUL-terminated: never read past the array. */
-template <size_t N>
-std::string_view bounded_cstr(const char (&buf)[N])
+template <size_t N> std::string_view bounded_cstr(const char (&buf)[N])
 {
 	return std::string_view(buf, ::strnlen(buf, N));
 }
 
 /* Copy conn into the fixed-size wire field. A name that would be truncated, or that carries an
  * embedded NUL, is rejected instead of silently addressing a different connector. */
-int set_connector_field(struct macrdna_display_ctrl_req &req, const std::string &conn, std::string &err)
+int set_connector_field(struct macrdna_display_ctrl_req &req, const std::string &conn,
+                        std::string &err)
 {
 	if (conn.size() >= sizeof(req.connector)) {
 		err = "connector name too long (max " + std::to_string(sizeof(req.connector) - 1u) +
@@ -60,45 +65,55 @@ void print_display_usage()
 		"Usage: macrdna display <subcommand> [options]\n"
 		"\n"
 		"Subcommands:\n"
-		"  status [--json]                         Show cached connector state and hotplug epoch\n"
-		"  probe  [--json]                         Probe connectors, EDIDs, and preferred modes\n"
-		"  modes  [connector|auto] [--json]        List probed display modes for a connector\n"
-		"  monitor [connector|auto] [--json]       Show EDID monitor name and physical size\n"
-		"  on     [connector|auto] [WxH[@Hz]]      Light a connector for direct Vulkan scanout\n"
+		"  status [--json]                         Show cached connector state and hotplug "
+		"epoch\n"
+		"  probe  [--json]                         Probe connectors, EDIDs, and preferred "
+		"modes\n"
+		"  modes  [connector|auto] [--json]        List probed display modes for a "
+		"connector\n"
+		"  monitor [connector|auto] [--json]       Show EDID monitor name and physical "
+		"size\n"
+		"  on     [connector|auto] [WxH[@Hz]]      Light a connector for direct Vulkan "
+		"scanout\n"
 		"  off                                     Restore prior output configuration\n"
 		"  pattern [connector|auto] [bars|white|gradient]\n"
 		"                                          Display a static KMS test pattern\n"
 		"  stats  [--json]                         Show display presentation statistics\n"
 		"  desktop [on|off|status] [--connector NAME] [--poll-ms MS] [--foreground]\n"
-		"                                          Mirror the macOS desktop to the eGPU display\n"
-		"                                          (LaunchAgent com.macrdna.display-agent; default: status)\n"
+		"                                          Mirror the macOS desktop to the eGPU "
+		"display\n"
+		"                                          (LaunchAgent com.macrdna.display-agent; "
+		"default: status)\n"
 		"\n"
 		"Global options:\n"
-		"  --socket PATH                           Daemon Unix socket (default: $MACRDNA_SOCKET)\n"
+		"  --socket PATH                           Daemon Unix socket (default: "
+		"$MACRDNA_SOCKET)\n"
 		"  --json                                  Emit JSON output\n"
 		"  -h, --help                              Show this help\n");
 }
 
 void print_desktop_usage()
 {
-	std::printf(
-		"Usage: macrdna display desktop [on|off|status] [options]\n"
-		"\n"
-		"Mirror the macOS desktop to a monitor on the eGPU through the display agent.\n"
-		"Requires macrdnad running with --display (macrdna service install --desktop does both).\n"
-		"\n"
-		"Actions:\n"
-		"  status                Show whether the display agent LaunchAgent is loaded (default)\n"
-		"  on                    Install and start the display agent LaunchAgent\n"
-		"  off                   Stop and remove the display agent LaunchAgent\n"
-		"\n"
-		"Options:\n"
-		"  --connector NAME      Connector to mirror to, or \"auto\" (default: auto)\n"
-		"  --poll-ms MS          Hotplug poll interval, 50-5000 (default: 250)\n"
-		"  --foreground          With 'on': run the agent in this terminal instead of launchd\n"
-		"  --socket PATH         Daemon Unix socket (default: $MACRDNA_SOCKET)\n"
-		"  --json                Emit JSON for 'status'\n"
-		"  -h, --help            Show this help\n");
+	std::printf("Usage: macrdna display desktop [on|off|status] [options]\n"
+	            "\n"
+	            "Mirror the macOS desktop to a monitor on the eGPU through the display agent.\n"
+	            "Requires macrdnad running with --display (macrdna service install --desktop "
+	            "does both).\n"
+	            "\n"
+	            "Actions:\n"
+	            "  status                Show whether the display agent LaunchAgent is loaded "
+	            "(default)\n"
+	            "  on                    Install and start the display agent LaunchAgent\n"
+	            "  off                   Stop and remove the display agent LaunchAgent\n"
+	            "\n"
+	            "Options:\n"
+	            "  --connector NAME      Connector to mirror to, or \"auto\" (default: auto)\n"
+	            "  --poll-ms MS          Hotplug poll interval, 50-5000 (default: 250)\n"
+	            "  --foreground          With 'on': run the agent in this terminal instead of "
+	            "launchd\n"
+	            "  --socket PATH         Daemon Unix socket (default: $MACRDNA_SOCKET)\n"
+	            "  --json                Emit JSON for 'status'\n"
+	            "  -h, --help            Show this help\n");
 }
 
 bool parse_u32_strict(std::string_view sv, uint32_t *out)
@@ -148,11 +163,8 @@ bool parse_pattern_name(std::string_view name, uint32_t *out)
 
 } /* namespace */
 
-int parse_display_mode_spec(std::string_view spec,
-			    uint32_t *width_out,
-			    uint32_t *height_out,
-			    uint32_t *refresh_mhz_out,
-			    std::string &err)
+int parse_display_mode_spec(std::string_view spec, uint32_t *width_out, uint32_t *height_out,
+                            uint32_t *refresh_mhz_out, std::string &err)
 {
 	if (!width_out || !height_out || !refresh_mhz_out) {
 		err = "internal null output pointer";
@@ -172,7 +184,7 @@ int parse_display_mode_spec(std::string_view spec,
 	std::string_view hz_sv;
 	size_t atpos = rest.find('@');
 	if (atpos != std::string_view::npos) {
-		h_sv  = rest.substr(0u, atpos);
+		h_sv = rest.substr(0u, atpos);
 		hz_sv = rest.substr(atpos + 1u);
 		if (hz_sv.empty()) {
 			err = "missing refresh rate after '@'";
@@ -181,8 +193,8 @@ int parse_display_mode_spec(std::string_view spec,
 	}
 
 	uint32_t w = 0, h = 0;
-	if (!parse_u32_strict(w_sv, &w) || !parse_u32_strict(h_sv, &h) ||
-	    w < 320u || w > 16384u || h < 200u || h > 16384u) {
+	if (!parse_u32_strict(w_sv, &w) || !parse_u32_strict(h_sv, &h) || w < 320u || w > 16384u ||
+	    h < 200u || h > 16384u) {
 		err = "invalid mode resolution (expected 320..16384)";
 		return -EINVAL;
 	}
@@ -208,15 +220,14 @@ int parse_display_mode_spec(std::string_view spec,
 		refresh_mhz = (uint32_t)std::llround(hz * 1000.0);
 	}
 
-	*width_out       = w;
-	*height_out      = h;
+	*width_out = w;
+	*height_out = h;
 	*refresh_mhz_out = refresh_mhz;
 	return 0;
 }
 
-int parse_display_cli_args(const std::vector<std::string> &args,
-			   DisplayCliParsed &out,
-			   std::string &err)
+int parse_display_cli_args(const std::vector<std::string> &args, DisplayCliParsed &out,
+                           std::string &err)
 {
 	out = DisplayCliParsed{};
 	std::vector<std::string> pos;
@@ -301,14 +312,15 @@ int parse_display_cli_args(const std::vector<std::string> &args,
 		out.action = DisplayCliParsed::Action::On;
 		out.req.subop = MACRDNA_DISP_OUTPUT_ON;
 		/* `on 1920x1080` omits the connector: connector names never begin with a digit. */
-		const bool mode_only = pos.size() == 2u && !pos[1].empty() &&
-				       pos[1][0] >= '0' && pos[1][0] <= '9';
-		if (set_connector_field(out.req, (pos.size() >= 2u && !mode_only) ? pos[1] : "auto", err) != 0)
+		const bool mode_only =
+			pos.size() == 2u && !pos[1].empty() && pos[1][0] >= '0' && pos[1][0] <= '9';
+		if (set_connector_field(out.req, (pos.size() >= 2u && !mode_only) ? pos[1] : "auto",
+		                        err) != 0)
 			return -EINVAL;
 		if (mode_only || pos.size() == 3u) {
 			const std::string &spec = mode_only ? pos[1] : pos[2];
 			if (parse_display_mode_spec(spec, &out.req.width, &out.req.height,
-						    &out.req.refresh_mhz, err) != 0)
+			                            &out.req.refresh_mhz, err) != 0)
 				return -EINVAL;
 		}
 		return 0;
@@ -330,11 +342,15 @@ int parse_display_cli_args(const std::vector<std::string> &args,
 		out.action = DisplayCliParsed::Action::Pattern;
 		out.req.subop = MACRDNA_DISP_SHOW_PATTERN;
 		/* `pattern white` omits the connector: a lone argument naming a pattern is the pattern. */
-		const bool pattern_only = pos.size() == 2u && parse_pattern_name(pos[1], &out.req.pattern);
-		if (set_connector_field(out.req, (pos.size() >= 2u && !pattern_only) ? pos[1] : "auto", err) != 0)
+		const bool pattern_only =
+			pos.size() == 2u && parse_pattern_name(pos[1], &out.req.pattern);
+		if (set_connector_field(out.req,
+		                        (pos.size() >= 2u && !pattern_only) ? pos[1] : "auto",
+		                        err) != 0)
 			return -EINVAL;
 		if (pos.size() == 3u && !parse_pattern_name(pos[2], &out.req.pattern)) {
-			err = "unknown pattern '" + pos[2] + "' (expected bars, white, or gradient)";
+			err = "unknown pattern '" + pos[2] +
+			      "' (expected bars, white, or gradient)";
 			return -EINVAL;
 		}
 		return 0;
@@ -363,8 +379,7 @@ std::string format_display_resp_human(const struct macrdna_display_ctrl_resp &re
 	case MACRDNA_DISP_OUTPUT_OFF:
 	case MACRDNA_DISP_SHOW_PATTERN: {
 		const auto &r = resp.u.report;
-		os << "Display: crtcs=" << r.crtcs
-		   << " connectors=" << r.connectors
+		os << "Display: crtcs=" << r.crtcs << " connectors=" << r.connectors
 		   << " showing=" << (r.showing ? "yes" : "no")
 		   << " hotplug_epoch=" << r.hotplug_epoch << "\n";
 		uint32_t n = r.connectors;
@@ -372,15 +387,15 @@ std::string format_display_resp_human(const struct macrdna_display_ctrl_resp &re
 			n = MACRDNA_DISPLAY_CONNECTORS_MAX;
 		for (uint32_t i = 0; i < n; ++i) {
 			const auto &c = r.connector[i];
-			os << "  " << bounded_cstr(c.name)
-			   << " (id=" << c.id << "): " << connector_status_str(c.status);
+			os << "  " << bounded_cstr(c.name) << " (id=" << c.id
+			   << "): " << connector_status_str(c.status);
 			if (c.preferred_width && c.preferred_height) {
-				os << " preferred=" << c.preferred_width << "x" << c.preferred_height
-				   << "@" << c.preferred_refresh << "Hz";
+				os << " preferred=" << c.preferred_width << "x"
+				   << c.preferred_height << "@" << c.preferred_refresh << "Hz";
 			}
 			if (c.lit) {
-				os << " [LIT " << c.lit_width << "x" << c.lit_height
-				   << "@" << c.lit_refresh << "Hz crtc=" << c.crtc << "]";
+				os << " [LIT " << c.lit_width << "x" << c.lit_height << "@"
+				   << c.lit_refresh << "Hz crtc=" << c.crtc << "]";
 			}
 			os << "\n";
 		}
@@ -389,19 +404,21 @@ std::string format_display_resp_human(const struct macrdna_display_ctrl_resp &re
 	case MACRDNA_DISP_MODES: {
 		const auto &m = resp.u.modes;
 		os << "Modes (" << m.count << "/" << m.total
-		   << ", status=" << connector_status_str(m.status)
-		   << ", size=" << m.width_mm << "x" << m.height_mm << "mm):\n";
+		   << ", status=" << connector_status_str(m.status) << ", size=" << m.width_mm
+		   << "x" << m.height_mm << "mm):\n";
 		uint32_t n = m.count;
 		if (n > MACRDNA_DISPLAY_MODES_MAX)
 			n = MACRDNA_DISPLAY_MODES_MAX;
 		for (uint32_t i = 0; i < n; ++i) {
 			char buf[96];
-			std::snprintf(buf, sizeof(buf), "  %ux%u @ %.3f Hz%s%s\n",
-				      (unsigned)m.mode[i].width,
-				      (unsigned)m.mode[i].height,
-				      (double)m.mode[i].refresh_mhz / 1000.0,
-				      (m.mode[i].flags & MACRDNA_DISPLAY_MODE_PREFERRED) ? " [preferred]" : "",
-				      (m.mode[i].flags & MACRDNA_DISPLAY_MODE_INTERLACE) ? " [interlace]" : "");
+			std::snprintf(
+				buf, sizeof(buf), "  %ux%u @ %.3f Hz%s%s\n",
+				(unsigned)m.mode[i].width, (unsigned)m.mode[i].height,
+				(double)m.mode[i].refresh_mhz / 1000.0,
+				(m.mode[i].flags & MACRDNA_DISPLAY_MODE_PREFERRED) ? " [preferred]"
+										   : "",
+				(m.mode[i].flags & MACRDNA_DISPLAY_MODE_INTERLACE) ? " [interlace]"
+										   : "");
 			os << buf;
 		}
 		break;
@@ -409,16 +426,15 @@ std::string format_display_resp_human(const struct macrdna_display_ctrl_resp &re
 	case MACRDNA_DISP_MONITOR: {
 		const auto &mon = resp.u.monitor;
 		os << "Monitor: name=\"" << bounded_cstr(mon.name)
-		   << "\" status=" << connector_status_str(mon.status)
-		   << " size=" << mon.width_mm << "x" << mon.height_mm << "mm\n";
+		   << "\" status=" << connector_status_str(mon.status) << " size=" << mon.width_mm
+		   << "x" << mon.height_mm << "mm\n";
 		break;
 	}
 	case MACRDNA_DISP_STATS: {
 		const auto &st = resp.u.stats;
 		os << "Display stats: frames_received=" << st.frames_received
 		   << " frames_flipped=" << st.frames_flipped
-		   << " frames_replaced=" << st.frames_replaced
-		   << " bytes=" << st.bytes
+		   << " frames_replaced=" << st.frames_replaced << " bytes=" << st.bytes
 		   << " error=" << st.error << "\n";
 		break;
 	}
@@ -441,9 +457,9 @@ std::string format_display_resp_json(const struct macrdna_display_ctrl_resp &res
 	case MACRDNA_DISP_OUTPUT_OFF:
 	case MACRDNA_DISP_SHOW_PATTERN: {
 		const auto &r = resp.u.report;
-		root["crtcs"]         = JsonValue((int64_t)r.crtcs);
-		root["showing"]       = JsonValue(r.showing != 0u);
-		root["pattern"]       = JsonValue((int64_t)r.pattern);
+		root["crtcs"] = JsonValue((int64_t)r.crtcs);
+		root["showing"] = JsonValue(r.showing != 0u);
+		root["pattern"] = JsonValue((int64_t)r.pattern);
 		root["hotplug_epoch"] = JsonValue((int64_t)r.hotplug_epoch);
 		JsonValue::Array conns;
 		uint32_t n = r.connectors;
@@ -452,16 +468,16 @@ std::string format_display_resp_json(const struct macrdna_display_ctrl_resp &res
 		for (uint32_t i = 0; i < n; ++i) {
 			const auto &c = r.connector[i];
 			JsonValue::Object co;
-			co["name"]              = JsonValue(std::string(bounded_cstr(c.name)));
-			co["id"]                = JsonValue((int64_t)c.id);
-			co["status"]            = JsonValue(std::string(connector_status_str(c.status)));
-			co["preferred_width"]   = JsonValue((int64_t)c.preferred_width);
-			co["preferred_height"]  = JsonValue((int64_t)c.preferred_height);
+			co["name"] = JsonValue(std::string(bounded_cstr(c.name)));
+			co["id"] = JsonValue((int64_t)c.id);
+			co["status"] = JsonValue(std::string(connector_status_str(c.status)));
+			co["preferred_width"] = JsonValue((int64_t)c.preferred_width);
+			co["preferred_height"] = JsonValue((int64_t)c.preferred_height);
 			co["preferred_refresh"] = JsonValue((int64_t)c.preferred_refresh);
-			co["lit"]               = JsonValue(c.lit != 0u);
-			co["lit_width"]         = JsonValue((int64_t)c.lit_width);
-			co["lit_height"]        = JsonValue((int64_t)c.lit_height);
-			co["lit_refresh"]       = JsonValue((int64_t)c.lit_refresh);
+			co["lit"] = JsonValue(c.lit != 0u);
+			co["lit_width"] = JsonValue((int64_t)c.lit_width);
+			co["lit_height"] = JsonValue((int64_t)c.lit_height);
+			co["lit_refresh"] = JsonValue((int64_t)c.lit_refresh);
 			conns.push_back(JsonValue(std::move(co)));
 		}
 		root["connectors"] = JsonValue(std::move(conns));
@@ -469,9 +485,9 @@ std::string format_display_resp_json(const struct macrdna_display_ctrl_resp &res
 	}
 	case MACRDNA_DISP_MODES: {
 		const auto &m = resp.u.modes;
-		root["status"]    = JsonValue(std::string(connector_status_str(m.status)));
-		root["total"]     = JsonValue((int64_t)m.total);
-		root["width_mm"]  = JsonValue((int64_t)m.width_mm);
+		root["status"] = JsonValue(std::string(connector_status_str(m.status)));
+		root["total"] = JsonValue((int64_t)m.total);
+		root["width_mm"] = JsonValue((int64_t)m.width_mm);
 		root["height_mm"] = JsonValue((int64_t)m.height_mm);
 		JsonValue::Array modes;
 		uint32_t n = m.count;
@@ -479,10 +495,11 @@ std::string format_display_resp_json(const struct macrdna_display_ctrl_resp &res
 			n = MACRDNA_DISPLAY_MODES_MAX;
 		for (uint32_t i = 0; i < n; ++i) {
 			JsonValue::Object mo;
-			mo["width"]       = JsonValue((int64_t)m.mode[i].width);
-			mo["height"]      = JsonValue((int64_t)m.mode[i].height);
+			mo["width"] = JsonValue((int64_t)m.mode[i].width);
+			mo["height"] = JsonValue((int64_t)m.mode[i].height);
 			mo["refresh_mhz"] = JsonValue((int64_t)m.mode[i].refresh_mhz);
-			mo["preferred"]   = JsonValue((m.mode[i].flags & MACRDNA_DISPLAY_MODE_PREFERRED) != 0u);
+			mo["preferred"] =
+				JsonValue((m.mode[i].flags & MACRDNA_DISPLAY_MODE_PREFERRED) != 0u);
 			modes.push_back(JsonValue(std::move(mo)));
 		}
 		root["modes"] = JsonValue(std::move(modes));
@@ -490,19 +507,19 @@ std::string format_display_resp_json(const struct macrdna_display_ctrl_resp &res
 	}
 	case MACRDNA_DISP_MONITOR: {
 		const auto &mon = resp.u.monitor;
-		root["name"]      = JsonValue(std::string(bounded_cstr(mon.name)));
-		root["status"]    = JsonValue(std::string(connector_status_str(mon.status)));
-		root["width_mm"]  = JsonValue((int64_t)mon.width_mm);
+		root["name"] = JsonValue(std::string(bounded_cstr(mon.name)));
+		root["status"] = JsonValue(std::string(connector_status_str(mon.status)));
+		root["width_mm"] = JsonValue((int64_t)mon.width_mm);
 		root["height_mm"] = JsonValue((int64_t)mon.height_mm);
 		break;
 	}
 	case MACRDNA_DISP_STATS: {
 		const auto &st = resp.u.stats;
 		root["frames_received"] = JsonValue((int64_t)st.frames_received);
-		root["frames_flipped"]  = JsonValue((int64_t)st.frames_flipped);
+		root["frames_flipped"] = JsonValue((int64_t)st.frames_flipped);
 		root["frames_replaced"] = JsonValue((int64_t)st.frames_replaced);
-		root["bytes"]           = JsonValue((int64_t)st.bytes);
-		root["error"]           = JsonValue((int64_t)st.error);
+		root["bytes"] = JsonValue((int64_t)st.bytes);
+		root["error"] = JsonValue((int64_t)st.error);
 		break;
 	}
 	default:
@@ -511,16 +528,17 @@ std::string format_display_resp_json(const struct macrdna_display_ctrl_resp &res
 	return json_stringify(JsonValue(std::move(root))) + "\n";
 }
 
-namespace {
+namespace
+{
 
 struct DesktopCliArgs {
 	enum class Action : uint8_t { Status, On, Off, Help };
-	Action      action     = Action::Status;
+	Action action = Action::Status;
 	std::string socket_path;
-	std::string connector  = "auto";
-	uint32_t    poll_ms    = 250u;
-	bool        foreground = false;
-	bool        json_out   = false;
+	std::string connector = "auto";
+	uint32_t poll_ms = 250u;
+	bool foreground = false;
+	bool json_out = false;
 };
 
 /* True when the first positional argument is "desktop" (global options may precede it). */
@@ -554,7 +572,8 @@ int parse_desktop_args(const std::vector<std::string> &args, DesktopCliArgs &out
 		} else if (a == "--foreground") {
 			out.foreground = true;
 		} else if (a == "--socket") {
-			if (i + 1u >= args.size() || args[i + 1u].empty() || args[i + 1u][0] == '-') {
+			if (i + 1u >= args.size() || args[i + 1u].empty() ||
+			    args[i + 1u][0] == '-') {
 				err = "--socket requires a path";
 				return -EINVAL;
 			}
@@ -576,10 +595,11 @@ int parse_desktop_args(const std::vector<std::string> &args, DesktopCliArgs &out
 				return -EINVAL;
 			}
 			const std::string &v = args[++i];
-			if (!parse_u32_strict(v, &out.poll_ms) ||
-			    out.poll_ms < kDisplayPollMsMin || out.poll_ms > kDisplayPollMsMax) {
-				err = "invalid --poll-ms '" + v + "' (expected " + std::to_string(kDisplayPollMsMin) +
-				      "-" + std::to_string(kDisplayPollMsMax) + ")";
+			if (!parse_u32_strict(v, &out.poll_ms) || out.poll_ms < kDisplayPollMsMin ||
+			    out.poll_ms > kDisplayPollMsMax) {
+				err = "invalid --poll-ms '" + v + "' (expected " +
+				      std::to_string(kDisplayPollMsMin) + "-" +
+				      std::to_string(kDisplayPollMsMax) + ")";
 				return -EINVAL;
 			}
 		} else if (!a.empty() && a[0] == '-') {
@@ -603,7 +623,8 @@ int parse_desktop_args(const std::vector<std::string> &args, DesktopCliArgs &out
 		else if (pos[1] == "status")
 			out.action = DesktopCliArgs::Action::Status;
 		else {
-			err = "unknown desktop action '" + pos[1] + "' (expected on, off, or status)";
+			err = "unknown desktop action '" + pos[1] +
+			      "' (expected on, off, or status)";
 			return -EINVAL;
 		}
 	}
@@ -617,23 +638,27 @@ int parse_desktop_args(const std::vector<std::string> &args, DesktopCliArgs &out
 void print_desktop_status(const InstallPaths &raw_paths, bool json_out)
 {
 	const InstallPaths paths = resolve_stable_service_paths(raw_paths);
-	const std::string label     = display_agent_service_label();
+	const std::string label = display_agent_service_label();
 	const std::string agent_bin = find_libexec_binary(paths, "macrdna-display-agent");
-	const bool loaded           = is_managed_service_loaded(label);
-	const bool installed        = ::access(agent_bin.c_str(), X_OK) == 0;
+	const bool loaded = is_managed_service_loaded(label);
+	const bool installed = ::access(agent_bin.c_str(), X_OK) == 0;
 
 	if (json_out) {
 		JsonValue::Object root;
-		root["service"]         = JsonValue(label);
-		root["loaded"]          = JsonValue(loaded);
-		root["agent_binary"]    = JsonValue(agent_bin);
+		root["service"] = JsonValue(label);
+		root["loaded"] = JsonValue(loaded);
+		root["agent_binary"] = JsonValue(agent_bin);
 		root["agent_installed"] = JsonValue(installed);
 		std::fputs((json_stringify(JsonValue(std::move(root))) + "\n").c_str(), stdout);
 		return;
 	}
 	std::printf("Desktop mirror: %s (%s %s)\n", loaded ? "on" : "off", label.c_str(),
-		    loaded ? "loaded" : "not loaded");
-	std::printf("Display agent:  %s%s\n", agent_bin.c_str(), installed ? "" : (std::string(" (not found; ") + display_agent_missing_hint(paths) + ")").c_str());
+	            loaded ? "loaded" : "not loaded");
+	std::printf(
+		"Display agent:  %s%s\n", agent_bin.c_str(),
+		installed ? ""
+			  : (std::string(" (not found; ") + display_agent_missing_hint(paths) + ")")
+				    .c_str());
 }
 
 int cmd_display_desktop(const InstallPaths &raw_paths, const std::vector<std::string> &args)
@@ -667,36 +692,39 @@ int cmd_display_desktop(const InstallPaths &raw_paths, const std::vector<std::st
 
 	const std::string agent_bin = find_libexec_binary(paths, "macrdna-display-agent");
 	if (::access(agent_bin.c_str(), X_OK) != 0) {
-		std::fprintf(stderr,
-			     "macrdna display desktop: macrdna-display-agent not found at %s (%s)\n",
-			     agent_bin.c_str(), display_agent_missing_hint(paths));
+		std::fprintf(
+			stderr,
+			"macrdna display desktop: macrdna-display-agent not found at %s (%s)\n",
+			agent_bin.c_str(), display_agent_missing_hint(paths));
 		return 1;
 	}
 
 	if (d.foreground) {
 		const std::string poll = std::to_string(d.poll_ms);
 		std::vector<char *> argv = {
-			const_cast<char *>(agent_bin.c_str()),
-			const_cast<char *>("--socket"),    const_cast<char *>(sock.c_str()),
-			const_cast<char *>("--connector"), const_cast<char *>(d.connector.c_str()),
-			const_cast<char *>("--poll-ms"),   const_cast<char *>(poll.c_str()),
-			nullptr,
+			const_cast<char *>(agent_bin.c_str()),   const_cast<char *>("--socket"),
+			const_cast<char *>(sock.c_str()),        const_cast<char *>("--connector"),
+			const_cast<char *>(d.connector.c_str()), const_cast<char *>("--poll-ms"),
+			const_cast<char *>(poll.c_str()),        nullptr,
 		};
 		std::fflush(nullptr);
 		::execv(agent_bin.c_str(), argv.data());
-		std::fprintf(stderr, "macrdna display desktop: cannot run %s: %s\n", agent_bin.c_str(),
-			     std::strerror(errno));
+		std::fprintf(stderr, "macrdna display desktop: cannot run %s: %s\n",
+		             agent_bin.c_str(), std::strerror(errno));
 		return 127;
 	}
 
-	if (int rc = enable_display_agent_service(paths, sock, d.connector, d.poll_ms, err); rc != 0) {
+	if (int rc = enable_display_agent_service(paths, sock, d.connector, d.poll_ms, err);
+	    rc != 0) {
 		std::fprintf(stderr, "macrdna display desktop: %s\n", err.c_str());
 		return 1;
 	}
 	print_desktop_status(paths, d.json_out);
 	if (!d.json_out) {
-		std::printf("Note: macOS may ask for Screen Recording permission the first time the display agent runs.\n"
-			    "The display engine must be enabled in macrdnad (macrdna service install --display).\n");
+		std::printf("Note: macOS may ask for Screen Recording permission the first time "
+		            "the display agent runs.\n"
+		            "The display engine must be enabled in macrdnad (macrdna service "
+		            "install --display).\n");
 	}
 	return 0;
 }
@@ -719,29 +747,29 @@ int cmd_display(const InstallPaths &paths, const std::vector<std::string> &args)
 		return 0;
 	}
 
-	const std::string sock = parsed.socket_path.empty() ? default_socket_path() : parsed.socket_path;
+	const std::string sock =
+		parsed.socket_path.empty() ? default_socket_path() : parsed.socket_path;
 	struct macrdna_display_ctrl_resp resp;
 	std::memset(&resp, 0, sizeof(resp));
 
-	int32_t rc = macrdna_rpc_once(sock.c_str(), 10000u, MACRDNA_OP_DISPLAY_CTRL,
-				      &parsed.req, (uint32_t)sizeof(parsed.req),
-				      &resp, (uint32_t)sizeof(resp));
+	int32_t rc = macrdna_rpc_once(sock.c_str(), 10000u, MACRDNA_OP_DISPLAY_CTRL, &parsed.req,
+	                              (uint32_t)sizeof(parsed.req), &resp, (uint32_t)sizeof(resp));
 	if (rc != 0) {
 		char errbuf[128];
 		const char *msg = macrdna_wire_strerror(rc, errbuf, sizeof(errbuf));
 		if (rc == -MACRDNA_LX_ENODEV) {
 			std::fprintf(stderr,
-				     "macrdna display: display engine disabled in macrdnad (%s).\n"
-				     "Restart macrdnad with --display (or MACRDNA_DISPLAY=1).\n",
-				     msg);
+			             "macrdna display: display engine disabled in macrdnad (%s).\n"
+			             "Restart macrdnad with --display (or MACRDNA_DISPLAY=1).\n",
+			             msg);
 		} else {
 			std::fprintf(stderr, "macrdna display: RPC failed (%s)\n", msg);
 		}
 		return 1;
 	}
 
-	std::string out = parsed.json_out ? format_display_resp_json(resp)
-					  : format_display_resp_human(resp);
+	std::string out =
+		parsed.json_out ? format_display_resp_json(resp) : format_display_resp_human(resp);
 	std::fputs(out.c_str(), stdout);
 	return 0;
 }

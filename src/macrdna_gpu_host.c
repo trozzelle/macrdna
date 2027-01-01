@@ -42,7 +42,7 @@ struct macrdna_gpu_host {
 	bool              bridge_opened;
 	bool              irq_poller_started;
 	bool              bootstrapped;
-	bool              recovery_attached;
+	bool recovery_attached;
 	bool              log_klog_events;
 	bool              crash_handlers_installed;
 	struct sigaction  prev_segv;
@@ -62,15 +62,14 @@ static void host_recovery_notify(const struct rt_recovery_state *st)
 		flags |= MACRDNA_RECOVERY_FLAG_WEDGED;
 	if (st->flags & RT_RECOVERY_LAST_VRAM_LOST)
 		flags |= MACRDNA_RECOVERY_FLAG_VRAM_LOST;
-	macrdna_recovery_record_state(st->generation, st->queue_resets,
-				      st->vram_lost, flags, st->last_result);
+	macrdna_recovery_record_state(st->generation, st->queue_resets, st->vram_lost, flags,
+	                              st->last_result);
 	fprintf(stderr,
-		"[macrdna] recovery state: gen=%llu queue_resets=%llu vram_lost=%llu flags=0x%x rc=%d%s\n",
-		(unsigned long long)st->generation,
-		(unsigned long long)st->queue_resets,
-		(unsigned long long)st->vram_lost,
-		st->flags, st->last_result,
-		(st->flags & RT_RECOVERY_WEDGED) ? " [WEDGED]" : "");
+	        "[macrdna] recovery state: gen=%llu queue_resets=%llu vram_lost=%llu flags=0x%x "
+	        "rc=%d%s\n",
+	        (unsigned long long)st->generation, (unsigned long long)st->queue_resets,
+	        (unsigned long long)st->vram_lost, st->flags, st->last_result,
+	        (st->flags & RT_RECOVERY_WEDGED) ? " [WEDGED]" : "");
 	fflush(stderr);
 }
 
@@ -366,15 +365,14 @@ int macrdna_gpu_host_open(const struct macrdna_gpu_host_config *cfg,
 	rt_recovery_set_notify(host_recovery_notify);
 	int rec_rc = rt_recovery_attach_pdev(host->pdev);
 	if (rec_rc != 0) {
-		fprintf(stderr, "[%s] rt_recovery_attach_pdev failed: %d\n",
-			host->tag, rec_rc);
+		fprintf(stderr, "[%s] rt_recovery_attach_pdev failed: %d\n", host->tag, rec_rc);
 		rt_recovery_set_notify(NULL);
 		rt_recovery_set_full_reset_gate(NULL);
 		goto err;
 	}
 	host->recovery_attached = true;
-	fprintf(stderr, "[%s] rt_recovery attached (full_reset=%s)\n",
-		host->tag, allow_full_reset ? "opt-in-gated" : "disabled-wedge");
+	fprintf(stderr, "[%s] rt_recovery attached (full_reset=%s)\n", host->tag,
+	        allow_full_reset ? "opt-in-gated" : "disabled-wedge");
 
 	*out = host;
 	return 0;
