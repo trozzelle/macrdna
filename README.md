@@ -17,7 +17,7 @@ Plug an AMD RDNA desktop card into a Thunderbolt eGPU enclosure and use it from 
 
 ### AI inference and compute
 
-Run `llama.cpp` on the AMD eGPU (`-dev Vulkan0`) or split layers across the AMD card and Apple Silicon in one process (`-dev Vulkan0,MTL0`) over a zero-copy Metal ↔ AMD memory fabric. `macrdna` also ships opt-in recipes for `stable-diffusion.cpp` and `loom-serve`, native HIP 7 with a local `macrdna hipcc` compiler (no Docker or Linux required), HSA, and Mesa RADV Vulkan 1.4.
+Run `llama.cpp` on the AMD eGPU (`-dev Vulkan0`) or split layers across the AMD card and Apple Silicon in one process (`-dev Vulkan0,MTL0`). `macrdna` also ships opt-in recipes for `stable-diffusion.cpp` and `loom-serve`, native HIP 7 with a local `macrdna hipcc` compiler (no Docker or Linux required), HSA, Mesa RADV Vulkan 1.4, and a zero-copy Metal ↔ AMD memory fabric (`libmacrdna_metal`).
 
 ```sh
 macrdna app install llama
@@ -27,10 +27,10 @@ macrdna hipcc --genco -o kernel.hsaco kernel.hip
 
 ### Gaming
 
-Run Direct3D 8–12 and Vulkan games through CrossOver or Wine (`arm64` WoW64 and Rosetta 2 `x86_64`) on universal Mesa RADV with DXVK and vkd3d-proton. Games present zero-copy to your Mac display through a Metal WSI, or scan out directly to a monitor plugged into the AMD eGPU (`--display`).
+Run Direct3D 8–12 and Vulkan games through CrossOver or Wine on Mesa RADV with DXVK and vkd3d-proton. Default installs cover native `arm64` WoW64 bottles; Rosetta 2 `x86_64` bottles require an opt-in universal RADV build (`./install.sh --radv-universal` or `macrdna runtime install radv --universal`; see [docs/RECIPES.md](docs/RECIPES.md)). Games present zero-copy to your Mac display through a Metal WSI, or scan out directly to a monitor plugged into the AMD eGPU (`--display`).
 
 ```sh
-macrdna daemon --gaming            # add --display for direct eGPU monitor output
+macrdna service install --gaming   # add --display for direct eGPU monitor output
 macrdna gaming install
 macrdna gaming bottle enable Steam
 ```
