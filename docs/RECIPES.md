@@ -16,13 +16,14 @@ Each recipe provides `install.sh` and `run.sh`. `install.sh` accepts `--prefix <
 ## CLI
 
 ```sh
-macrdna app list                      # llama, sd, loom with installed / not installed
+macrdna app list                      # llama, sd, loom, gaming with installed / not installed
 macrdna app install <app>
 macrdna app run|serve|bench <app> [args...]
 macrdna app remove <app>
+macrdna gaming <install|bottle|run|bench> [args...]   # shortcut for the gaming recipe
 ```
 
-Running an app that is not installed fails with `macrdna app install <app>`.
+Running an app that is not installed fails with `macrdna app install <app>`. (`macrdna app serve gaming` is rejected because `gaming` has no server mode.)
 
 ## `llama` (llama.cpp)
 
@@ -63,6 +64,26 @@ macrdna app install loom
 macrdna app run loom -- amdf-info
 macrdna app serve loom -- --model=/path/to/loom-model --preset=chat-r9700
 ```
+
+## `gaming` (DXVK + vkd3d-proton for CrossOver / Wine)
+
+- **Pins:** **DXVK** v2.6.1 (Direct3D 8/9/10/11 → Vulkan) and **vkd3d-proton** v2.14.1 (Direct3D 12 → Vulkan) release archives, SHA-256 verified before extraction.
+- **Installs:** `<prefix>/apps/gaming/bin/macrdna-wine`, `<prefix>/apps/gaming/bin/bench_micro`, `<prefix>/apps/gaming/dlls/{dxvk,vkd3d-proton}`, `<prefix>/apps/gaming/bench/`, and (unless `--no-vulkan-loader` is passed) an `x86_64` + `arm64` Khronos `libvulkan.1.dylib` under `<prefix>/apps/gaming/lib/`.
+- **Needs:** universal `arm64 + x86_64` RADV runtime (`macrdna runtime install radv --universal` or `make radv-universal`) for Rosetta 2 bottles (native `arm64` WoW64 bottles work with `arm64`-only RADV), CrossOver or Wine, `zstd`, and `cmake` (for the Vulkan loader). Start `macrdnad` with `--gaming` (1536 MiB DART slab ceiling), and add `--display` for direct eGPU monitor scanout.
+
+```sh
+macrdna gaming install
+macrdna gaming bottle list
+macrdna gaming bottle enable Steam                    # Mac-screen presentation via Metal WSI
+macrdna gaming bottle enable Steam --output auto --mode fullscreen --hud fps
+macrdna gaming bottle disable Steam                   # restore cxbottle.conf, user.reg, and DLLs
+macrdna gaming run -- --bottle ~/Games/prefix -- game.exe
+macrdna gaming bench run --apis dx12,dx11,vulkan --repeat 3 --out ~/bench-out
+```
+
+`macrdna gaming bottle` snapshots original `cxbottle.conf`, `user.reg`, and DLLs transactionally into `.macrdna-gaming.state` / `.macrdna-gaming.backup` inside the bottle, rejects symlinked managed files or paths escaping the bottle, refuses to edit while a live `wineserver` holds the bottle (unless `--force`), and restores original files cleanly on `disable`.
+
+Full gaming, CrossOver bottle, unattended benchmark (`macrdna gaming bench`), and `bench_micro` reference: [../recipes/gaming/README.md](../recipes/gaming/README.md).
 
 ## Prerequisites and tips
 

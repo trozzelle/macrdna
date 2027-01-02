@@ -23,14 +23,16 @@ Run `macrdna --help` or `macrdna <command> --help` for the full option list of y
 | `status`, `stat` | Live GPU telemetry from `macrdnad` |
 | `doctor` | Check the host and report problems with remediation |
 | `power` | Show or change the power cap and fan/acoustic limits |
-| `service` | Manage the `com.macrdna.macrdnad` LaunchAgent |
+| `display` | Inspect or drive monitors attached to the AMD GPU, or mirror the macOS desktop |
+| `service` | Manage macOS `launchd` LaunchAgents (`macrdnad`, `display-agent`, servers) |
 | `logs` | Show or follow service logs |
 | `gpu` | Coordinate Apple GPU and AMD GPU workloads |
 | `runtime` | Install, list, or remove optional runtimes |
 | `hipcc` | Compile HIP device code |
 | `exec` | Run a command with a GPU runtime environment configured |
 | `sdk` | Inspect SDK paths/status and manage Vulkan ICD & `sdk.json` auto-discovery |
-| `app` | Manage opt-in applications (`llama`, `sd`, `loom`) |
+| `app` | Manage opt-in applications (`llama`, `sd`, `loom`, `gaming`) |
+| `gaming` | Shortcut for the `gaming` recipe (`install`, `bottle`, `run`, `bench`) |
 | `version` | Print version and build ID (`--json` for machine output) |
 
 ### First-run setup
@@ -57,7 +59,7 @@ Pass `--purge` to also delete `~/.config/macrdna`, `~/.cache/macrdna`, and `~/Li
 ### Daemon and telemetry
 
 ```sh
-macrdna daemon [--device <spec>] [--socket <path>] [--power-limit <W>] [--no-overdrive]
+macrdna daemon [--device <spec>] [--socket <path>] [--gaming] [--display] [--power-limit <W>] [--no-overdrive]
 macrdna status [--json] [--watch [SEC]]
 macrdna doctor [--json]
 macrdna logs [-f]
@@ -73,11 +75,14 @@ macrdna logs [-f]
 | `--device SEL` | `auto`, `index:N`, or `pci:1002:XXXX` (default `$MACRDNA_DEVICE`, else `auto`) |
 | `--reset` / `--no-reset` | Reset the GPU on open (default: reset) |
 | `--slabs N`, `--max-slabs M`, `--slab-mib S` | DART slab pool: initial count, maximum count, slab size in MiB (default `8`, `16`, `64`) |
+| `--gaming` | Gaming DART preset (`--slabs 4 --max-slabs 12 --slab-mib 128` = `1536 MiB`; explicit slab flags override it) |
 | `--irq-poll-us U` | Interrupt-ring poll interval in microseconds (default `50`) |
 | `--firmware-dir PATH` | External `amdgpu` firmware directory (default `$MACRDNA_FW_DIR`, else relative to the executable) |
 | `--power-limit W` | Boot-time power cap override, 1–2000 W, not persisted |
 | `--power-config PATH` / `--no-power-config` | `power.json` location, or disable loading and saving |
 | `--no-overdrive` | Do not enable SMU OverDrive (disables fan and acoustic tuning) |
+| `--display` / `--no-display` | Enable or disable `amdgpu` Display Core (DCN) and `LX_SCANOUT` (default: disabled; also `$MACRDNA_DISPLAY=1`) |
+| `--display-surface-mib M` | Maximum DART memory reserved for display scanout surfaces in MiB (default `256`) |
 | `--version` | Print version and build ID |
 
 ### `macrdna-stat`
@@ -104,10 +109,28 @@ macrdna power reset [target] [--no-save]    # restore VBIOS defaults
 
 The three fan modes (acoustic/temperature target, `--fan-min-pwm`, `--fan-curve`) are mutually exclusive per request; `--zero-rpm on|off` combines with any of them. Settings are saved to `~/.config/macrdna/power.json` (`$MACRDNA_POWER_CONFIG`) and reapplied when `macrdnad` starts. Startup precedence is `--power-limit`, then `power.json`, then VBIOS defaults. If a VBIOS does not expose OverDrive controls, `macrdnad` logs one notice and serves read-only sensors. See [HARDWARE.md](HARDWARE.md) for thermal and PSU cautions.
 
+### Display and desktop mirroring
+
+Requires `macrdnad --display` (or `macrdna service install --display`).
+
+```sh
+macrdna display status [--json]
+macrdna display probe [--json]
+macrdna display modes [connector|auto] [--json]
+macrdna display monitor [connector|auto] [--json]
+macrdna display on [connector|auto] [WxH[@Hz]]
+macrdna display off
+macrdna display pattern [connector|auto] [bars|white|gradient]
+macrdna display stats [--json]
+macrdna display desktop [on|off|status] [--connector NAME] [--poll-ms MS] [--foreground]
+```
+
+`macrdna display desktop on` installs and starts the `com.macrdna.display-agent` LaunchAgent (`macrdna-display-agent`), mirroring a virtual macOS display onto a monitor wired to the AMD GPU via Metal dirty-rect blitting.
+
 ### Services
 
 ```sh
-macrdna service install      # write and bootstrap ~/Library/LaunchAgents/com.macrdna.macrdnad.plist
+macrdna service install [--gaming] [--display] [--desktop] [--desktop-connector NAME] [--desktop-poll-ms MS]
 macrdna service status
 macrdna service start
 macrdna service stop
@@ -116,6 +139,8 @@ macrdna service logs [-f]    # ~/Library/Logs/macrdna/ (alias: macrdna logs)
 macrdna service uninstall
 macrdna logs [-f]            # ~/Library/Logs/macrdna/
 ```
+
+Pass `--gaming` to configure `macrdnad` with the 1536 MiB gaming DART preset, `--display` to enable direct scanout, or `--desktop` (implies `--display`) to also install `com.macrdna.display-agent`. `--no-gaming`, `--no-display`, and `--no-desktop` explicitly disable the matching option.
 
 The repository also contains `scripts/macrdna-service.sh`, a source-tree helper that renders `packaging/macos/com.macrdna.macrdnad.plist.in` (`render` prints it without calling `launchctl`). Keep model files used by LaunchAgents on internal storage; headless agents cannot answer the macOS permission prompt for `/Volumes/*`.
 
@@ -139,9 +164,10 @@ Metal and AMD jobs run in parallel; `both` (alias `all`) jobs reserve whichever 
 
 ```sh
 macrdna runtime list
-macrdna runtime install tinygpu      # pinned Apple-signed TinyGPU.app: SHA-256 + codesign + TeamIdentifier
+macrdna runtime install tinygpu          # pinned Apple-signed TinyGPU.app: SHA-256 + codesign + TeamIdentifier
 macrdna runtime install hip radv hsa
-macrdna runtime install firmware-all # full RDNA 3/4 amdgpu firmware set
+macrdna runtime install radv --universal # universal arm64 + x86_64 RADV for Rosetta 2, CrossOver, and Wine
+macrdna runtime install firmware-all     # full RDNA 3/4 amdgpu firmware set
 macrdna runtime remove hip
 ```
 
@@ -151,7 +177,7 @@ macrdna runtime remove hip
 
 ```sh
 macrdna hipcc --genco --offload-arch=gfx1201 -o kernel.hsaco kernel.hip
-macrdna exec vulkan -- vulkaninfo --summary
+macrdna exec vulkan [--output <DP-1|auto>] [--mode <fullscreen|windowed>] -- vulkaninfo --summary
 macrdna exec hip -- ./your-hip-app
 macrdna exec hsa -- ./your-hsa-app
 macrdna exec drm -- ./your-drm-app
@@ -171,12 +197,17 @@ macrdna sdk register [--no-vulkan] [--force] # write ~/.config/macrdna/sdk.json 
 macrdna sdk unregister [--all]           # remove user sdk.json and Vulkan ICD owned by this prefix
 
 macrdna app list
-macrdna app install <llama|sd|loom> [--vulkan-only] [--reconfigure]
+macrdna app install <llama|sd|loom|gaming> [--vulkan-only] [--reconfigure]
 macrdna app run|serve|bench <app> [args...]
 macrdna app remove <app>
+
+macrdna gaming install [args...]
+macrdna gaming bottle <list|status|enable|disable> ...
+macrdna gaming run [args...]
+macrdna gaming bench <prepare|run|compare> ...
 ```
 
-`macrdna app run` fails fast with `macrdna app install <app>` when the app is not installed. `remove` deletes only `<prefix>/apps/<app>`. See [RECIPES.md](RECIPES.md).
+`macrdna app run` fails fast with `macrdna app install <app>` when the app is not installed. `remove` deletes only `<prefix>/apps/<app>`. See [RECIPES.md](RECIPES.md) and [../recipes/gaming/README.md](../recipes/gaming/README.md).
 
 ## Environment variables
 
@@ -195,6 +226,13 @@ macrdna app remove <app>
 | `MACRDNA_ROCM_PATH` | `<prefix>/share/macrdna/rocm-sysroot/opt/rocm-7.0.0` | ROCm headers and device bitcode |
 | `MACRDNA_OFFLOAD_ARCH` | live target | Default `hipcc` device ISA |
 | `MACRDNA_APP_SRC_DIR` | `~/.cache/macrdna/src/<app>` | Recipe source checkouts |
+| `MACRDNA_DISPLAY` | `0` | Enable `macrdnad` Display Core / `LX_SCANOUT` when set to `1` |
+| `MACRDNA_NOREPLY_CS` | `1` | Inline-FIFO fire-and-forget `AMDGPU_CS` pipelining (`0` disables) |
+| `MACRDNA_ALLOW_FULL_RESET` | `0` | Opt-in Mode 1 ASIC reset on unrecoverable hang (blocked while any BAR map is active) |
+| `MACRDNA_WSI_STATS_SHM` | `1` | Publish `/macrdna_wsi_stats_<pid>` presentation telemetry (`0` disables) |
+| `MACRDNA_CROSSOVER_APP` | auto-detected | Override CrossOver app bundle path for `macrdna gaming bench` |
+| `MACRDNA_BENCH_BASE` | `~/Library/Application Support/macrdna/bench` | Base directory for `macrdna gaming bench` fixtures and results |
+| `RADV_MACRDNA_MIRROR` | `0` | Opt-in VRAM mirroring for descriptors, IBs, and uploads (`1` enables; `RADV_MACRDNA_MIRROR_EDB`, `RADV_MACRDNA_MIRROR_INLINE_WAIT`, `RADV_MACRDNA_MIRROR_STATS` refine behavior) |
 
 ## Exit status
 
