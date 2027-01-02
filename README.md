@@ -9,7 +9,7 @@
 
 Plug an AMD RDNA desktop card into a Thunderbolt eGPU enclosure and use it from macOS with System Integrity Protection left on. `macrdna` runs the upstream Linux `amdgpu` and `amdkfd` drivers inside a userspace daemon (`macrdnad`) on top of the stock, Apple-signed `TinyGPU.app` DriverKit extension. No kernel extension, no custom DriverKit signing, and no SIP changes.
 
-[What you can run](#what-you-can-run) · [Benchmarks](#benchmarks) · [Hardware support](#hardware-support) · [Install](#install) · [Quick start](#quick-start) · [SDK](#sdk) · [Documentation](#documentation) · [Acknowledgments](#acknowledgments)
+[What you can run](#what-you-can-run) · [Benchmarks](#benchmarks) · [Hardware support](#hardware-support) · [Architecture](#architecture) · [Install](#install) · [Quick start](#quick-start) · [SDK](#sdk) · [Documentation](#documentation) · [Acknowledgments](#acknowledgments)
 
 ---
 
@@ -58,6 +58,32 @@ On the same R9700 eGPU and Apple Silicon host, `llama.cpp`'s `test-backend-ops` 
 | RDNA 3 boards (`gfx1100`, `gfx1101`, `gfx1102`) | `1002:XXXX` | Experimental / community-tested |
 
 The R9700 is the only GPU verified end to end by the maintainers. Other RDNA 3 and RDNA 4 cards supported by upstream Linux `amdgpu` should initialize after running `macrdna runtime install firmware-all` and selecting the card with `--device pci:1002:XXXX`. `macrdnad` reads the live PCI ID, `gfx` target, VRAM size, and power limits from the driver, and only ever opens AMD (`0x1002`) devices so other attached eGPUs are left untouched. See [docs/HARDWARE.md](docs/HARDWARE.md).
+
+## Architecture
+
+```text
+   Inference (llama.cpp · sd · HIP/HSA)       Gaming (CrossOver · Wine · Vulkan)
+     │ RADV · libamdhip64 · libhsa-runtime64     │ DXVK / vkd3d-proton · RADV + Metal WSI
+     ▼                                           ▼
+  ┌──────────────────────────────────────────────────────────────────────────────────────┐
+  │ SDK prefix: libvulkan_radeon · libmacrdna_wsi_metal · libamdhip64 · libhsa-runtime64 │
+  │             libdrm_mlg · libmacrdna_metal · macrdna-hipcc · pkg-config · CMake       │
+  └──────────────────────────────────────────┬───────────────────────────────────────────┘
+                                             │ Unix socket (/tmp/macrdnad.sock, 0600) · Wire v2
+                                             ▼
+  ┌──────────────────────────────────────────────────────────────────────────────────────┐
+  │ macrdnad: userspace amdgpu + amdkfd (mac_linuxgpu), DART slab pool,                  │
+  │           IH-ring poller, BAR fault trap, direct display scanout, OverDrive control  │
+  └──────────────────────────────────────────┬───────────────────────────────────────────┘
+                                             │ private Unix socket
+                                             ▼
+                      TinyGPU.app (stock Apple-signed .dext, SIP enabled)
+                                             │ PCIe over Thunderbolt
+                                             ▼
+                                     AMD RDNA eGPU
+```
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the daemon, Wire v2 protocol, and memory model.
 
 ## Install
 
