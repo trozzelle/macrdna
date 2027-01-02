@@ -22,7 +22,8 @@ macrdna is a zero-SIP userspace AMD RDNA GPU driver, multi-runtime SDK, and opt-
 | `src/cli/` | C++20 `macrdna` CLI |
 | `mk/`, `Makefile` | Build, ASan suite, prefix targets |
 | `scripts/` | Upstream fetchers, runtime builders, `install-prefix.sh`, release and packaging tools |
-| `recipes/` | Opt-in `llama`, `sd`, `loom` |
+| `patches/` | Staged `mac_linuxgpu` (`0001..0005`) and Mesa RADV (`0001..0008`) patches |
+| `recipes/` | Opt-in `llama`, `sd`, `loom`, `gaming` |
 | `docs/adr/` | Architectural Decision Records for Wire v2, AMD-safe device selection, and recipe isolation |
 | `packaging/` | `launchd` template, Hardened Runtime entitlements, macOS `.pkg` templates, Homebrew formula template, CMake config template |
 | `tests/` | Offline unit and ASan tests, SDK consumer, installer, and recipe tests |
