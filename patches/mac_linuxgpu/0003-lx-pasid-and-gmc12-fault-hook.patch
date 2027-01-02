@@ -1,0 +1,156 @@
+--- a/linuxu/headers/rt/lx_files.h	2026-12-20 10:34:42
++++ b/linuxu/headers/rt/lx_files.h	2026-12-20 10:34:43
+@@ -42,6 +42,7 @@
+ #ifndef LINUXU_RT_LX_FILES_H
+ #define LINUXU_RT_LX_FILES_H
+ 
++#include <stdbool.h>
+ #include <stddef.h>
+ #include <stdint.h>
+ #include <rt/lx_abi.h>
+@@ -70,7 +71,15 @@
+ /* Clients still being destroyed by rt_lx_client_retire. */
+ unsigned int rt_lx_retiring(void);
+ int rt_lx_client_pid(const struct rt_lx_client *c);
++uint32_t rt_lx_client_pasid(struct rt_lx_client *c, int fd);
+ 
++/* Called from gmc_v12_0_process_interrupt() after retry-fault handling
++ * and before printk_ratelimit(). Invoked on the IH-poller thread. */
++typedef void (*rt_gmc12_fault_fn)(uint64_t addr, uint32_t pasid, uint32_t vmid,
++				  uint32_t client_id, uint32_t ring_id,
++				  uint32_t status, bool write_fault);
++void rt_gmc12_set_fault_notify(rt_gmc12_fault_fn fn);
++
+ /* The display hooks for the client's primary-node files and LX_SCANOUT
+  * (lx_internal.h; the driver's are rt_display_lx_hooks). Without them the
+  * primary node does not open and LX_SCANOUT is -ENODEV. Set once, before
+--- a/linuxu/src/amdgpu-rt/lx_internal.h	2026-12-07 10:47:41
++++ b/linuxu/src/amdgpu-rt/lx_internal.h	2026-12-20 10:34:43
+@@ -25,6 +25,8 @@
+ 		  int (*add)(void *arg, uint32_t bar, uint64_t addr, uint64_t bytes),
+ 		  void *arg);
+ void rt_lx_gem_unpin(void *pinned);
++/* Return the GPUVM PASID for an open DRM file, or 0 if unavailable. */
++uint32_t rt_lx_file_pasid(struct file *file);
+ 
+ /* What a client's primary-node files and LX_SCANOUT need from the display
+  * (display.c's rt_display_lx_hooks; rt_lx_client_set_display). */
+--- a/linuxu/src/amdgpu-rt/lx_files.c	2026-12-20 10:34:42
++++ b/linuxu/src/amdgpu-rt/lx_files.c	2026-12-20 10:34:43
+@@ -185,6 +185,35 @@
+ 	return c ? linuxu_process_leader(c->proc)->pid : 0;
+ }
+ 
++static uint32_t file_device(struct rt_lx_client *c, struct file *file);
++static int call_begin(struct rt_lx_client *c);
++static void call_end(struct rt_lx_client *c);
++
++uint32_t rt_lx_client_pasid(struct rt_lx_client *c, int fd)
++{
++	struct linuxu_process_saved saved;
++	struct file *file;
++	uint32_t pasid = 0;
++
++	if (!c || fd < 0)
++		return 0;
++	if (call_begin(c))
++		return 0;
++	if (!linuxu_process_enter(c->proc, &saved)) {
++		file = fget(fd);
++		if (file) {
++			uint32_t dev = file_device(c, file);
++
++			if (dev == MLG_LX_DEV_RENDER || dev == MLG_LX_DEV_PRIMARY)
++				pasid = rt_lx_file_pasid(file);
++			fput(file);
++		}
++		linuxu_process_leave(&saved);
++	}
++	call_end(c);
++	return pasid;
++}
++
+ /* Admit one call into the process; -ESRCH once the client is going away. */
+ static int call_begin(struct rt_lx_client *c)
+ {
+--- a/linuxu/src/amdgpu-rt/lx_gem.c	2026-12-07 10:47:41
++++ b/linuxu/src/amdgpu-rt/lx_gem.c	2026-12-20 10:34:43
+@@ -139,3 +139,14 @@
+ 	}
+ 	drm_gem_object_put(&abo->tbo.base);
+ }
++
++uint32_t rt_lx_file_pasid(struct file *file)
++{
++	struct amdgpu_fpriv *fpriv = NULL;
++
++	if (!file || !file->private_data)
++		return 0;
++	if (amdgpu_file_to_fpriv(file, &fpriv) != 0 || !fpriv)
++		return 0;
++	return (uint32_t)fpriv->vm.pasid;
++}
+--- a/third_party/linux/drivers/gpu/drm/amd/amdgpu/gmc_v12_0.c	2026-12-20 10:34:42
++++ b/third_party/linux/drivers/gpu/drm/amd/amdgpu/gmc_v12_0.c	2026-12-20 10:34:43
+@@ -24,6 +24,7 @@
+ #include <linux/pci.h>
+ 
+ #include <drm/drm_cache.h>
++#include <rt/lx_files.h>
+ 
+ #include "amdgpu.h"
+ #include "amdgpu_atomfirmware.h"
+@@ -45,6 +46,13 @@
+ #include "athub_v4_1_0.h"
+ #include "umc_v8_14.h"
+ 
++static rt_gmc12_fault_fn rt_gmc12_fault_notify;
++
++void rt_gmc12_set_fault_notify(rt_gmc12_fault_fn fn)
++{
++	__atomic_store_n(&rt_gmc12_fault_notify, fn, __ATOMIC_RELEASE);
++}
++
+ static int gmc_v12_0_ecc_interrupt_state(struct amdgpu_device *adev,
+ 					 struct amdgpu_irq_src *src,
+ 					 unsigned type,
+@@ -133,6 +141,15 @@
+ 					     entry->vmid_src ? AMDGPU_MMHUB0(0) : AMDGPU_GFXHUB(0));
+ 	}
+ 
++	{
++		rt_gmc12_fault_fn notify =
++			__atomic_load_n(&rt_gmc12_fault_notify, __ATOMIC_ACQUIRE);
++		if (notify)
++			notify((uint64_t)addr, (uint32_t)entry->pasid,
++			       (uint32_t)entry->vmid, (uint32_t)entry->client_id,
++			       (uint32_t)entry->ring_id, status, write_fault);
++	}
++
+ 	if (printk_ratelimit()) {
+ 		struct amdgpu_task_info *task_info;
+ 
+--- a/linuxu/tests/test_lx_files.c	2026-12-07 10:47:41
++++ b/linuxu/tests/test_lx_files.c	2026-12-20 10:34:43
+@@ -259,6 +259,11 @@
+ 	(void)pinned;
+ 	abort();
+ }
++uint32_t rt_lx_file_pasid(struct file *file)
++{
++	(void)file;
++	return 0;
++}
+ 
+ /* ---- the client side ---- */
+ 
+--- a/linuxu/tests/test_kfd_session.c	2026-12-07 10:47:41
++++ b/linuxu/tests/test_kfd_session.c	2026-12-20 10:34:43
+@@ -112,6 +112,7 @@
+ 	return -ENODEV;
+ }
+ void rt_lx_gem_unpin(void *pinned) { (void)pinned; }
++uint32_t rt_lx_file_pasid(struct file *file) { (void)file; return 0; }
+ 
+ /* ioctl(2) as libmlg_drm frames it: this test's memory is the client's. */
+ static long lx_ioctl(struct rt_lx_client *c, uint32_t dev, int fd, uint32_t cmd, void *arg)

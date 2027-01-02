@@ -1,0 +1,51 @@
+--- a/third_party/linux/drivers/gpu/drm/amd/amdgpu/amdgpu_vm.c
++++ b/third_party/linux/drivers/gpu/drm/amd/amdgpu/amdgpu_vm.c
+@@ -1193,16 +1193,19 @@
+ 		num_entries = cursor.size >> AMDGPU_GPU_PAGE_SHIFT;
+ 		if (pages_addr) {
+ 			bool contiguous = true;
++			uint64_t pfn = cursor.start >> PAGE_SHIFT;
++			uint64_t page_off = cursor.start & ~PAGE_MASK;
++			uint64_t first_entries =
++				(PAGE_SIZE - page_off) >> AMDGPU_GPU_PAGE_SHIFT;
+ 
+-			if (num_entries > AMDGPU_GPU_PAGES_IN_CPU_PAGE) {
+-				uint64_t pfn = cursor.start >> PAGE_SHIFT;
+-				uint64_t count;
++			if (num_entries > first_entries) {
++				uint64_t count, run_entries;
+ 
+ 				contiguous = pages_addr[pfn + 1] ==
+ 					pages_addr[pfn] + PAGE_SIZE;
+ 
+-				tmp = num_entries /
+-					AMDGPU_GPU_PAGES_IN_CPU_PAGE;
++				tmp = DIV_ROUND_UP(page_off + cursor.size,
++						   PAGE_SIZE);
+ 				for (count = 2; count < tmp; ++count) {
+ 					uint64_t idx = pfn + count;
+ 
+@@ -1210,17 +1213,19 @@
+ 					    pages_addr[idx - 1] + PAGE_SIZE))
+ 						break;
+ 				}
+-				if (!contiguous)
++				if (!contiguous && count < tmp)
+ 					count--;
+-				num_entries = count *
+-					AMDGPU_GPU_PAGES_IN_CPU_PAGE;
++				run_entries = first_entries +
++					(count - 1) * AMDGPU_GPU_PAGES_IN_CPU_PAGE;
++				if (run_entries < num_entries)
++					num_entries = run_entries;
+ 			}
+ 
+ 			if (!contiguous) {
+ 				addr = cursor.start;
+ 				params.pages_addr = pages_addr;
+ 			} else {
+-				addr = pages_addr[cursor.start >> PAGE_SHIFT];
++				addr = pages_addr[pfn] + page_off;
+ 				params.pages_addr = NULL;
+ 			}
+ 

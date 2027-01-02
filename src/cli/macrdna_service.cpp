@@ -8,6 +8,7 @@
 #include "cli/json.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -27,6 +28,7 @@ constexpr const char *kLabelmacrdnad   = "com.macrdna.macrdnad";
 constexpr const char *kLabelServe     = "com.macrdna.llama-server";
 constexpr const char *kLabelLoomServe = "com.macrdna.loom-serve";
 constexpr const char *kLabelDockAgent = "com.macrdna.dock-agent";
+constexpr const char *kLabelDisplayAgent = "com.macrdna.display-agent";
 
 constexpr const char *kSystemLaunchPath =
 	"/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
@@ -581,17 +583,40 @@ bool detect_amd_pcie_gpu_live()
 
 int write_text_file(const std::string &path, const std::string &content)
 {
-	const std::string tmp = path + ".tmp." + std::to_string(static_cast<unsigned long>(::getpid()));
-	{
-		std::ofstream ofs(tmp, std::ios::out | std::ios::trunc);
-		if (!ofs.is_open())
+	static std::atomic<uint64_t> g_tmp_seq{0};
+	std::string tmp;
+	int fd = -1;
+	for (int attempt = 0; attempt < 16; ++attempt) {
+		const uint64_t seq = g_tmp_seq.fetch_add(1u, std::memory_order_relaxed);
+		tmp = path + ".tmp." + std::to_string(static_cast<unsigned long>(::getpid())) +
+		      "." + std::to_string(seq);
+		fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+		            0644);
+		if (fd >= 0)
+			break;
+		if (errno != EEXIST)
 			return -errno;
-		ofs << content;
-		ofs.flush();
-		if (!ofs.good()) {
+	}
+	if (fd < 0)
+		return -EEXIST;
+
+	size_t off = 0u;
+	while (off < content.size()) {
+		ssize_t n = ::write(fd, content.data() + off, content.size() - off);
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			int e = errno;
+			::close(fd);
 			::unlink(tmp.c_str());
-			return -EIO;
+			return -e;
 		}
+		off += static_cast<size_t>(n);
+	}
+	if (::close(fd) != 0) {
+		int e = errno;
+		::unlink(tmp.c_str());
+		return -e;
 	}
 	if (::rename(tmp.c_str(), path.c_str()) != 0) {
 		int e = errno;
@@ -643,9 +668,23 @@ void print_service_usage()
 		"\n"
 		"Install options:\n"
 		"  --socket PATH              macrdnad Unix socket (default: /tmp/macrdnad.sock)\n"
-		"  --slabs N                  Initial DART slabs (default: 8)\n"
-		"  --max-slabs M              Max dynamic DART slabs (default: 16)\n"
-		"  --slab-mib S               Slab size in MiB (default: 64)\n"
+		"  --gaming                   Run macrdnad with its gaming DART preset (explicit "
+		"slab flags override it)\n"
+		"  --display                  Enable the macrdnad display engine (direct scanout)\n"
+		"  --desktop                  Mirror the macOS desktop to the eGPU display "
+		"(implies --display;\n"
+		"                             installs com.macrdna.display-agent)\n"
+		"  --desktop-connector NAME   Connector for the desktop mirror (default: auto)\n"
+		"  --desktop-poll-ms MS       Display-agent hotplug poll interval, 50-5000 "
+		"(default: 250)\n"
+		"  --no-gaming | --no-display | --no-desktop\n"
+		"                             Turn the matching option off (default)\n"
+		"  --slabs N                  Initial DART slabs (default: 8; gaming preset when "
+		"--gaming)\n"
+		"  --max-slabs M              Max dynamic DART slabs (default: 16; gaming preset "
+		"when --gaming)\n"
+		"  --slab-mib S               Slab size in MiB (default: 64; gaming preset when "
+		"--gaming)\n"
 		"  --power-limit W            GPU power limit in watts for macrdnad (1-2000)\n"
 		"  --no-overdrive             Do not enable GPU overdrive in macrdnad\n"
 		"  --server KIND              Model server: macrdna-serve | loom-serve | none\n"
@@ -666,8 +705,8 @@ void print_service_usage()
 
 void print_logs_usage()
 {
-	std::printf(
-		"Usage: macrdna logs [macrdnad|serve|loom-serve|dock-agent|all] [-n N] [-f|--follow]\n");
+	std::printf("Usage: macrdna logs [macrdnad|serve|loom-serve|dock-agent|display-agent|all] "
+	            "[-n N] [-f|--follow]\n");
 }
 
 } /* namespace */
@@ -714,6 +753,7 @@ int parse_service_install_args(const std::vector<std::string> &args,
 {
 	err.clear();
 	bool server_explicit = false;
+	bool no_display_explicit = false;
 	for (size_t i = 0u; i < args.size(); ++i) {
 		const std::string &a = args[i];
 		auto need_val = [&](const char *flag, std::string &dst) -> bool {
@@ -738,6 +778,7 @@ int parse_service_install_args(const std::vector<std::string> &args,
 				err = "invalid --slabs value: " + v;
 				return -EINVAL;
 			}
+			cfg.slabs_explicit = true;
 		} else if (a == "--max-slabs") {
 			std::string v;
 			if (!need_val("--max-slabs", v)) return -EINVAL;
@@ -745,6 +786,7 @@ int parse_service_install_args(const std::vector<std::string> &args,
 				err = "invalid --max-slabs value: " + v;
 				return -EINVAL;
 			}
+			cfg.max_slabs_explicit = true;
 		} else if (a == "--power-limit") {
 			std::string v;
 			if (!need_val("--power-limit", v)) return -EINVAL;
@@ -754,6 +796,41 @@ int parse_service_install_args(const std::vector<std::string> &args,
 			}
 		} else if (a == "--no-overdrive") {
 			cfg.no_overdrive = true;
+		} else if (a == "--gaming") {
+			cfg.gaming = true;
+		} else if (a == "--no-gaming") {
+			cfg.gaming = false;
+		} else if (a == "--display") {
+			cfg.display = true;
+			no_display_explicit = false;
+		} else if (a == "--no-display") {
+			cfg.display = false;
+			no_display_explicit = true;
+		} else if (a == "--desktop") {
+			cfg.desktop = true;
+		} else if (a == "--no-desktop") {
+			cfg.desktop = false;
+		} else if (a == "--desktop-connector") {
+			std::string v;
+			if (!need_val("--desktop-connector", v))
+				return -EINVAL;
+			if (!is_valid_display_connector(v)) {
+				err = "invalid --desktop-connector value '" + v +
+				      "' (expected 1-31 characters from [A-Za-z0-9._-])";
+				return -EINVAL;
+			}
+			cfg.desktop_connector = v;
+		} else if (a == "--desktop-poll-ms") {
+			std::string v;
+			if (!need_val("--desktop-poll-ms", v))
+				return -EINVAL;
+			if (!parse_u32_range(v, kDisplayPollMsMin, kDisplayPollMsMax,
+			                     cfg.desktop_poll_ms)) {
+				err = "invalid --desktop-poll-ms value: " + v + " (expected " +
+				      std::to_string(kDisplayPollMsMin) + "-" +
+				      std::to_string(kDisplayPollMsMax) + ")";
+				return -EINVAL;
+			}
 		} else if (a == "--slab-mib") {
 			std::string v;
 			if (!need_val("--slab-mib", v)) return -EINVAL;
@@ -761,6 +838,7 @@ int parse_service_install_args(const std::vector<std::string> &args,
 				err = "invalid --slab-mib value: " + v;
 				return -EINVAL;
 			}
+			cfg.slab_mib_explicit = true;
 		} else if (a == "--server") {
 			std::string v;
 			if (!need_val("--server", v)) return -EINVAL;
@@ -826,9 +904,21 @@ int parse_service_install_args(const std::vector<std::string> &args,
 	if (!server_explicit && !cfg.model_path.empty())
 		cfg.server_kind = ServiceServerKind::macrdnaServe;
 
-	if (cfg.max_slabs < cfg.slabs) {
-		err = "--max-slabs must be >= --slabs";
-		return -EINVAL;
+	if (cfg.desktop) {
+		if (no_display_explicit) {
+			err = "--desktop requires the display engine; it conflicts with "
+			      "--no-display";
+			return -EINVAL;
+		}
+		cfg.display = true;
+	}
+	/* Under --gaming only explicitly passed slab flags are compared; macrdnad raises a
+	 * too-small max to the initial count on its own. */
+	if (!cfg.gaming || (cfg.slabs_explicit && cfg.max_slabs_explicit)) {
+		if (cfg.max_slabs < cfg.slabs) {
+			err = "--max-slabs must be >= --slabs";
+			return -EINVAL;
+		}
 	}
 	if (cfg.server_kind != ServiceServerKind::None && cfg.model_path.empty()) {
 		err = "--model PATH is required when a model server is enabled (or pass --no-server)";
@@ -871,11 +961,27 @@ int render_macrdnad_plist(const InstallPaths &raw_paths, const ServiceInstallCon
 	spec.log_path     = logs_dir + "/macrdnad.log";
 	spec.program_args = {
 		find_libexec_binary(paths, "macrdnad"),
-		"--socket",    cfg.socket_path,
-		"--slabs",     std::to_string(cfg.slabs),
-		"--max-slabs", std::to_string(cfg.max_slabs),
-		"--slab-mib",  std::to_string(cfg.slab_mib),
+		"--socket",
+		cfg.socket_path,
 	};
+	/* --gaming first: macrdnad applies flags in order, so explicit slab flags that
+	 * follow override the gaming preset. Without --gaming the 8/16/64 defaults apply. */
+	if (cfg.gaming)
+		spec.program_args.push_back("--gaming");
+	if (!cfg.gaming || cfg.slabs_explicit) {
+		spec.program_args.push_back("--slabs");
+		spec.program_args.push_back(std::to_string(cfg.slabs));
+	}
+	if (!cfg.gaming || cfg.max_slabs_explicit) {
+		spec.program_args.push_back("--max-slabs");
+		spec.program_args.push_back(std::to_string(cfg.max_slabs));
+	}
+	if (!cfg.gaming || cfg.slab_mib_explicit) {
+		spec.program_args.push_back("--slab-mib");
+		spec.program_args.push_back(std::to_string(cfg.slab_mib));
+	}
+	if (cfg.display || cfg.desktop)
+		spec.program_args.push_back("--display");
 	if (cfg.power_limit_w > 0u) {
 		spec.program_args.push_back("--power-limit");
 		spec.program_args.push_back(std::to_string(cfg.power_limit_w));
@@ -1058,6 +1164,36 @@ int render_dock_agent_plist(const InstallPaths &raw_paths, const ServiceInstallC
 	return render_checked_plist(spec, out, err);
 }
 
+int render_display_agent_plist(const InstallPaths &raw_paths, const ServiceInstallConfig &cfg,
+                               const std::string &logs_dir, std::string &out, std::string &err)
+{
+	out.clear();
+	err.clear();
+	if (!plist_values_safe({{"--socket", cfg.socket_path},
+	                        {"--desktop-connector", cfg.desktop_connector},
+	                        {"the log directory", logs_dir}},
+	                       err))
+		return -EINVAL;
+	const InstallPaths paths = resolve_stable_service_paths(raw_paths);
+	PlistSpec spec;
+	spec.label = kLabelDisplayAgent;
+	spec.working_dir = paths.root;
+	spec.launch_path = launch_agent_path(paths);
+	spec.process_type = "Interactive";
+	spec.exit_timeout = 10u;
+	spec.log_path = logs_dir + "/display-agent.log";
+	spec.program_args = {
+		find_libexec_binary(paths, "macrdna-display-agent"),
+		"--socket",
+		cfg.socket_path,
+		"--connector",
+		cfg.desktop_connector,
+		"--poll-ms",
+		std::to_string(cfg.desktop_poll_ms),
+	};
+	return render_checked_plist(spec, out, err);
+}
+
 int cmd_logs(const InstallPaths & /*paths*/, const std::vector<std::string> &args)
 {
 	std::string target = "all";
@@ -1091,7 +1227,8 @@ int cmd_logs(const InstallPaths & /*paths*/, const std::vector<std::string> &arg
 	const std::string logs_dir = default_logs_dir();
 	std::vector<std::string> files;
 	if (target == "all") {
-		for (const char *name : {"macrdnad.log", "macrdna-serve.log", "loom-serve.log", "dock-agent.log"}) {
+		for (const char *name : {"macrdnad.log", "macrdna-serve.log", "loom-serve.log",
+		                         "dock-agent.log", "display-agent.log"}) {
 			std::string p = logs_dir + "/" + name;
 			if (file_exists(p))
 				files.push_back(std::move(p));
@@ -1104,9 +1241,13 @@ int cmd_logs(const InstallPaths & /*paths*/, const std::vector<std::string> &arg
 		files.push_back(logs_dir + "/loom-serve.log");
 	} else if (target == "dock" || target == "dock-agent") {
 		files.push_back(logs_dir + "/dock-agent.log");
+	} else if (target == "display" || target == "display-agent") {
+		files.push_back(logs_dir + "/display-agent.log");
 	} else {
-		std::fprintf(stderr, "macrdna logs: unknown service '%s' (expected macrdnad|serve|loom-serve|dock-agent|all)\n",
-			     target.c_str());
+		std::fprintf(stderr,
+		             "macrdna logs: unknown service '%s' (expected "
+		             "macrdnad|serve|loom-serve|dock-agent|display-agent|all)\n",
+		             target.c_str());
 		return 2;
 	}
 
@@ -1155,8 +1296,10 @@ int cmd_service(const InstallPaths &paths, const std::vector<std::string> &args)
 
 	const std::string agents_dir = default_agents_dir();
 	const std::string logs_dir   = default_logs_dir();
-	const char *const kServicesUp[]   = {kLabelmacrdnad, kLabelServe, kLabelLoomServe, kLabelDockAgent};
-	const char *const kServicesDown[] = {kLabelDockAgent, kLabelLoomServe, kLabelServe, kLabelmacrdnad};
+	const char *const kServicesUp[] = {kLabelmacrdnad, kLabelServe, kLabelLoomServe,
+	                                   kLabelDockAgent, kLabelDisplayAgent};
+	const char *const kServicesDown[] = {kLabelDisplayAgent, kLabelDockAgent, kLabelLoomServe,
+	                                     kLabelServe, kLabelmacrdnad};
 
 	if (sub == "install") {
 		for (const auto &a : rest) {
@@ -1209,6 +1352,17 @@ int cmd_service(const InstallPaths &paths, const std::vector<std::string> &args)
 				return 1;
 			}
 		}
+		if (cfg.desktop) {
+			const std::string agent_bin =
+				find_libexec_binary(paths, "macrdna-display-agent");
+			if (::access(agent_bin.c_str(), X_OK) != 0) {
+				std::fprintf(stderr,
+				             "macrdna service install: macrdna-display-agent not "
+				             "found at %s (%s)\n",
+				             agent_bin.c_str(), display_agent_missing_hint(paths));
+				return 1;
+			}
+		}
 		if (!cfg.dock_host.empty()) {
 			std::fprintf(stderr,
 				     "macrdna service install: --dock-host is not supported in standalone macrdna\n");
@@ -1226,6 +1380,7 @@ int cmd_service(const InstallPaths &paths, const std::vector<std::string> &args)
 		std::string macrdnad_xml;
 		std::string server_xml;
 		std::string dock_xml;
+		std::string display_xml;
 		int render_rc = render_macrdnad_plist(paths, cfg, logs_dir, macrdnad_xml, err);
 		if (render_rc == 0 && cfg.server_kind == ServiceServerKind::macrdnaServe)
 			render_rc =
@@ -1234,6 +1389,9 @@ int cmd_service(const InstallPaths &paths, const std::vector<std::string> &args)
 			render_rc = render_loom_serve_plist(paths, cfg, logs_dir, server_xml, err);
 		if (render_rc == 0 && !cfg.dock_host.empty())
 			render_rc = render_dock_agent_plist(paths, cfg, logs_dir, dock_xml, err);
+		if (render_rc == 0 && cfg.desktop)
+			render_rc =
+				render_display_agent_plist(paths, cfg, logs_dir, display_xml, err);
 		if (render_rc != 0) {
 			std::fprintf(stderr, "macrdna service install: %s\n", err.c_str());
 			return 1;
@@ -1302,6 +1460,23 @@ int cmd_service(const InstallPaths &paths, const std::vector<std::string> &args)
 				return 1;
 		} else {
 			remove_label(agents_dir, kLabelDockAgent);
+		}
+
+		if (cfg.desktop) {
+			const std::string p = plist_path_for(agents_dir, kLabelDisplayAgent);
+			if (int rc = write_text_file(p, display_xml); rc != 0) {
+				std::fprintf(stderr,
+				             "macrdna service install: failed to write %s: %s\n",
+				             p.c_str(), std::strerror(-rc));
+				return 1;
+			}
+			std::printf("Wrote %s\n", p.c_str());
+			if (bootstrap_label(agents_dir, kLabelDisplayAgent) != 0)
+				return 1;
+			std::printf("Note: macOS may ask for Screen Recording permission the first "
+			            "time the display agent runs.\n");
+		} else {
+			remove_label(agents_dir, kLabelDisplayAgent);
 		}
 		return 0;
 	}
@@ -1450,6 +1625,99 @@ int start_managed_service(const std::string &label)
 	if (!file_exists(plist))
 		return -ENOENT;
 	return bootstrap_label(agents_dir, label.c_str());
+}
+
+bool is_valid_display_connector(std::string_view connector)
+{
+	/* 31 characters: the wire connector field is 32 bytes including its NUL.
+	 * Reject leading '-' so connector names can never be parsed as flags. */
+	if (connector.empty() || connector.size() > 31u || connector.front() == '-')
+		return false;
+	for (char ch : connector) {
+		const bool ok = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+		                (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' || ch == '-';
+		if (!ok)
+			return false;
+	}
+	return true;
+}
+
+const char *display_agent_missing_hint(const InstallPaths &paths)
+{
+	return paths.mode == LayoutMode::InTree
+	               ? "build with: make display-agent"
+	               : "reinstall macrdna to restore libexec/macrdna/macrdna-display-agent";
+}
+
+const char *display_agent_service_label()
+{
+	return kLabelDisplayAgent;
+}
+
+int enable_display_agent_service(const InstallPaths &raw_paths, const std::string &socket_path,
+                                 const std::string &connector, uint32_t poll_ms, std::string &err)
+{
+	err.clear();
+	if (!is_valid_display_connector(connector)) {
+		err = "invalid connector '" + connector +
+		      "' (expected 1-31 characters from [A-Za-z0-9._-])";
+		return -EINVAL;
+	}
+	if (poll_ms < kDisplayPollMsMin || poll_ms > kDisplayPollMsMax) {
+		err = "poll interval must be " + std::to_string(kDisplayPollMsMin) + "-" +
+		      std::to_string(kDisplayPollMsMax) + " ms";
+		return -EINVAL;
+	}
+	const InstallPaths paths = resolve_stable_service_paths(raw_paths);
+	const std::string agent_bin = find_libexec_binary(paths, "macrdna-display-agent");
+	if (::access(agent_bin.c_str(), X_OK) != 0) {
+		err = "macrdna-display-agent not found at " + agent_bin;
+		return -ENOENT;
+	}
+
+	const std::string agents_dir = default_agents_dir();
+	const std::string logs_dir = default_logs_dir();
+
+	ServiceInstallConfig cfg;
+	cfg.socket_path = socket_path;
+	cfg.desktop = true;
+	cfg.desktop_connector = connector;
+	cfg.desktop_poll_ms = poll_ms;
+	std::string display_xml;
+	if (int rc = render_display_agent_plist(paths, cfg, logs_dir, display_xml, err); rc != 0)
+		return rc;
+
+	if (int rc = mkdir_p(agents_dir); rc != 0) {
+		err = "cannot create " + agents_dir + ": " + std::strerror(-rc);
+		return rc;
+	}
+	if (int rc = mkdir_p(logs_dir); rc != 0) {
+		err = "cannot create " + logs_dir + ": " + std::strerror(-rc);
+		return rc;
+	}
+
+	const std::string plist = plist_path_for(agents_dir, kLabelDisplayAgent);
+	if (int rc = write_text_file(plist, display_xml); rc != 0) {
+		err = "failed to write " + plist + ": " + std::strerror(-rc);
+		return rc;
+	}
+	if (bootstrap_label(agents_dir, kLabelDisplayAgent) != 0) {
+		err = std::string("launchctl could not start ") + kLabelDisplayAgent;
+		return -EIO;
+	}
+	return 0;
+}
+
+int disable_display_agent_service(std::string &err)
+{
+	err.clear();
+	const std::string agents_dir = default_agents_dir();
+	remove_label(agents_dir, kLabelDisplayAgent);
+	if (is_managed_service_loaded(kLabelDisplayAgent)) {
+		err = std::string(kLabelDisplayAgent) + " is still loaded";
+		return -ETIMEDOUT;
+	}
+	return 0;
 }
 
 std::string extract_last_daemon_log_hint(const std::string &log_tail)

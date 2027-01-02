@@ -36,7 +36,7 @@ extern "C" {
 #define MACRDNA_LOCK_PATH_ENV     "MACRDNA_LOCK_PATH"
 /* Last-resort lockfile location when neither MACRDNA_LOCK_PATH nor HOME is set; %u is the user id. */
 #define MACRDNA_LOCK_FALLBACK_FMT "/tmp/macrdnad-%u.lock"
-#define MACRDNA_MAX_WIRE_SLABS    16u
+#define MACRDNA_MAX_WIRE_SLABS 24u
 #define MACRDNA_MAX_MMAP_EXTENTS  4096u
 #define MACRDNA_MAX_PAYLOAD_BYTES (20u * 1024u * 1024u)
 
@@ -44,6 +44,7 @@ extern "C" {
 #define MACRDNA_FLAG_ASYNC        (1u << 0)
 #define MACRDNA_FLAG_NOREPLY      (1u << 1)
 #define MACRDNA_FLAG_HAS_SLAB_FDS (1u << 2)
+#define MACRDNA_FLAG_ERR_LATCHED (1u << 3)
 
 /* Wire extent backing values (matches RT_LX_RANGE_CPU / RT_LX_RANGE_BAR) */
 #define MACRDNA_RANGE_CPU         1u
@@ -111,48 +112,55 @@ extern "C" {
 #endif
 
 enum macrdna_op {
-	MACRDNA_OP_PING              = 0,
+	MACRDNA_OP_PING = 0,
 
 	/* Path 1: Linux-file DRM/KFD (rt/lx_files.h / libmlg_drm) */
-	MACRDNA_OP_LX_IDENTITY       = 1,
-	MACRDNA_OP_LX_OPEN           = 2,
-	MACRDNA_OP_LX_CLOSE          = 3,
-	MACRDNA_OP_LX_IOCTL          = 4,
-	MACRDNA_OP_LX_MMAP           = 5,
-	MACRDNA_OP_LX_MMAP_COMMIT    = 6,
-	MACRDNA_OP_LX_MUNMAP         = 7,
-	MACRDNA_OP_LX_BAR_RW         = 8,
-	MACRDNA_OP_LX_KFD_TOPOLOGY   = 9,
+	MACRDNA_OP_LX_IDENTITY = 1,
+	MACRDNA_OP_LX_OPEN = 2,
+	MACRDNA_OP_LX_CLOSE = 3,
+	MACRDNA_OP_LX_IOCTL = 4,
+	MACRDNA_OP_LX_MMAP = 5,
+	MACRDNA_OP_LX_MMAP_COMMIT = 6,
+	MACRDNA_OP_LX_MUNMAP = 7,
+	MACRDNA_OP_LX_BAR_RW = 8,
+	MACRDNA_OP_LX_KFD_TOPOLOGY = 9,
 
 	/* Daemon telemetry & introspection (AMDGPU_INFO + bridge stats + clients) */
-	MACRDNA_OP_TELEMETRY         = 0x10,
-	MACRDNA_OP_POWER_GET         = 0x11,
-	MACRDNA_OP_POWER_SET         = 0x12,
+	MACRDNA_OP_TELEMETRY = 0x10,
+	MACRDNA_OP_POWER_GET = 0x11,
+	MACRDNA_OP_POWER_SET = 0x12,
 
+	/* Display & scanout control (Milestone 1) */
+	MACRDNA_OP_LX_SCANOUT = 0x20,
+	MACRDNA_OP_DISPLAY_CTRL = 0x21,
+	MACRDNA_OP_DISPLAY_SURFACE_ALLOC = 0x22,
+	MACRDNA_OP_DISPLAY_SURFACE_FREE = 0x23,
+	MACRDNA_OP_DISPLAY_PRESENT = 0x24,
 	/* Path 2: Native Compute / HSA (rt/kfd_session.h / libhsa-runtime64) */
-	MACRDNA_OP_HSA_INFO          = 0x100,
-	MACRDNA_OP_HSA_SET_WINDOW    = 0x101,
-	MACRDNA_OP_HSA_MEM_USAGE     = 0x102,
-	MACRDNA_OP_HSA_BO_ALLOC      = 0x103, /* VRAM (private) or GTT (window, returns extents + slabs) */
-	MACRDNA_OP_HSA_BO_FREE       = 0x104,
-	MACRDNA_OP_HSA_BO_READ       = 0x105,
-	MACRDNA_OP_HSA_BO_WRITE      = 0x106,
-	MACRDNA_OP_HSA_BO_COPY       = 0x107,
-	MACRDNA_OP_HSA_CODE_SYNC     = 0x108,
-	MACRDNA_OP_HSA_QUEUE_CREATE  = 0x109,
-	MACRDNA_OP_HSA_QUEUE_KICK    = 0x10A,
+	MACRDNA_OP_HSA_INFO = 0x100,
+	MACRDNA_OP_HSA_SET_WINDOW = 0x101,
+	MACRDNA_OP_HSA_MEM_USAGE = 0x102,
+	MACRDNA_OP_HSA_BO_ALLOC =
+		0x103, /* VRAM (private) or GTT (window, returns extents + slabs) */
+	MACRDNA_OP_HSA_BO_FREE = 0x104,
+	MACRDNA_OP_HSA_BO_READ = 0x105,
+	MACRDNA_OP_HSA_BO_WRITE = 0x106,
+	MACRDNA_OP_HSA_BO_COPY = 0x107,
+	MACRDNA_OP_HSA_CODE_SYNC = 0x108,
+	MACRDNA_OP_HSA_QUEUE_CREATE = 0x109,
+	MACRDNA_OP_HSA_QUEUE_KICK = 0x10A,
 	MACRDNA_OP_HSA_QUEUE_SERVICE = 0x10B,
 	MACRDNA_OP_HSA_QUEUE_DESTROY = 0x10C,
-	MACRDNA_OP_HSA_EVENT_CREATE  = 0x10D,
+	MACRDNA_OP_HSA_EVENT_CREATE = 0x10D,
 	MACRDNA_OP_HSA_EVENT_DESTROY = 0x10E,
-	MACRDNA_OP_HSA_EVENT_SET     = 0x10F,
-	MACRDNA_OP_HSA_EVENT_WAIT    = 0x110,
-	MACRDNA_OP_HSA_FAULT_QUERY   = 0x111,
-	MACRDNA_OP_HSA_BAR_ENABLE    = 0x112,
-	MACRDNA_OP_HSA_BO_MAP_CPU    = 0x113,
+	MACRDNA_OP_HSA_EVENT_SET = 0x10F,
+	MACRDNA_OP_HSA_EVENT_WAIT = 0x110,
+	MACRDNA_OP_HSA_FAULT_QUERY = 0x111,
+	MACRDNA_OP_HSA_BAR_ENABLE = 0x112,
+	MACRDNA_OP_HSA_BO_MAP_CPU = 0x113,
 
 	/* Reserved for Stage 2 (IOSurface zero-copy) */
-	MACRDNA_OP_IMPORT_IOSURF     = 0x200,
+	MACRDNA_OP_IMPORT_IOSURF = 0x200,
 };
 
 struct macrdna_msg_hdr {
@@ -311,6 +319,7 @@ struct macrdna_sysfs_entry_hdr {
 #define MACRDNA_SENSOR_MEM_VALID    (1u << 6)
 #define MACRDNA_SENSOR_POWER_CAP_VALID (1u << 7)
 #define MACRDNA_SENSOR_FAN_VALID       (1u << 8)
+#define MACRDNA_SENSOR_DISPLAY_ENABLED (1u << 9)
 
 struct macrdna_telemetry_resp {
 	uint16_t vendor_id;
@@ -664,6 +673,246 @@ struct macrdna_hsa_bo_map_cpu_resp {
 };
 
 /* ------------------------------------------------------------------------- */
+/* Display & scanout payloads (MACRDNA_OP_LX_SCANOUT / DISPLAY_CTRL)         */
+/* ------------------------------------------------------------------------- */
+
+#define MACRDNA_SCANOUT_NAME_BYTES 32u
+#define MACRDNA_DISPLAY_CONNECTORS_MAX 8u
+#define MACRDNA_DISPLAY_MODES_MAX 56u
+#define MACRDNA_DISPLAY_MONITOR_NAME_BYTES 14u
+
+#define MACRDNA_DISPLAY_MODE_PREFERRED (1u << 0)
+#define MACRDNA_DISPLAY_MODE_INTERLACE (1u << 1)
+
+enum macrdna_display_subop {
+	MACRDNA_DISP_STATUS = 1,
+	MACRDNA_DISP_PROBE = 2,
+	MACRDNA_DISP_MODES = 3,
+	MACRDNA_DISP_MONITOR = 4,
+	MACRDNA_DISP_OUTPUT_ON = 5,
+	MACRDNA_DISP_OUTPUT_OFF = 6,
+	MACRDNA_DISP_SHOW_PATTERN = 7,
+	MACRDNA_DISP_STATS = 8,
+};
+
+/* Exact wire mirror of struct mlg_lx_scanout (104 bytes) */
+struct macrdna_lx_scanout_req {
+	uint32_t version;
+	uint32_t op;
+	int32_t fd;
+	uint32_t layer;
+	uint32_t fb_id;
+	uint32_t syncobj;
+	uint32_t src_x, src_y, src_w, src_h;
+	int32_t dst_x, dst_y;
+	uint32_t dst_w, dst_h;
+	char connector[MACRDNA_SCANOUT_NAME_BYTES];
+	uint64_t reserved[2];
+};
+
+/* Exact wire mirror of struct mlg_lx_scanout_state (120 bytes) */
+struct macrdna_lx_scanout_state {
+	uint32_t version;
+	int32_t error;
+	uint32_t output;
+	uint32_t attached;
+	uint32_t connector_id, crtc_id, primary_plane_id, overlay_plane_id;
+	uint32_t width, height, refresh_mhz;
+	uint32_t layer;
+	uint64_t presents;
+	uint64_t flips;
+	uint64_t desktop_held;
+	char connector[MACRDNA_SCANOUT_NAME_BYTES];
+	uint64_t reserved[2];
+};
+
+struct macrdna_lx_scanout_resp {
+	int64_t driver_result;
+	struct macrdna_lx_scanout_state state;
+};
+
+MACRDNA_STATIC_ASSERT(sizeof(struct macrdna_lx_scanout_req) == 104,
+                      "macrdna_lx_scanout_req must be 104 bytes");
+MACRDNA_STATIC_ASSERT(sizeof(struct macrdna_lx_scanout_state) == 120,
+                      "macrdna_lx_scanout_state must be 120 bytes");
+MACRDNA_STATIC_ASSERT(sizeof(struct macrdna_lx_scanout_resp) == 128,
+                      "macrdna_lx_scanout_resp must be 128 bytes");
+
+struct macrdna_display_ctrl_req {
+	uint32_t subop;       /* enum macrdna_display_subop */
+	uint32_t width;       /* OUTPUT_ON: 0 = connector preferred mode */
+	uint32_t height;      /* OUTPUT_ON: 0 = connector preferred mode */
+	uint32_t refresh_mhz; /* OUTPUT_ON: 0 = connector preferred refresh */
+	uint32_t pattern;     /* SHOW_PATTERN: 0=bars, 1=white, 2=gradient */
+	uint32_t reserved0;
+	char connector[MACRDNA_SCANOUT_NAME_BYTES]; /* "" or "auto" for auto */
+	uint64_t reserved1;
+};
+
+MACRDNA_STATIC_ASSERT(sizeof(struct macrdna_display_ctrl_req) == 64,
+                      "macrdna_display_ctrl_req must be 64 bytes");
+
+struct macrdna_display_connector_wire {
+	char name[MACRDNA_SCANOUT_NAME_BYTES];
+	uint32_t id;
+	uint32_t status; /* 1=connected, 2=disconnected, 3=unknown */
+	uint32_t modes;
+	uint32_t edid_bytes;
+	uint32_t preferred_width;
+	uint32_t preferred_height;
+	uint32_t preferred_refresh;
+	uint32_t lit;
+	uint32_t lit_width;
+	uint32_t lit_height;
+	uint32_t lit_refresh;
+	uint32_t crtc;
+};
+
+struct macrdna_display_report_wire {
+	uint32_t version;
+	uint32_t connectors;
+	uint32_t showing;
+	uint32_t pattern;
+	uint32_t fb_width;
+	uint32_t fb_height;
+	uint32_t fb_pitch;
+	uint32_t crtcs;
+	uint64_t fb_gpu_addr;
+	uint64_t fill_ns;
+	uint64_t commit_ns;
+	int32_t probe_status;
+	int32_t commit_status;
+	int32_t restore_status;
+	uint32_t hotplug_epoch;
+	struct macrdna_display_connector_wire connector[MACRDNA_DISPLAY_CONNECTORS_MAX];
+};
+
+struct macrdna_display_mode_wire {
+	uint16_t width;
+	uint16_t height;
+	uint32_t refresh_mhz;
+	uint32_t clock_khz;
+	uint32_t flags; /* MACRDNA_DISPLAY_MODE_* */
+};
+
+struct macrdna_display_modes_wire {
+	uint32_t version;
+	uint32_t status;
+	uint32_t count;
+	uint32_t total;
+	uint32_t width_mm;
+	uint32_t height_mm;
+	struct macrdna_display_mode_wire mode[MACRDNA_DISPLAY_MODES_MAX];
+};
+
+struct macrdna_display_monitor_wire {
+	uint32_t status;
+	uint32_t width_mm;
+	uint32_t height_mm;
+	char name[MACRDNA_DISPLAY_MONITOR_NAME_BYTES];
+	char pad[6];
+};
+
+struct macrdna_display_stats_wire {
+	uint32_t version;
+	uint32_t engines;
+	uint64_t frames_received;
+	uint64_t frames_flipped;
+	uint64_t frames_replaced;
+	uint64_t copy_jobs;
+	uint64_t bytes;
+	uint64_t copy_submit_ns;
+	uint64_t copy_gpu_ns;
+	uint64_t latency_ns;
+	uint64_t latency_max_ns;
+	uint64_t last_bytes;
+	uint64_t last_copy_gpu_ns;
+	uint64_t last_latency_ns;
+	int32_t error;
+	uint32_t full_frames;
+	uint64_t aperture_ops;
+	uint64_t vram_bytes;
+	uint64_t moved_rows;
+	uint64_t moves_dropped;
+};
+
+struct macrdna_display_ctrl_resp {
+	uint32_t subop;
+	uint32_t reserved;
+	union {
+		struct macrdna_display_report_wire report;
+		struct macrdna_display_modes_wire modes;
+		struct macrdna_display_monitor_wire monitor;
+		struct macrdna_display_stats_wire stats;
+	} u;
+};
+
+MACRDNA_STATIC_ASSERT(sizeof(struct macrdna_display_connector_wire) == 80,
+                      "macrdna_display_connector_wire must be 80 bytes");
+MACRDNA_STATIC_ASSERT(sizeof(struct macrdna_display_mode_wire) == 16,
+                      "macrdna_display_mode_wire must be 16 bytes");
+MACRDNA_STATIC_ASSERT(sizeof(struct macrdna_display_monitor_wire) == 32,
+                      "macrdna_display_monitor_wire must be 32 bytes");
+MACRDNA_STATIC_ASSERT(sizeof(struct macrdna_display_stats_wire) == 144,
+                      "macrdna_display_stats_wire must be 144 bytes");
+
+#define MACRDNA_DISPLAY_MAX_RECTS 64u
+#define MACRDNA_DISPLAY_MAX_MOVES 32u
+
+struct macrdna_display_surface_alloc_req {
+	uint32_t width;
+	uint32_t height;
+	uint32_t stride; /* 0 = auto 256-byte aligned (width * 4) */
+	uint32_t reserved;
+};
+
+/* Followed immediately by struct macrdna_mmap_extent[nextents] (plus Slab Bundle FD) */
+struct macrdna_display_surface_alloc_resp {
+	uint32_t surface_id;
+	uint32_t stride;
+	uint64_t size;
+	uint32_t nextents;
+	uint32_t reserved;
+};
+
+struct macrdna_display_surface_free_req {
+	uint32_t surface_id;
+	uint32_t reserved;
+};
+
+struct macrdna_display_rect_wire {
+	uint32_t x, y, width, height;
+};
+
+struct macrdna_display_move_wire {
+	uint32_t x, y, width, height;
+	uint32_t src_y;
+	uint32_t reserved;
+};
+
+/* Followed by rect[rect_count] then move[move_count] */
+struct macrdna_display_present_req {
+	uint32_t surface_id;
+	uint32_t rect_count;
+	uint32_t move_count;
+	uint32_t reserved;
+	uint64_t capture_ns;
+};
+
+MACRDNA_STATIC_ASSERT(sizeof(struct macrdna_display_surface_alloc_req) == 16,
+                      "macrdna_display_surface_alloc_req must be 16 bytes");
+MACRDNA_STATIC_ASSERT(sizeof(struct macrdna_display_surface_alloc_resp) == 24,
+                      "macrdna_display_surface_alloc_resp must be 24 bytes");
+MACRDNA_STATIC_ASSERT(sizeof(struct macrdna_display_surface_free_req) == 8,
+                      "macrdna_display_surface_free_req must be 8 bytes");
+MACRDNA_STATIC_ASSERT(sizeof(struct macrdna_display_rect_wire) == 16,
+                      "macrdna_display_rect_wire must be 16 bytes");
+MACRDNA_STATIC_ASSERT(sizeof(struct macrdna_display_move_wire) == 24,
+                      "macrdna_display_move_wire must be 24 bytes");
+MACRDNA_STATIC_ASSERT(sizeof(struct macrdna_display_present_req) == 24,
+                      "macrdna_display_present_req must be 24 bytes");
+
+/* ------------------------------------------------------------------------- */
 /* macrdna Wire Module Interface: Codec & Inline-16 Extent Coalescer (5)      */
 /* ------------------------------------------------------------------------- */
 
@@ -801,7 +1050,7 @@ struct macrdna_rpc_reply {
 #define MACRDNA_MAP_ROLLBACK_RESTORE_NONE (1u << 0) /* restore PROT_NONE over fixed_target on failure */
 
 struct macrdna_map_req {
-	void                            *fixed_target; /* NULL = reserve VA; non-NULL = MAP_FIXED */
+	void *fixed_target; /* NULL = reserve a 16 KiB-aligned VA; non-NULL = MAP_FIXED */
 	uint64_t                         length;       /* total byte length (> 0) */
 	int                              prot;         /* host POSIX PROT_READ | PROT_WRITE */
 	uint32_t                         flags;        /* MACRDNA_MAP_ROLLBACK_* */
@@ -837,10 +1086,21 @@ int32_t macrdna_rpc_once(const char *sock_path, uint32_t timeout_ms, uint16_t op
 			const void *req, uint32_t req_len,
 			void *resp, uint32_t resp_len);
 
-/* 13. Pre-validated contiguous CPU slab extent stitching via MAP_SHARED | MAP_FIXED. */
+/* 13. Pre-validated contiguous CPU slab extent stitching via MAP_SHARED | MAP_FIXED.
+ *     An unplaced mapping (fixed_target == NULL) starts on a 16 KiB boundary on every host, also
+ *     for an x86_64 process under Rosetta 2 whose own mmap() only aligns to its 4 KiB pages;
+ *     release it with munmap(*va_out, length). A placed mapping lands where fixed_target says. */
 int32_t macrdna_client_map(struct macrdna_client *cli,
 			  const struct macrdna_map_req *req,
 			  void **va_out);
+
+/* 13b. Reserve address space for an unplaced mapping: PROT_NONE, length bytes (rounded up to the
+ *      host page, as mmap() does) starting on a 16 KiB boundary, with nothing else left mapped
+ *      around it. Release it with munmap(*base_out, length).
+ *      Returns 0 with *base_out set, -MACRDNA_LX_EINVAL for a zero length or a NULL base_out,
+ *      -MACRDNA_LX_ENOMEM when length plus one 16 KiB page overflows size_t, or the negative
+ *      Linux wire errno of the failed mmap(). */
+int32_t macrdna_client_reserve_va(size_t length, void **base_out);
 
 /* 14. True once the client transport has disconnected or hit a fatal framing error. */
 bool macrdna_client_is_gone(const struct macrdna_client *cli);

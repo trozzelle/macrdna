@@ -1,0 +1,35 @@
+diff --git a/src/amd/vulkan/radv_shader.c b/src/amd/vulkan/radv_shader.c
+index 1111111..2222222 100644
+--- a/src/amd/vulkan/radv_shader.c
++++ b/src/amd/vulkan/radv_shader.c
+@@ -2771,16 +2771,24 @@ static VkResult
+ radv_shader_dma_resize_upload_buf(struct radv_device *device, struct radv_shader_dma_submission *submission,
+                                   uint64_t size)
+ {
+-   if (submission->bo)
+-      radv_bo_destroy(device, NULL, submission->bo);
+-
++   struct radeon_winsys_bo *bo = NULL;
+    VkResult result = radv_bo_create(
+       device, NULL, size, RADV_SHADER_ALLOC_ALIGNMENT, RADEON_DOMAIN_GTT,
+       RADEON_FLAG_CPU_ACCESS | RADEON_FLAG_NO_INTERPROCESS_SHARING | RADEON_FLAG_32BIT | RADEON_FLAG_GTT_WC,
+-      RADV_BO_PRIORITY_UPLOAD_BUFFER, 0, true, &submission->bo);
++      RADV_BO_PRIORITY_UPLOAD_BUFFER, 0, true, &bo);
+    if (result != VK_SUCCESS)
+       return result;
+ 
+-   submission->ptr = radv_buffer_map(device->ws, submission->bo);
++   void *ptr = radv_buffer_map(device->ws, bo);
++   if (!ptr) {
++      radv_bo_destroy(device, NULL, bo);
++      return VK_ERROR_MEMORY_MAP_FAILED;
++   }
++
++   if (submission->bo)
++      radv_bo_destroy(device, NULL, submission->bo);
++
++   submission->bo = bo;
++   submission->ptr = ptr;
+    submission->bo_size = size;
+ 
+    return VK_SUCCESS;

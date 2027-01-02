@@ -26,6 +26,11 @@ SOCK="${MACRDNA_SOCKET:-/tmp/macrdnad.sock}"
 SLABS="8"
 MAX_SLABS="16"
 SLAB_MIB="64"
+SLABS_SET=0
+MAX_SLABS_SET=0
+SLAB_MIB_SET=0
+GAMING=0
+DISPLAY=0
 DEVICE=""
 POWER_LIMIT=""
 NO_OVERDRIVE=0
@@ -48,6 +53,8 @@ Commands:
 Install/render options:
   --macrdnad PATH       macrdnad binary (default: installed prefix, then build/macrdnad)
   --socket PATH         macrdnad Unix socket (default: $SOCK)
+  --gaming              Use the macrdnad gaming DART preset (explicit slab flags override it)
+  --display             Enable the macrdnad display engine (direct scanout)
   --slabs N             Initial DART slabs (default: $SLABS)
   --max-slabs M         Max dynamic DART slabs (default: $MAX_SLABS)
   --slab-mib S          Slab size in MiB (default: $SLAB_MIB)
@@ -93,7 +100,13 @@ resolve_macrdnad() {
 # Render the plist template to stdout.
 render_plist() {
   [[ -f "$TEMPLATE" ]] || die "missing template: $TEMPLATE"
-  local args=("$MACRDNAD" --socket "$SOCK" --slabs "$SLABS" --max-slabs "$MAX_SLABS" --slab-mib "$SLAB_MIB")
+  local args=("$MACRDNAD" --socket "$SOCK")
+  # --gaming comes first so explicit slab flags override the gaming preset.
+  (( GAMING == 0 )) || args+=(--gaming)
+  (( GAMING != 0 && SLABS_SET == 0 )) || args+=(--slabs "$SLABS")
+  (( GAMING != 0 && MAX_SLABS_SET == 0 )) || args+=(--max-slabs "$MAX_SLABS")
+  (( GAMING != 0 && SLAB_MIB_SET == 0 )) || args+=(--slab-mib "$SLAB_MIB")
+  (( DISPLAY == 0 )) || args+=(--display)
   [[ -z "$DEVICE" ]] || args+=(--device "$DEVICE")
   [[ -z "$POWER_LIMIT" ]] || args+=(--power-limit "$POWER_LIMIT")
   (( NO_OVERDRIVE == 0 )) || args+=(--no-overdrive)
@@ -162,12 +175,14 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --macrdnad)     require_arg "$1" $#; MACRDNAD="$2"; shift 2 ;;
     --socket)       require_arg "$1" $#; SOCK="$2"; shift 2 ;;
-    --slabs)        require_arg "$1" $#; SLABS="$2"; shift 2 ;;
-    --max-slabs)    require_arg "$1" $#; MAX_SLABS="$2"; shift 2 ;;
-    --slab-mib)     require_arg "$1" $#; SLAB_MIB="$2"; shift 2 ;;
+    --slabs)        require_arg "$1" $#; SLABS="$2"; SLABS_SET=1; shift 2 ;;
+    --max-slabs)    require_arg "$1" $#; MAX_SLABS="$2"; MAX_SLABS_SET=1; shift 2 ;;
+    --slab-mib)     require_arg "$1" $#; SLAB_MIB="$2"; SLAB_MIB_SET=1; shift 2 ;;
     --device)       require_arg "$1" $#; DEVICE="$2"; shift 2 ;;
     --power-limit)  require_arg "$1" $#; POWER_LIMIT="$2"; shift 2 ;;
     --no-overdrive) NO_OVERDRIVE=1; shift ;;
+    --gaming)       GAMING=1; shift ;;
+    --display)      DISPLAY=1; shift ;;
     -h|--help)      usage; exit 0 ;;
     *)              die "unknown option: $1" ;;
   esac

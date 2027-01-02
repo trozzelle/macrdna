@@ -1,0 +1,205 @@
+--- a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.c
++++ b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.c
+@@ -355,6 +355,12 @@ radv_amdgpu_winsys_query_info(int fd, uint64_t debug_flags, bool is_virtio, stru
+    info->base.all_vram_visible = false;
+ #endif
+ 
++#if defined(__APPLE__)
++   /* macrdna runs amdgpu in a separate daemon process and cannot import arbitrary
++    * client virtual pages (userptr returns ENOSYS). Do not advertise it. */
++   info->base.has_userptr = false;
++#endif
++
+    /*
+     * Override the max submits on video queues.
+     * If you submit multiple session contexts in the same IB sequence the
+--- a/src/amd/vulkan/radv_physical_device.c
++++ b/src/amd/vulkan/radv_physical_device.c
+@@ -47,7 +47,7 @@
+ #include <llvm-c/TargetMachine.h>
+ #endif
+ 
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__APPLE__)
+ #define RADV_SUPPORT_CALIBRATED_TIMESTAMPS 0
+ #else
+ #define RADV_SUPPORT_CALIBRATED_TIMESTAMPS 1
+@@ -894,7 +894,11 @@ radv_physical_device_get_supported_extensions(const struct radv_physical_device
+       .EXT_legacy_vertex_attributes = !pdev->use_llvm,
+       .EXT_line_rasterization = true,
+       .EXT_load_store_op_none = true,
++#ifdef __APPLE__
++      .EXT_map_memory_placed = false,
++#else
+       .EXT_map_memory_placed = true,
++#endif
+       .EXT_memory_budget = true,
+       .EXT_memory_priority = true,
+       .EXT_mesh_shader = radv_taskmesh_enabled(pdev),
+@@ -1291,9 +1295,9 @@ radv_physical_device_get_features(const struct radv_physical_device *pdev, struc
+       .shaderSubgroupUniformControlFlow = true,
+ 
+       /* VK_EXT_map_memory_placed */
+-      .memoryMapPlaced = true,
++      .memoryMapPlaced = pdev->vk.supported_extensions.EXT_map_memory_placed,
+       .memoryMapRangePlaced = false,
+-      .memoryUnmapReserve = true,
++      .memoryUnmapReserve = pdev->vk.supported_extensions.EXT_map_memory_placed,
+ 
+       /* VK_EXT_multi_draw */
+       .multiDraw = true,
+--- a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_cs.c	2026-12-20 09:44:08.885261000 -0500
++++ b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_cs.c	2026-12-20 09:44:24.041496707 -0500
+@@ -10,6 +10,11 @@
+ #include <pthread.h>
+ #include <stdlib.h>
+ #include "drm-uapi/amdgpu_drm.h"
++#ifdef __APPLE__
++#include <xf86drm.h>
++#include "util/u_debug.h"
++#include "macrdna_mlg_ext.h"
++#endif
+ 
+ #include "tools/radv_debug.h"
+ #include "util/detect_os.h"
+@@ -1583,6 +1588,18 @@
+ {
+    struct radv_amdgpu_ctx *ctx = (struct radv_amdgpu_ctx *)rwctx;
+ 
++#ifdef __APPLE__
++   uint32_t syncobj = ctx->queue_syncobj[ip_type][ring_index];
++   if (syncobj) {
++      uint64_t abs_timeout_ns = os_time_get_absolute_timeout(1000000000ull);
++      int ret = ac_drm_cs_syncobj_wait(ctx->ws->dev, &syncobj, 1, (int64_t)abs_timeout_ns,
++                                       DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL, NULL);
++      if (ret)
++         return false;
++   }
++
++   return true;
++#else
+    if (ctx->last_submission[ip_type][ring_index].fence.fence) {
+       uint32_t expired;
+       int ret = ac_drm_cs_query_fence_status(
+@@ -1596,6 +1613,7 @@
+    }
+ 
+    return true;
++#endif
+ }
+ 
+ static uint32_t
+@@ -1784,6 +1802,12 @@
+       ac_drm_cs_chunk_fence_info_to_data(radv_amdgpu_winsys_bo(ctx->fence_bo)->bo_handle, offset, &chunk_data[i]);
+    }
+ 
++#ifdef __APPLE__
++   const char *noreply_env = getenv("MACRDNA_NOREPLY_CS");
++   const bool submit_thread_enabled = debug_get_bool_option("MESA_VK_ENABLE_SUBMIT_THREAD", true);
++   const bool use_noreply = (!noreply_env || strcmp(noreply_env, "0") != 0) &&
++                            (submit_thread_enabled || sem_info->wait.timeline_syncobj_count == 0);
++#endif
+    if (sem_info->cs_emit_wait &&
+        (sem_info->wait.timeline_syncobj_count || sem_info->wait.syncobj_count || *queue_syncobj_wait)) {
+       uint32_t queue_wait_syncobj = *queue_syncobj_wait ? queue_syncobj : 0;
+@@ -1791,6 +1815,20 @@
+       if (ctx->ws->info.has_timeline_syncobj) {
+          wait_syncobj = radv_amdgpu_cs_alloc_timeline_syncobj_chunk(
+             &sem_info->wait, queue_wait_syncobj, &chunks[num_chunks], AMDGPU_CHUNK_ID_SYNCOBJ_TIMELINE_WAIT);
++#ifdef __APPLE__
++         /* Under default submit-thread mode, vk_queue_submit() already verified
++          * VK_SYNC_WAIT_PENDING on all wait semaphores before driver_submit(),
++          * and RADV's internal shader_upload_sem timeline wait is ordered ahead
++          * on the same FIFO client socket by radv_shader_dma_submit(). Clearing
++          * WAIT_FOR_SUBMIT lets inline-FIFO NOREPLY_CS pipeline submissions
++          * safely without sleeping. */
++         if (use_noreply && wait_syncobj) {
++            struct drm_amdgpu_cs_chunk_syncobj *waits = wait_syncobj;
++            const uint32_t nwaits = (chunks[num_chunks].length_dw * 4u) / sizeof(*waits);
++            for (uint32_t w = 0; w < nwaits; w++)
++               waits[w].flags &= ~DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT;
++         }
++#endif
+       } else {
+          wait_syncobj = radv_amdgpu_cs_alloc_syncobj_chunk(&sem_info->wait, queue_wait_syncobj, &chunks[num_chunks],
+                                                            AMDGPU_CHUNK_ID_SYNCOBJ_IN);
+@@ -1831,21 +1869,67 @@
+    chunks[num_chunks].chunk_data = (uintptr_t)&bo_list_in;
+    num_chunks++;
+ 
+-   /* The kernel returns -ENOMEM with many parallel processes using GDS such as test suites quite
+-    * often, but it eventually succeeds after enough attempts. This happens frequently with dEQP
+-    * using NGG streamout.
+-    */
+-   uint64_t abs_timeout_ns = os_time_get_absolute_timeout(1000000000ull); /* 1s */
++#ifdef __APPLE__
++   if (macrdna_mlg_latched_error() != 0) {
++      fprintf(stderr, "radv/amdgpu: Prior async command submission failed (%i).\n",
++              macrdna_mlg_latched_error());
++      result = VK_ERROR_DEVICE_LOST;
++      goto error_out;
++   }
+ 
+-   r = 0;
+-   do {
+-      /* Wait 1 ms and try again. */
+-      if (r == -ENOMEM)
+-         os_time_sleep(1000);
++   if (use_noreply) {
++      union drm_amdgpu_cs cs;
++      uint64_t chunk_stack[32];
++      uint64_t *chunk_array = num_chunks <= (int)(sizeof(chunk_stack) / sizeof(chunk_stack[0]))
++                                 ? chunk_stack
++                                 : malloc(sizeof(uint64_t) * num_chunks);
++      if (!chunk_array) {
++         result = VK_ERROR_OUT_OF_HOST_MEMORY;
++         goto error_out;
++      }
++      memset(&cs, 0, sizeof(cs));
++      for (i = 0; i < num_chunks; i++)
++         chunk_array[i] = (uint64_t)(uintptr_t)&chunks[i];
++      cs.in.chunks = (uint64_t)(uintptr_t)chunk_array;
++      cs.in.ctx_id = ctx->ctx_handle;
++      cs.in.bo_list_handle = 0;
++      cs.in.num_chunks = num_chunks;
++      r = drmCommandWriteReadNoreply(ac_drm_device_get_fd(ctx->ws->dev), DRM_AMDGPU_CS, &cs, sizeof(cs));
++      if (chunk_array != chunk_stack)
++         free(chunk_array);
++      request->seq_no = 0;
++   } else
++#endif
++   {
++      /* The kernel returns -ENOMEM with many parallel processes using GDS such as test suites quite
++       * often, but it eventually succeeds after enough attempts. This happens frequently with dEQP
++       * using NGG streamout.
++       */
++      uint64_t abs_timeout_ns = os_time_get_absolute_timeout(1000000000ull); /* 1s */
+ 
+-      r = ac_drm_cs_submit_raw2(ctx->ws->dev, ctx->ctx_handle, 0, num_chunks, chunks, &request->seq_no);
+-   } while (r == -ENOMEM && os_time_get_nano() < abs_timeout_ns);
++      r = 0;
++      do {
++         /* Wait 1 ms and try again. */
++         if (r == -ENOMEM)
++            os_time_sleep(1000);
+ 
++         r = ac_drm_cs_submit_raw2(ctx->ws->dev, ctx->ctx_handle, 0, num_chunks, chunks, &request->seq_no);
++#ifdef __APPLE__
++      } while (r == -ENOMEM && macrdna_mlg_latched_error() == 0 && os_time_get_nano() < abs_timeout_ns);
++#else
++      } while (r == -ENOMEM && os_time_get_nano() < abs_timeout_ns);
++#endif
++   }
++
++#ifdef __APPLE__
++   if (macrdna_mlg_latched_error() != 0) {
++      fprintf(stderr, "radv/amdgpu: Async command submission failed (%i).\n",
++              macrdna_mlg_latched_error());
++      result = VK_ERROR_DEVICE_LOST;
++      goto error_out;
++   }
++#endif
++
+    if (r) {
+       if (r == -ENOMEM) {
+          fprintf(stderr, "radv/amdgpu: Not enough memory for command submission.\n");

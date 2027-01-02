@@ -84,7 +84,9 @@ void macrdna_bar_trap_install(void);
 /*
  * Register a PROT_NONE VA region [va_base, va_base + length) mapped to (bar, bar_offset).
  * Safe against concurrent faults via per-slot seqlock.
- * Returns false if the region table is full or arguments are invalid.
+ * Returns false if the region table is full or arguments are invalid, and always off
+ * arm64 (x86_64 under Rosetta 2): no fault handler exists there, so a registered region
+ * would kill the process on first touch. Callers fail the mapping instead.
  */
 bool macrdna_bar_trap_register(uintptr_t va_base, uint64_t length, uint64_t handle,
 			      uint32_t bar, uint64_t bar_offset,

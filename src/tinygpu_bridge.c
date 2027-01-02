@@ -17,6 +17,7 @@
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <pthread.h>
+#include <pthread/qos.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdatomic.h>
@@ -363,6 +364,16 @@ int dext_dma_alloc_coherent(size_t size, void **cpu_addr, uint64_t *iova)
 int dext_dma_free_coherent(void *cpu_addr, size_t size)
 {
 	(void)size;
+	return macrdna_slab_pool_free(g_slab_pool, cpu_addr);
+}
+
+int macrdna_bridge_alloc_slab(size_t size, void **cpu_addr, uint64_t *iova)
+{
+	return macrdna_slab_pool_alloc(g_slab_pool, size, cpu_addr, iova);
+}
+
+int macrdna_bridge_free_slab(void *cpu_addr)
+{
 	return macrdna_slab_pool_free(g_slab_pool, cpu_addr);
 }
 
@@ -856,6 +867,11 @@ int dext_dma_release_import(uint64_t id) { (void)id; return -1; }
 static void *irq_poller_main(void *arg)
 {
 	(void)arg;
+	/*
+	 * Elevate the IH-ring poller to USER_INTERACTIVE QoS so XNU does not
+	 * coalesce 50 us sleeps into ~1 ms timer ticks during active GPU waits.
+	 */
+	(void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
 	while (atomic_load_explicit(&g_irq_running, memory_order_acquire)) {
 		atomic_fetch_add_explicit(&g_irq_ticks, 1, memory_order_relaxed);
 		int rc = linuxu_rt_inject_irq(0);
@@ -864,6 +880,47 @@ static void *irq_poller_main(void *arg)
 		usleep(g_irq_poll_us);
 	}
 	return NULL;
+}
+
+static void log_pcie_link_status(void)
+{
+	uint16_t pci_status = 0;
+	if (dext_pci_config_read16(0x06, &pci_status) != 0 || pci_status == 0xFFFFu ||
+	    !(pci_status & 0x0010u))
+		return;
+	uint8_t cap = 0;
+	if (dext_pci_config_read8(0x34, &cap) != 0)
+		return;
+	cap &= 0xFCu;
+	for (unsigned int hops = 0; cap >= 0x40u && hops < 48u; hops++) {
+		uint16_t hdr = 0;
+		if (dext_pci_config_read16(cap, &hdr) != 0 || hdr == 0xFFFFu)
+			return;
+		uint8_t id = (uint8_t)(hdr & 0xFFu);
+		uint8_t next = (uint8_t)((hdr >> 8) & 0xFCu);
+		if (id == 0x10u) {
+			if (cap > 0xECu)
+				return;
+			uint32_t lcap = 0;
+			uint16_t lsts = 0;
+			if (dext_pci_config_read32((uint64_t)cap + 0x0Cu, &lcap) == 0 &&
+			    dext_pci_config_read16((uint64_t)cap + 0x12u, &lsts) == 0 &&
+			    lsts != 0xFFFFu) {
+				unsigned int max_spd = lcap & 0x0Fu;
+				unsigned int max_wid = (lcap >> 4) & 0x3Fu;
+				unsigned int cur_spd = lsts & 0x0Fu;
+				unsigned int cur_wid = (lsts >> 4) & 0x3Fu;
+				fprintf(stderr,
+				        "[macrdna] PCIe link: Gen%u x%u (cap Gen%u x%u, "
+				        "status=0x%04x)\n",
+				        cur_spd, cur_wid, max_spd, max_wid, (unsigned)lsts);
+			}
+			return;
+		}
+		if (next == cap)
+			return;
+		cap = next;
+	}
 }
 
 int macrdna_bridge_start_irq_poller(void)
@@ -1035,7 +1092,28 @@ int macrdna_bridge_open(const struct macrdna_bridge_config *cfg)
 	size_t slab_count = (cfg && cfg->slab_count) ? cfg->slab_count : 4;
 	size_t max_slabs  = (cfg && cfg->max_slab_count) ? cfg->max_slab_count : slab_count;
 	size_t slab_size  = (cfg && cfg->slab_size_bytes) ? cfg->slab_size_bytes : (64ULL << 20);
-	g_irq_poll_us     = (cfg && cfg->irq_poll_us) ? cfg->irq_poll_us : 200;
+	if (cfg && cfg->irq_poll_us) {
+		g_irq_poll_us = cfg->irq_poll_us;
+	} else {
+		g_irq_poll_us = 200;
+		const char *env_irq = getenv("MACRDNA_IRQ_POLL_US");
+		if (env_irq && env_irq[0] != '\0') {
+			char *end = NULL;
+			errno = 0;
+			unsigned long v = 0;
+			if (env_irq[0] >= '0' && env_irq[0] <= '9')
+				v = strtoul(env_irq, &end, 10);
+			if (errno == 0 && end && end != env_irq && *end == '\0' && v >= 1ul &&
+			    v <= 5000ul) {
+				g_irq_poll_us = (unsigned int)v;
+			} else {
+				fprintf(stderr,
+				        "[macrdna] Warning: ignoring invalid "
+				        "MACRDNA_IRQ_POLL_US='%s' (expected 1..5000)\n",
+				        env_irq);
+			}
+		}
+	}
 
 	if (spawn_and_connect_tinygpu() != 0) {
 		macrdna_bridge_close();
@@ -1102,6 +1180,7 @@ int macrdna_bridge_open(const struct macrdna_bridge_config *cfg)
 		"[macrdna] Connected via Apple-signed TinyGPU server: PCI %04x:%04x rev 0x%02x subsys %04x:%04x class 0x%06x\n",
 		g_vendor_id, g_device_id, g_revision_id,
 		g_subsys_vendor, g_subsys_device, g_class_code);
+	log_pcie_link_status();
 
 	/* Map active BARs inside TinyGPU server and record PCI bases & sizes */
 	memset(g_bars, 0, sizeof(g_bars));
@@ -1179,6 +1258,16 @@ void macrdna_bridge_get_stats(struct macrdna_bridge_stats *out)
 	out->irq_handled_count = atomic_load(&g_irq_handled);
 	out->bar0_trap_reads   = atomic_load(&g_bar0_trap_reads);
 	out->bar0_trap_writes  = atomic_load(&g_bar0_trap_writes);
+}
+
+void macrdna_bridge_get_bar0_traps(uint64_t *reads_out, uint64_t *writes_out)
+{
+	if (reads_out)
+		*reads_out =
+			(uint64_t)atomic_load_explicit(&g_bar0_trap_reads, memory_order_relaxed);
+	if (writes_out)
+		*writes_out =
+			(uint64_t)atomic_load_explicit(&g_bar0_trap_writes, memory_order_relaxed);
 }
 
 void macrdna_bridge_get_identity(struct macrdna_pci_identity *out)

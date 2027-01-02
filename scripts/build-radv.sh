@@ -26,12 +26,14 @@ MLG="$ROOT/third_party/mac_linuxgpu"
 
 buildtype=release
 reconfigure=0
+universal=0
 for arg in "$@"; do
   case "$arg" in
     --debug) buildtype=debug ;;
     --reconfigure) reconfigure=1 ;;
+    --universal) universal=1 ;;
     -h|--help)
-      echo "Usage: $0 [--debug] [--reconfigure]"
+      echo "Usage: $0 [--debug] [--reconfigure] [--universal]"
       exit 0
       ;;
     *)
@@ -44,8 +46,8 @@ done
 step() { printf '\n==> %s\n' "$*"; }
 die() { printf '\nbuild-radv: error: %s\n' "$*" >&2; exit 1; }
 
-# Mach-O load-command helpers. Paths may contain spaces, so only the trailing
-# " (offset N)" / " (compatibility version ...)" annotations are stripped.
+# Mach-O load-command helper. Paths may contain spaces, so only the trailing
+# " (offset N)" annotation is stripped.
 macho_rpaths() {
   otool -l "$1" | awk '
     /cmd LC_RPATH/ { f = 1; next }
@@ -55,12 +57,6 @@ macho_rpaths() {
       print
       f = 0
     }'
-}
-
-# Print each linked library of a Mach-O, one per line (the first otool -L line
-# is the file name; for dylibs the second is its own install name).
-macho_deps() {
-  otool -L "$1" | sed -n '2,$p' | sed -E 's/^[[:space:]]+//; s/ \(compatibility version .*$//'
 }
 
 OUT="$ROOT/build/radv"
@@ -146,55 +142,211 @@ if ! "$base_python" -c 'import mako, markupsafe, yaml, packaging' 2>/dev/null; t
 fi
 echo "    $("$python" -c 'import sys, mako, yaml; print("python", sys.version.split()[0], "mako", mako.__version__, "PyYAML", yaml.__version__)')"
 
-step "Macrdna libdrm-mlg (zero-SIP macrdnad transport)"
-make -s libdrm-mlg
+step "Staging isolated Mesa source tree (build/radv/mesa-src + patches/mesa)"
+MESA_SRC="$OUT/mesa-src"
+PATCH_STAMP="$OUT/.mesa-patches.sha256"
+# The stamp covers everything the staged tree is made of: the pinned
+# mac_linuxgpu checkout, its Mesa checkout and the Apple Silicon patches it
+# applies in place (which do not move that checkout's HEAD), and macrdna's own
+# patches.
+want_stamp="$(
+  {
+    git -C "$MLG" rev-parse HEAD 2>/dev/null || echo no-git
+    git -C "$MLG/third_party/mesa" rev-parse HEAD 2>/dev/null || echo no-git
+    for p in "$MLG"/patches/mesa/*.patch "$ROOT"/patches/mesa/*.patch; do
+      [[ -f "$p" ]] || continue
+      shasum -a 256 "$p"
+    done
+  } | shasum -a 256 | awk '{print $1}'
+)"
+cur_stamp="$(cat "$PATCH_STAMP" 2>/dev/null || true)"
+if [[ ! -d "$MESA_SRC/src/amd/vulkan" || "$want_stamp" != "$cur_stamp" ]]; then
+  rm -rf "$MESA_SRC"
+  mkdir -p "$OUT"
+  cp -c -R "$MLG/third_party/mesa" "$MESA_SRC" 2>/dev/null || {
+    # A failed clone can leave a partial tree, and cp -R would then nest the
+    # checkout inside it instead of replacing it.
+    rm -rf "$MESA_SRC"
+    cp -R "$MLG/third_party/mesa" "$MESA_SRC"
+  }
+  for p in "$ROOT"/patches/mesa/*.patch; do
+    [[ -f "$p" ]] || continue
+    echo "    applying $(basename "$p")"
+    patch -d "$MESA_SRC" -p1 --batch --forward < "$p" >/dev/null
+  done
+  printf '%s\n' "$want_stamp" > "$PATCH_STAMP"
+  # Force reconfigure when Mesa source path or patches change
+  rm -rf "$BUILD" "$OUT/build-x86_64"
+fi
+
+step "Macrdna libdrm-mlg + Metal WSI + mirror core (zero-SIP macrdnad transport)"
+make -s libdrm-mlg metal wsi-metal build/libmacrdna_mirror.a
+MIRROR_LIB="$ROOT/build/libmacrdna_mirror.a"
+[[ -f "$MIRROR_LIB" ]] || die "missing $MIRROR_LIB"
 export PKG_CONFIG_PATH="$LIBDRM/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 echo "    libdrm $(pkg-config --modversion libdrm) from $(pkg-config --variable=prefix libdrm)"
+
+zstd_opt="-Dzstd=disabled"
+# Never reuse the pkg-config file of an earlier run: it describes whichever archive was found then.
+rm -f "$OUT/pkgconfig/libzstd.pc"
+for zprefix in "${HOMEBREW_PREFIX:-/opt/homebrew}/opt/zstd" "/opt/homebrew/opt/zstd" "/usr/local/opt/zstd"; do
+  # The ICD is arm64, so an archive without an arm64 slice (an Intel Homebrew prefix) cannot be linked.
+  if [[ -f "$zprefix/lib/libzstd.a" && -f "$zprefix/include/zstd.h" ]] &&
+     lipo -archs "$zprefix/lib/libzstd.a" 2>/dev/null | grep -qw arm64; then
+    mkdir -p "$OUT/pkgconfig"
+    zver="$(sed -n 's/^Version:[[:space:]]*//p' "$zprefix/lib/pkgconfig/libzstd.pc" 2>/dev/null | head -n 1)"
+    [[ -n "$zver" ]] || zver="1.5.0"
+    # -load_hidden links the archive but keeps its symbols private to libvulkan_radeon.dylib, so
+    # the ICD cannot interpose or collide with another zstd in the host process.
+    cat > "$OUT/pkgconfig/libzstd.pc" <<ZEOF
+prefix=$zprefix
+includedir=\${prefix}/include
+Name: libzstd
+Description: static zstd for relocatable RADV shader cache
+Version: $zver
+Libs: -Wl,-load_hidden,$zprefix/lib/libzstd.a
+Cflags: -I\${includedir}
+ZEOF
+    export PKG_CONFIG_PATH="$OUT/pkgconfig:$PKG_CONFIG_PATH"
+    zstd_opt="-Dzstd=enabled"
+    echo "    zstd $zver (static archive $zprefix/lib/libzstd.a)"
+    break
+  fi
+done
 
 step "Configuring Mesa RADV ($buildtype)"
 min_flag="-mmacosx-version-min=$MACOS_MIN_VERSION"
 # Disable ObjC selector stubs and link libobjc explicitly: on Xcode 16.x ld_prime,
 # linker-synthesized _objc_msgSend$selector stubs under -undefined dynamic_lookup
 # leave _objc_msgSend marked dynamically looked up instead of bound to libobjc.
+mirror_inc="-I$ROOT/src"
+c_args="['$min_flag', '$mirror_inc']"
 objc_args="['$min_flag', '-fno-objc-msgsend-selector-stubs']"
-link_args="['$min_flag', '-lobjc']"
+link_args="['$min_flag', '-lobjc', '-Wl,-load_hidden,$MIRROR_LIB']"
 options=(
   --buildtype="$buildtype" --prefix="$PREFIX" --libdir=lib
-  -Dc_args="$min_flag" -Dcpp_args="$min_flag" -Dobjc_args="$objc_args"
+  -Dc_args="$c_args" -Dcpp_args="$c_args" -Dobjc_args="$objc_args"
   -Dc_link_args="$link_args" -Dcpp_link_args="$link_args" -Dobjc_link_args="$link_args"
   -Dvulkan-drivers=amd -Dgallium-drivers= -Dplatforms=macos -Dllvm=disabled
   -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dglx=disabled -Degl=disabled
   -Dgbm=disabled -Dvulkan-layers= -Dtools= -Dvideo-codecs= -Dbuild-tests=false
-  -Dvalgrind=disabled -Dlibunwind=disabled -Dzstd=disabled -Dspirv-tools=disabled
+  -Dvalgrind=disabled -Dlibunwind=disabled "$zstd_opt" -Dspirv-tools=disabled
 )
 if [[ -f "$BUILD/build.ninja" ]] && (( ! reconfigure )); then
   if ! grep -qF -- "$min_flag" "$BUILD/meson-private/cmd_line.txt" 2>/dev/null || \
+     ! grep -qF -- "$mirror_inc" "$BUILD/meson-private/cmd_line.txt" 2>/dev/null || \
+     ! grep -qF -- "$MIRROR_LIB" "$BUILD/meson-private/cmd_line.txt" 2>/dev/null || \
      ! grep -qF -- "-lobjc" "$BUILD/meson-private/cmd_line.txt" 2>/dev/null || \
-     ! grep -qF -- "-fno-objc-msgsend-selector-stubs" "$BUILD/meson-private/cmd_line.txt" 2>/dev/null; then
+     ! grep -qF -- "-fno-objc-msgsend-selector-stubs" "$BUILD/meson-private/cmd_line.txt" 2>/dev/null || \
+     ! grep -qF -- "zstd = ${zstd_opt#-Dzstd=}" "$BUILD/meson-private/cmd_line.txt" 2>/dev/null; then
     reconfigure=1
   fi
 fi
 if [[ ! -f "$BUILD/build.ninja" ]]; then
-  meson setup "$BUILD" "$MLG/third_party/mesa" "${options[@]}"
+  meson setup "$BUILD" "$MESA_SRC" "${options[@]}"
 elif (( reconfigure )); then
-  meson setup --reconfigure "$BUILD" "$MLG/third_party/mesa" "${options[@]}"
+  meson setup --reconfigure "$BUILD" "$MESA_SRC" "${options[@]}"
 fi
 
-step "Building libvulkan_radeon.dylib"
+step "Building libvulkan_radeon.dylib (arm64)"
 ninja -C "$BUILD" src/amd/vulkan/libvulkan_radeon.dylib
+
+BUILD_X86="$OUT/build-x86_64"
+LIBDRM_X86="$ROOT/build/x86_64/libdrm-mlg"
+if (( universal )); then
+  step "Building Macrdna x86_64 client libraries (for Rosetta 2 Wine/CrossOver)"
+  make -s libdrm-mlg-x86_64 metal-x86_64 wsi-metal-x86_64
+
+  step "Configuring Mesa RADV (x86_64 cross-build, $buildtype)"
+  CROSS_FILE="$OUT/meson-x86_64.ini"
+  cat > "$CROSS_FILE" <<XEOF
+[binaries]
+c = ['clang', '-arch', 'x86_64']
+cpp = ['clang++', '-arch', 'x86_64']
+objc = ['clang', '-arch', 'x86_64']
+ar = 'ar'
+strip = 'strip'
+pkg-config = 'pkg-config'
+
+[host_machine]
+system = 'darwin'
+cpu_family = 'x86_64'
+cpu = 'x86_64'
+endian = 'little'
+XEOF
+  x86_options=(
+    --buildtype="$buildtype" --prefix="$PREFIX" --libdir=lib
+    --cross-file="$CROSS_FILE"
+    -Dc_args="$c_args" -Dcpp_args="$c_args" -Dobjc_args="$objc_args"
+    -Dc_link_args="$link_args" -Dcpp_link_args="$link_args" -Dobjc_link_args="$link_args"
+    -Dvulkan-drivers=amd -Dgallium-drivers= -Dplatforms=macos -Dllvm=disabled
+    -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dglx=disabled -Degl=disabled
+    -Dgbm=disabled -Dvulkan-layers= -Dtools= -Dvideo-codecs= -Dbuild-tests=false
+    -Dvalgrind=disabled -Dlibunwind=disabled -Dzstd=disabled -Dspirv-tools=disabled
+  )
+  x86_reconfigure=$reconfigure
+  if [[ -f "$BUILD_X86/build.ninja" ]] && (( ! x86_reconfigure )); then
+    if ! grep -qF -- "$min_flag" "$BUILD_X86/meson-private/cmd_line.txt" 2>/dev/null || \
+       ! grep -qF -- "$mirror_inc" "$BUILD_X86/meson-private/cmd_line.txt" 2>/dev/null || \
+       ! grep -qF -- "$MIRROR_LIB" "$BUILD_X86/meson-private/cmd_line.txt" 2>/dev/null; then
+      x86_reconfigure=1
+    fi
+  fi
+  if [[ ! -f "$BUILD_X86/build.ninja" ]]; then
+    PKG_CONFIG_PATH="$LIBDRM_X86/lib/pkgconfig" meson setup "$BUILD_X86" "$MESA_SRC" "${x86_options[@]}"
+  elif (( x86_reconfigure )); then
+    PKG_CONFIG_PATH="$LIBDRM_X86/lib/pkgconfig" meson setup --reconfigure "$BUILD_X86" "$MESA_SRC" "${x86_options[@]}"
+  fi
+  step "Building libvulkan_radeon.dylib (x86_64)"
+  ninja -C "$BUILD_X86" src/amd/vulkan/libvulkan_radeon.dylib
+fi
 
 step "Installing relocatable Vulkan ICD into build/radv/install"
 mkdir -p "$PREFIX/lib" "$PREFIX/share/vulkan/icd.d"
-install -m 755 "$BUILD/src/amd/vulkan/libvulkan_radeon.dylib" "$PREFIX/lib/"
-install -m 755 "$LIBDRM/lib/libdrm_mlg.dylib" "$LIBDRM/lib/libmlg_drm.dylib" "$PREFIX/lib/"
+
+strip_and_set_rpath() {
+  local target="$1"
+  while IFS= read -r rpath; do
+    [[ -n "$rpath" ]] || continue
+    install_name_tool -delete_rpath "$rpath" "$target" 2>/dev/null || true
+  done < <(macho_rpaths "$target")
+  install_name_tool -add_rpath @loader_path "$target"
+}
+
+if (( universal )); then
+  step "Combining arm64 + x86_64 slices into universal Mach-O dylibs (lipo)"
+  install -m 755 "$BUILD/src/amd/vulkan/libvulkan_radeon.dylib" "$OUT/libvulkan_radeon.arm64.dylib"
+  install -m 755 "$BUILD_X86/src/amd/vulkan/libvulkan_radeon.dylib" "$OUT/libvulkan_radeon.x86_64.dylib"
+  strip_and_set_rpath "$OUT/libvulkan_radeon.arm64.dylib"
+  strip_and_set_rpath "$OUT/libvulkan_radeon.x86_64.dylib"
+  lipo -create "$OUT/libvulkan_radeon.arm64.dylib" "$OUT/libvulkan_radeon.x86_64.dylib" \
+    -output "$PREFIX/lib/libvulkan_radeon.dylib"
+  rm -f "$OUT/libvulkan_radeon.arm64.dylib" "$OUT/libvulkan_radeon.x86_64.dylib"
+  lipo -create "$LIBDRM/lib/libdrm_mlg.dylib" "$LIBDRM_X86/lib/libdrm_mlg.dylib" \
+    -output "$PREFIX/lib/libdrm_mlg.dylib"
+  lipo -create "$LIBDRM/lib/libmlg_drm.dylib" "$LIBDRM_X86/lib/libmlg_drm.dylib" \
+    -output "$PREFIX/lib/libmlg_drm.dylib"
+  lipo -create "$ROOT/build/metal/libmacrdna_metal.dylib" "$ROOT/build/x86_64/metal/libmacrdna_metal.dylib" \
+    -output "$PREFIX/lib/libmacrdna_metal.dylib"
+  lipo -create "$ROOT/build/wsi-metal/libmacrdna_wsi_metal.dylib" "$ROOT/build/x86_64/wsi-metal/libmacrdna_wsi_metal.dylib" \
+    -output "$PREFIX/lib/libmacrdna_wsi_metal.dylib"
+else
+  install -m 755 "$BUILD/src/amd/vulkan/libvulkan_radeon.dylib" "$PREFIX/lib/"
+  install -m 755 "$LIBDRM/lib/libdrm_mlg.dylib" "$LIBDRM/lib/libmlg_drm.dylib" "$PREFIX/lib/"
+  install -m 755 "$ROOT/build/metal/libmacrdna_metal.dylib" "$ROOT/build/wsi-metal/libmacrdna_wsi_metal.dylib" "$PREFIX/lib/"
+  strip_and_set_rpath "$PREFIX/lib/libvulkan_radeon.dylib"
+fi
 
 lib="$PREFIX/lib/libvulkan_radeon.dylib"
-while IFS= read -r rpath; do
-  [[ -n "$rpath" ]] || continue
-  install_name_tool -delete_rpath "$rpath" "$lib" 2>/dev/null || true
-done < <(macho_rpaths "$lib")
-install_name_tool -add_rpath @loader_path "$lib" 2>/dev/null
-for dylib in "$lib" "$PREFIX/lib/libdrm_mlg.dylib" "$PREFIX/lib/libmlg_drm.dylib"; do
+# The presenter is linked with a build-tree rpath (../metal) beside its own
+# @loader_path; only the sibling lookup belongs in the relocatable prefix.
+wsi_lib="$PREFIX/lib/libmacrdna_wsi_metal.dylib"
+wsi_rpaths="$(macho_rpaths "$wsi_lib")"
+if grep -qxF '@loader_path/../metal' <<<"$wsi_rpaths"; then
+  install_name_tool -delete_rpath @loader_path/../metal "$wsi_lib"
+fi
+for dylib in "$lib" "$PREFIX/lib/libdrm_mlg.dylib" "$PREFIX/lib/libmlg_drm.dylib" \
+             "$PREFIX/lib/libmacrdna_metal.dylib" "$PREFIX/lib/libmacrdna_wsi_metal.dylib"; do
   codesign --force --sign - "$dylib" 2>/dev/null
 done
 
@@ -217,13 +369,22 @@ cat > "$PREFIX/share/vulkan/icd.d/radeon_icd.json" <<EOF
 EOF
 
 step "Verifying symbols and dylib links"
-unresolved=$(nm -mu "$lib" | grep 'dynamically looked up' | grep -v ' weak ' || true)
-[[ -z "$unresolved" ]] || { echo "$unresolved" >&2; die "libvulkan_radeon.dylib has unresolved symbols"; }
-foreign=$(macho_deps "$lib" | grep -v -e '^/usr/lib/' -e '^/System/' \
-  -e '^@rpath/libvulkan_radeon' -e '^@rpath/libdrm_mlg.dylib' || true)
-[[ -z "$foreign" ]] || { echo "$foreign" >&2; die "libvulkan_radeon.dylib links foreign libraries"; }
-echo "    every symbol resolves; links only Apple system frameworks and Macrdna libdrm_mlg"
-
+verify_slice() {
+  local slice_arch="$1"
+  local u f
+  u=$(nm -arch "$slice_arch" -mu "$lib" | grep 'dynamically looked up' | grep -v ' weak ' || true)
+  [[ -z "$u" ]] || { echo "$u" >&2; die "libvulkan_radeon.dylib ($slice_arch) has unresolved symbols"; }
+  f=$(otool -arch "$slice_arch" -L "$lib" | sed -n '3,$p' | sed -E 's/^[[:space:]]+//; s/ \(compatibility version .*$//' | \
+    grep -v -e '^/usr/lib/' -e '^/System/' -e '^@rpath/libvulkan_radeon' -e '^@rpath/libdrm_mlg.dylib' -e '^@rpath/libmlg_drm.dylib' || true)
+  [[ -z "$f" ]] || { echo "$f" >&2; die "libvulkan_radeon.dylib ($slice_arch) links foreign libraries"; }
+}
+verify_slice arm64
+if (( universal )); then
+  verify_slice x86_64
+  echo "    universal Mach-O verified: $(lipo -info "$lib")"
+else
+  echo "    every symbol resolves; links only Apple system frameworks and Macrdna libdrm_mlg"
+fi
 step "Macrdna RADV ICD ready"
 echo "    $PREFIX/lib/libvulkan_radeon.dylib"
 echo "    ICD: $PREFIX/share/vulkan/icd.d/radeon_icd.json (api $api_version)"

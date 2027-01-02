@@ -1,0 +1,22 @@
+--- a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c
++++ b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c
+@@ -528,7 +528,7 @@ radv_amdgpu_winsys_bo_create(struct radeon_winsys *_ws, uint64_t size, unsigned
+    if (flags & RADEON_FLAG_VIRTUAL)
+       return radv_amdgpu_winsys_virtual_bo_create(_ws, size, alignment, flags, replay_address, out_bo);
+ 
+-#if defined(__APPLE__) && defined(__aarch64__)
++#if defined(__APPLE__)
+    /* A CPU mapping of VRAM is Device memory on Apple silicon (see
+     * radv_amdgpu_winsys_query_info): a buffer the CPU may map lives in GTT. */
+    if ((initial_domain & RADEON_DOMAIN_VRAM) && !(flags & RADEON_FLAG_NO_CPU_ACCESS))
+--- a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.c
++++ b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.c
+@@ -345,7 +345,7 @@ radv_amdgpu_winsys_query_info(int fd, uint64_t debug_flags, bool is_virtio, stru
+       goto fail;
+    }
+ 
+-#if defined(__APPLE__) && defined(__aarch64__)
++#if defined(__APPLE__)
+    /* Apple silicon gives the CPU only Device memory attributes for PCIe BARs,
+     * even for a write-combined mapping: unaligned stores fault, so memcpy into
+     * a VRAM mapping does. No VRAM is CPU-visible here: there is no host-visible

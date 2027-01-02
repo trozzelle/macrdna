@@ -30,10 +30,14 @@ BUILD_ID_FLAG := -DMACRDNA_VERSION=\"$(MACRDNA_VERSION)\" -DMACRDNA_VERSION_STRI
 MACRDNA_VERSION_STAMP := build/version.stamp
 
 MLG_DIR ?= third_party/mac_linuxgpu
+MLG_PATCHES := $(sort $(wildcard patches/mac_linuxgpu/*.patch))
+MLG_STAGE_DIR := build/mac_linuxgpu-src
+MLG_BUILD_DIR := $(if $(MLG_PATCHES),$(MLG_STAGE_DIR),$(MLG_DIR))
 LINUX_DIR := $(MLG_DIR)/third_party/linux
-MLG_LIB := $(MLG_DIR)/build-macrdna/libmacamgdu-macrdna.a
+MLG_LIB := $(MLG_BUILD_DIR)/build-macrdna/libmacamgdu-macrdna.a
 MLG_LINUX_READY := $(MLG_DIR)/build-macrdna/.mlg-linux-ready
-MLG_INC := $(MLG_DIR)/linuxu/headers
+MLG_STAGE_READY := $(MLG_STAGE_DIR)/.patch-stamp
+MLG_INC := $(MLG_BUILD_DIR)/linuxu/headers
 HSA_INC := $(MLG_DIR)/hsa/third_party/hsa/include
 HSA_PUB := $(MLG_DIR)/hsa/include
 HSA_SRC := $(MLG_DIR)/hsa/src
@@ -75,10 +79,10 @@ LIBDRM_MLG := build/libdrm-mlg
 MLG_DRM_OBJ_DIR := build/libmlg_drm
 MLG_DRM_CFLAGS := $(MACOS_MIN_FLAG) -std=gnu11 -Wall -Wextra -Werror -O2 -g -fPIC -DMLG_LX_CLIENT_BUILD \
 	-Isrc \
-	-I$(MLG_DIR)/host \
-	-I$(MLG_DIR)/libmlg_drm/include \
-	-I$(MLG_DIR)/libmlg_drm/compat \
-	-I$(MLG_DIR)/libmlg_drm/src \
+	-I$(MLG_BUILD_DIR)/host \
+	-I$(MLG_BUILD_DIR)/libmlg_drm/include \
+	-I$(MLG_BUILD_DIR)/libmlg_drm/compat \
+	-I$(MLG_BUILD_DIR)/libmlg_drm/src \
 	-I$(LINUX_DIR)/include/uapi \
 	-idirafter $(MLG_INC)
 
@@ -93,12 +97,12 @@ MLG_DRM_OBJS := \
 	$(MLG_DRM_OBJ_DIR)/lx_describe.o
 
 LIBDRM_MLG_SRCS := \
-	$(MLG_DIR)/libmlg_drm/libdrm/src/amdgpu.c \
-	$(MLG_DIR)/libmlg_drm/libdrm/src/drm_file.c \
-	$(MLG_DIR)/libmlg_drm/libdrm/src/drm_mlg_display.c \
-	$(MLG_DIR)/libmlg_drm/libdrm/src/drm_sync.c \
-	$(MLG_DIR)/libmlg_drm/libdrm/src/xf86drm.c \
-	$(MLG_DIR)/libmlg_drm/libdrm/src/xf86drmMode.c
+	$(MLG_BUILD_DIR)/libmlg_drm/libdrm/src/amdgpu.c \
+	$(MLG_BUILD_DIR)/libmlg_drm/libdrm/src/drm_file.c \
+	$(MLG_BUILD_DIR)/libmlg_drm/libdrm/src/drm_mlg_display.c \
+	$(MLG_BUILD_DIR)/libmlg_drm/libdrm/src/drm_sync.c \
+	$(MLG_BUILD_DIR)/libmlg_drm/libdrm/src/xf86drm.c \
+	$(MLG_BUILD_DIR)/libmlg_drm/libdrm/src/xf86drmMode.c
 LIBDRM_MLG_OBJS := $(addprefix $(LIBDRM_MLG)/obj/,$(notdir $(LIBDRM_MLG_SRCS:.c=.o)))
 
 # Files populated by scripts/fetch-mac-linuxgpu.sh and mac_linuxgpu/scripts/bootstrap.sh
@@ -108,11 +112,11 @@ MLG_FETCHED_SRCS := \
 	$(MLG_DIR)/libmlg_drm/src/mlg_drm.c \
 	$(MLG_DIR)/linuxu/src/amdgpu-rt/lx_frame.c \
 	$(MLG_DIR)/linuxu/src/amdgpu-rt/lx_describe.c \
-	$(MLG_INC)/rt/lx_abi.h \
+	$(MLG_DIR)/linuxu/headers/rt/lx_abi.h \
 	$(MLG_DIR)/libmlg_drm/compat/linux/ioctl.h \
 	$(MLG_DIR)/libmlg_drm/compat/linux/types.h \
 	$(MLG_DIR)/libmlg_drm/compat/asm/ioctl.h \
-	$(LIBDRM_MLG_SRCS)
+	$(addprefix $(MLG_DIR)/libmlg_drm/libdrm/src/,amdgpu.c drm_file.c drm_mlg_display.c drm_sync.c xf86drm.c xf86drmMode.c)
 MLG_LINUX_UAPI_SRCS := \
 	$(addprefix $(LINUX_DIR)/include/uapi/drm/,drm.h drm_mode.h drm_fourcc.h amdgpu_drm.h) \
 	$(addprefix $(LINUX_DIR)/include/uapi/linux/,kfd_ioctl.h kfd_sysfs.h sync_file.h bits.h const.h)
@@ -129,9 +133,9 @@ LIBDRM_MLG_HEADERS := \
 	$(MACRDNA_UAPI_HEADERS)
 
 LIBDRM_MLG_CFLAGS := $(MACOS_MIN_FLAG) -std=c11 -Wall -Wextra -Werror -O2 -g -fPIC \
-	-I$(MLG_DIR)/libmlg_drm/libdrm/include \
-	-I$(MLG_DIR)/libmlg_drm/libdrm/src \
-	-I$(MLG_DIR)/libmlg_drm/include \
+	-I$(MLG_BUILD_DIR)/libmlg_drm/libdrm/include \
+	-I$(MLG_BUILD_DIR)/libmlg_drm/libdrm/src \
+	-I$(MLG_BUILD_DIR)/libmlg_drm/include \
 	-I$(LIBDRM_MLG)/include/libdrm \
 	-I$(LIBDRM_MLG)/include
 
@@ -139,17 +143,25 @@ LIBDRM_MLG_CFLAGS := $(MACOS_MIN_FLAG) -std=c11 -Wall -Wextra -Werror -O2 -g -fP
 METAL_OUT_DIR := build/metal
 METAL_DYLIB := $(METAL_OUT_DIR)/libmacrdna_metal.dylib
 
+# libmacrdna_wsi_metal.dylib (zero-copy CAMetalLayer presenter over libmacrdna_metal)
+WSI_METAL_OUT_DIR := build/wsi-metal
+WSI_METAL_DYLIB := $(WSI_METAL_OUT_DIR)/libmacrdna_wsi_metal.dylib
+WSI_METAL_SRC_DIR := src/wsi_metal
+WSI_METAL_FRAMEWORKS := -framework Metal -framework QuartzCore -framework Foundation
+
 # Offline ASan test build settings
 ASAN_DIR := build/asan
 ASAN_CFLAGS := $(MACOS_MIN_FLAG) -std=gnu11 $(STRICT_C_WARN) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc
 ASAN_CXXFLAGS := $(MACOS_MIN_FLAG) -std=c++20 $(STRICT_CXX_WARN) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc
 ASAN_METAL_DYLIB := $(ASAN_DIR)/libmacrdna_metal.dylib
+ASAN_WSI_METAL_DYLIB := $(ASAN_DIR)/libmacrdna_wsi_metal.dylib
 
-.PHONY: FORCE all lib-macrdna macrdna macrdnad macrdna-probe macrdna-stat libmlg-drm libdrm-mlg hsa metal hip rocm-sysroot radv firmware \
+.PHONY: FORCE all lib-macrdna macrdna macrdnad macrdna-probe macrdna-stat libmlg-drm libdrm-mlg hsa metal wsi-metal display-agent \
+	libdrm-mlg-x86_64 metal-x86_64 wsi-metal-x86_64 test-wire-abi-cross-arch test-client-x86_64 test-mirror-x86_64 hip rocm-sysroot radv radv-universal firmware \
 	install dist test-drm test-kfd-lx test-hsa test-hip test-metal-dual test-macrdna-install test test-asan test-asan-bins coverage fuzz \
 	lint lint-sh lint-py lint-ci lint-docs format format-check clean
 
-all: macrdna macrdnad macrdna-probe macrdna-stat libdrm-mlg metal
+all: macrdna macrdnad macrdna-probe macrdna-stat libdrm-mlg metal display-agent
 
 $(MLG_DIR)/Makefile:
 	@bash scripts/fetch-mac-linuxgpu.sh
@@ -167,8 +179,30 @@ $(MLG_FETCHED_SRCS): | $(MLG_DIR)/Makefile
 $(MLG_LINUX_UAPI_SRCS): | $(MLG_LINUX_READY)
 	@test -f $@
 
-$(MLG_LIB): $(MLG_DIR)/Makefile mk/macrdna_lib.mk | $(MLG_LINUX_READY)
-	$(MAKE) -C $(MLG_DIR) -f $(abspath mk/macrdna_lib.mk) CC="$(CC)" MACOS_MIN_VERSION=$(MACOS_MIN_VERSION) $(if $(filter -j%,$(MAKEFLAGS))$(findstring --jobserver,$(MAKEFLAGS)),,-j $$(sysctl -n hw.ncpu)) lib-macrdna
+$(MLG_STAGE_READY): $(MLG_LINUX_READY) $(MLG_PATCHES) scripts/stage-mac-linuxgpu.sh FORCE
+	@bash scripts/stage-mac-linuxgpu.sh "$(MLG_DIR)" "$(MLG_STAGE_DIR)" patches/mac_linuxgpu
+
+ifneq ($(MLG_PATCHES),)
+MLG_STAGED_SRCS := \
+	$(MLG_STAGE_DIR)/libmlg_drm/src/mlg_drm.c \
+	$(MLG_STAGE_DIR)/libmlg_drm/include/mlg_drm.h \
+	$(MLG_STAGE_DIR)/libmlg_drm/src/mlg_transport.h \
+	$(MLG_STAGE_DIR)/linuxu/src/amdgpu-rt/lx_frame.c \
+	$(MLG_STAGE_DIR)/linuxu/src/amdgpu-rt/lx_describe.c \
+	$(MLG_STAGE_DIR)/linuxu/headers/rt/lx_abi.h \
+	$(MLG_STAGE_DIR)/linuxu/headers/rt/lx_files.h \
+	$(MLG_STAGE_DIR)/libmlg_drm/compat/mlg_uapi.h \
+	$(MLG_STAGE_DIR)/libmlg_drm/compat/linux/ioctl.h \
+	$(MLG_STAGE_DIR)/libmlg_drm/compat/linux/types.h \
+	$(MLG_STAGE_DIR)/libmlg_drm/compat/asm/ioctl.h \
+	$(LIBDRM_MLG_SRCS) \
+	$(addprefix $(MLG_STAGE_DIR)/libmlg_drm/libdrm/include/,xf86drm.h xf86drmMode.h libsync.h amdgpu.h)
+$(MLG_STAGED_SRCS): $(MLG_STAGE_READY)
+	@test -f $@
+endif
+
+$(MLG_LIB): $(MLG_DIR)/Makefile mk/macrdna_lib.mk $(if $(MLG_PATCHES),$(MLG_STAGE_READY),) | $(MLG_LINUX_READY)
+	$(MAKE) -C $(MLG_BUILD_DIR) -f $(abspath mk/macrdna_lib.mk) CC="$(CC)" MACOS_MIN_VERSION=$(MACOS_MIN_VERSION) $(if $(filter -j%,$(MAKEFLAGS))$(findstring --jobserver,$(MAKEFLAGS)),,-j $$(sysctl -n hw.ncpu)) lib-macrdna
 
 $(MACRDNA_VERSION_STAMP): FORCE
 	@mkdir -p $(dir $@)
@@ -204,8 +238,11 @@ rocm-sysroot:
 hip: libdrm-mlg
 	@bash scripts/build-hip.sh
 
-radv: libdrm-mlg
+radv: libdrm-mlg metal wsi-metal
 	@bash scripts/build-radv.sh
+
+radv-universal: libdrm-mlg metal wsi-metal libdrm-mlg-x86_64 metal-x86_64 wsi-metal-x86_64
+	@bash scripts/build-radv.sh --universal
 
 firmware:
 	@bash scripts/fetch-firmware.sh --locked
@@ -213,6 +250,36 @@ libmlg-drm: $(MLG_DRM_OBJ_DIR)/libmlg_drm.dylib
 libdrm-mlg: $(LIBDRM_MLG)/lib/libdrm_mlg.dylib
 hsa: $(HSA_DYLIB)
 metal: $(METAL_DYLIB)
+wsi-metal: $(WSI_METAL_DYLIB)
+libdrm-mlg-x86_64: | $(MLG_LINUX_READY) $(if $(MLG_PATCHES),$(MLG_STAGE_READY),)
+	@$(MAKE) CC="$(CC) -arch x86_64" CXX="$(CXX) -arch x86_64" \
+		LIBDRM_MLG=build/x86_64/libdrm-mlg MLG_DRM_OBJ_DIR=build/x86_64/libmlg_drm libdrm-mlg
+metal-x86_64:
+	@$(MAKE) CC="$(CC) -arch x86_64" CXX="$(CXX) -arch x86_64" \
+		METAL_OUT_DIR=build/x86_64/metal metal
+wsi-metal-x86_64: metal-x86_64
+	@$(MAKE) CC="$(CC) -arch x86_64" CXX="$(CXX) -arch x86_64" \
+		METAL_OUT_DIR=build/x86_64/metal WSI_METAL_OUT_DIR=build/x86_64/wsi-metal wsi-metal
+
+# Wire v2, Linux-file RPC and Linux UAPI layouts are pinned with compile-time asserts, so building the
+# test for both architectures proves they match even where Rosetta 2 cannot run the x86_64 binary. The UAPI
+# headers come from the fetched mac_linuxgpu tree, the ones libmlg_drm builds against.
+WIRE_ABI_CFLAGS := $(MACOS_MIN_FLAG) -std=gnu11 -Wall -Wextra -Werror -Isrc \
+	-I$(MLG_BUILD_DIR)/libmlg_drm/compat -I$(LINUX_DIR)/include/uapi -idirafter $(MLG_INC)
+
+test-wire-abi-cross-arch: tests/test_macrdna_wire_abi.c src/macrdna_wire.h | $(MLG_LINUX_READY) $(if $(MLG_PATCHES),$(MLG_STAGE_READY),)
+	@mkdir -p build/abi
+	$(CC) -arch arm64 $(WIRE_ABI_CFLAGS) tests/test_macrdna_wire_abi.c -o build/abi/wire_abi_arm64
+	$(CC) -arch x86_64 $(WIRE_ABI_CFLAGS) tests/test_macrdna_wire_abi.c -o build/abi/wire_abi_x86_64
+	./build/abi/wire_abi_arm64 > build/abi/arm64.txt
+	@if arch -x86_64 /usr/bin/true >/dev/null 2>&1; then \
+		./build/abi/wire_abi_x86_64 > build/abi/x86_64.txt && \
+		diff -u build/abi/arm64.txt build/abi/x86_64.txt && \
+		echo "PASS: test-wire-abi-cross-arch (arm64 == x86_64)"; \
+	else \
+		echo "SKIP: Rosetta 2 unavailable; compile-time static_asserts verified both arches"; \
+	fi
+display-agent: build/macrdna-display-agent
 test-drm: build/test_macrdna_drm
 test-kfd-lx: build/test_macrdna_kfd_lx
 test-hsa: build/test_macrdna_hsa
@@ -236,7 +303,7 @@ build/macrdna_kfd_sysfs.o: src/macrdna_kfd_sysfs.c src/macrdna_kfd_sysfs.h src/m
 	@mkdir -p build
 	$(CC) $(MOD_CFLAGS) $(DEPFLAGS) -c src/macrdna_kfd_sysfs.c -o $@
 
-build/macrdna_wire.o: src/macrdna_wire.c src/macrdna_wire.h
+build/macrdna_wire.o: src/macrdna_wire.c src/macrdna_wire.h src/macrdna_client_page.h
 	@mkdir -p build
 	$(CC) $(MOD_CFLAGS) $(DEPFLAGS) -c src/macrdna_wire.c -o $@
 
@@ -244,17 +311,37 @@ build/tinygpu_select.o: src/tinygpu_select.c src/tinygpu_select.h
 	@mkdir -p build
 	$(CC) $(MOD_CFLAGS) $(DEPFLAGS) -c src/tinygpu_select.c -o $@
 
-build/tinygpu_bridge.o: src/tinygpu_bridge.c src/tinygpu_bridge.h src/tinygpu_select.h src/macrdna_slab_pool.h src/macrdna_bar_trap.h | $(MLG_DIR)/Makefile
+build/tinygpu_bridge.o: src/tinygpu_bridge.c src/tinygpu_bridge.h src/tinygpu_select.h src/macrdna_slab_pool.h src/macrdna_bar_trap.h | $(MLG_DIR)/Makefile $(if $(MLG_PATCHES),$(MLG_STAGE_READY),)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(DEPFLAGS) -c src/tinygpu_bridge.c -o $@
 
-build/macrdna_gpu_host.o: src/macrdna_gpu_host.c src/macrdna_gpu_host.h src/macrdna_firmware.h src/tinygpu_bridge.h | $(MLG_DIR)/Makefile
+build/macrdna_recovery_gate.o: src/macrdna_recovery_gate.c src/macrdna_recovery_gate.h
+	@mkdir -p build
+	$(CC) $(MOD_CFLAGS) $(DEPFLAGS) -c src/macrdna_recovery_gate.c -o $@
+
+build/macrdna_gpu_host.o: src/macrdna_gpu_host.c src/macrdna_gpu_host.h src/macrdna_firmware.h src/macrdna_recovery_gate.h src/tinygpu_bridge.h | $(MLG_DIR)/Makefile $(if $(MLG_PATCHES),$(MLG_STAGE_READY),)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(DEPFLAGS) -c src/macrdna_gpu_host.c -o $@
 
 build/macrdna_power_config.o: src/macrdna_power_config.c src/macrdna_power_config.h src/macrdna_wire.h
 	@mkdir -p build
 	$(CC) $(MOD_CFLAGS) $(DEPFLAGS) -c src/macrdna_power_config.c -o $@
+
+build/macrdna_mirror_arm64.o: src/macrdna_mirror.c src/macrdna_mirror.h
+	@mkdir -p build
+	$(CC) -arch arm64 $(MOD_CFLAGS) -fPIC $(DEPFLAGS) -c src/macrdna_mirror.c -o $@
+
+build/macrdna_mirror_x86_64.o: src/macrdna_mirror.c src/macrdna_mirror.h
+	@mkdir -p build
+	$(CC) -arch x86_64 $(MOD_CFLAGS) -fPIC $(DEPFLAGS) -c src/macrdna_mirror.c -o $@
+
+build/libmacrdna_mirror.a: build/macrdna_mirror_arm64.o build/macrdna_mirror_x86_64.o
+	@mkdir -p build
+	@rm -f build/libmacrdna_mirror_arm64.a build/libmacrdna_mirror_x86_64.a $@
+	ar rcs build/libmacrdna_mirror_arm64.a build/macrdna_mirror_arm64.o
+	ar rcs build/libmacrdna_mirror_x86_64.a build/macrdna_mirror_x86_64.o
+	lipo -create build/libmacrdna_mirror_arm64.a build/libmacrdna_mirror_x86_64.a -output $@
+	@rm -f build/libmacrdna_mirror_arm64.a build/libmacrdna_mirror_x86_64.a
 
 build/macrdnad_power.o: src/macrdnad_power.c src/macrdnad_power.h src/macrdna_power_config.h src/macrdna_wire.h
 	@mkdir -p build
@@ -264,27 +351,43 @@ build/macrdnad_power_hw.o: src/macrdnad_power_hw.c src/macrdnad_power.h src/macr
 	@mkdir -p build
 	$(CC) $(MOD_CFLAGS) $(DEPFLAGS) -c src/macrdnad_power_hw.c -o $@
 
-build/macrdnad_device.o: src/macrdnad_device.c src/macrdnad_device.h src/macrdna_kfd_sysfs.h src/macrdna_wire.h src/tinygpu_bridge.h | $(MLG_DIR)/Makefile
+build/macrdnad_gaming.o: src/macrdnad_gaming.c src/macrdnad_gaming.h src/macrdna_slab_pool.h
+	@mkdir -p build
+	$(CC) $(MOD_CFLAGS) $(DEPFLAGS) -c src/macrdnad_gaming.c -o $@
+
+build/macrdna_fault_journal.o: src/macrdna_fault_journal.c src/macrdna_fault_journal.h
+	@mkdir -p build
+	$(CC) $(MOD_CFLAGS) $(DEPFLAGS) -c src/macrdna_fault_journal.c -o $@
+
+build/macrdnad_display.o: src/macrdnad_display.c src/macrdnad_display.h src/macrdna_wire.h
+	@mkdir -p build
+	$(CC) $(MOD_CFLAGS) $(DEPFLAGS) -c src/macrdnad_display.c -o $@
+
+build/macrdnad_display_hw.o: src/macrdnad_display_hw.c src/macrdnad_display.h src/macrdna_wire.h src/tinygpu_bridge.h | $(MLG_DIR)/Makefile $(if $(MLG_PATCHES),$(MLG_STAGE_READY),)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(DEPFLAGS) -c src/macrdnad_display_hw.c -o $@
+
+build/macrdnad_device.o: src/macrdnad_device.c src/macrdnad_device.h src/macrdna_kfd_sysfs.h src/macrdna_wire.h src/tinygpu_bridge.h | $(MLG_DIR)/Makefile $(if $(MLG_PATCHES),$(MLG_STAGE_READY),)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(DEPFLAGS) -c src/macrdnad_device.c -o $@
 
-build/macrdnad_hsa.o: src/macrdnad_hsa.cpp src/macrdnad_hsa.h src/macrdnad_device.h src/macrdna_kfd_sysfs.h src/macrdna_wire.h src/tinygpu_bridge.h | $(MLG_DIR)/Makefile
+build/macrdnad_hsa.o: src/macrdnad_hsa.cpp src/macrdnad_hsa.h src/macrdnad_device.h src/macrdna_kfd_sysfs.h src/macrdna_wire.h src/tinygpu_bridge.h | $(MLG_DIR)/Makefile $(if $(MLG_PATCHES),$(MLG_STAGE_READY),)
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) $(DEPFLAGS) -c src/macrdnad_hsa.cpp -o $@
 
-build/macrdnad.o: src/macrdnad.c src/macrdna_gpu_host.h src/macrdna_kfd_sysfs.h src/macrdna_slab_pool.h src/macrdna_wire.h src/macrdnad_device.h src/macrdnad_hsa.h src/macrdna_power_config.h src/macrdnad_power.h src/tinygpu_bridge.h $(MACRDNA_VERSION_STAMP) | $(MLG_DIR)/Makefile
+build/macrdnad.o: src/macrdnad.c src/macrdna_fault_journal.h src/macrdna_gpu_host.h src/macrdna_kfd_sysfs.h src/macrdna_recovery_gate.h src/macrdna_slab_pool.h src/macrdna_wire.h src/macrdnad_device.h src/macrdnad_display.h src/macrdnad_gaming.h src/macrdnad_hsa.h src/macrdna_power_config.h src/macrdnad_power.h src/tinygpu_bridge.h $(MACRDNA_VERSION_STAMP) | $(MLG_DIR)/Makefile $(if $(MLG_PATCHES),$(MLG_STAGE_READY),)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(BUILD_ID_FLAG) $(DEPFLAGS) -c src/macrdnad.c -o $@
 
 # Core daemon, probe, and stat binaries
-build/macrdnad: build/macrdnad.o build/macrdna_power_config.o build/macrdnad_power.o build/macrdnad_power_hw.o build/macrdnad_device.o build/macrdnad_hsa.o build/macrdna_gpu_host.o build/macrdna_firmware.o build/macrdna_kfd_sysfs.o build/macrdna_wire.o build/macrdna_bar_trap.o build/macrdna_slab_pool.o build/tinygpu_select.o build/tinygpu_bridge.o $(MLG_LIB)
+build/macrdnad: build/macrdnad.o build/macrdna_fault_journal.o build/macrdna_power_config.o build/macrdnad_power.o build/macrdnad_power_hw.o build/macrdnad_display.o build/macrdnad_display_hw.o build/macrdnad_gaming.o build/macrdnad_device.o build/macrdnad_hsa.o build/macrdna_gpu_host.o build/macrdna_recovery_gate.o build/macrdna_firmware.o build/macrdna_kfd_sysfs.o build/macrdna_wire.o build/macrdna_bar_trap.o build/macrdna_slab_pool.o build/tinygpu_select.o build/tinygpu_bridge.o $(MLG_LIB)
 	@mkdir -p build
-	$(CXX) $(MACOS_MIN_FLAG) $(MACOS_HEADERPAD_FLAG) build/macrdnad.o build/macrdna_power_config.o build/macrdnad_power.o build/macrdnad_power_hw.o build/macrdnad_device.o build/macrdnad_hsa.o build/macrdna_gpu_host.o build/macrdna_firmware.o build/macrdna_kfd_sysfs.o build/macrdna_wire.o build/macrdna_bar_trap.o build/macrdna_slab_pool.o build/tinygpu_select.o build/tinygpu_bridge.o $(MLG_LIB) $(LDFLAGS) -o $@
+	$(CXX) $(MACOS_MIN_FLAG) $(MACOS_HEADERPAD_FLAG) build/macrdnad.o build/macrdna_fault_journal.o build/macrdna_power_config.o build/macrdnad_power.o build/macrdnad_power_hw.o build/macrdnad_display.o build/macrdnad_display_hw.o build/macrdnad_gaming.o build/macrdnad_device.o build/macrdnad_hsa.o build/macrdna_gpu_host.o build/macrdna_recovery_gate.o build/macrdna_firmware.o build/macrdna_kfd_sysfs.o build/macrdna_wire.o build/macrdna_bar_trap.o build/macrdna_slab_pool.o build/tinygpu_select.o build/tinygpu_bridge.o $(MLG_LIB) $(LDFLAGS) -o $@
 	@echo "Built $@"
 
-build/macrdna-probe: src/macrdna_probe.c src/macrdna_gpu_host.h src/tinygpu_bridge.h build/macrdna_gpu_host.o build/macrdna_firmware.o build/tinygpu_select.o build/tinygpu_bridge.o build/macrdna_slab_pool.o build/macrdna_bar_trap.o $(MLG_LIB)
+build/macrdna-probe: src/macrdna_probe.c src/macrdna_gpu_host.h src/tinygpu_bridge.h build/macrdna_gpu_host.o build/macrdna_recovery_gate.o build/macrdna_firmware.o build/tinygpu_select.o build/tinygpu_bridge.o build/macrdna_slab_pool.o build/macrdna_bar_trap.o $(MLG_LIB)
 	@mkdir -p build
-	$(CC) $(CFLAGS) $(MACOS_HEADERPAD_FLAG) src/macrdna_probe.c build/macrdna_gpu_host.o build/macrdna_firmware.o build/tinygpu_select.o build/tinygpu_bridge.o build/macrdna_slab_pool.o build/macrdna_bar_trap.o $(MLG_LIB) $(LDFLAGS) -o $@
+	$(CC) $(CFLAGS) $(MACOS_HEADERPAD_FLAG) src/macrdna_probe.c build/macrdna_gpu_host.o build/macrdna_recovery_gate.o build/macrdna_firmware.o build/tinygpu_select.o build/tinygpu_bridge.o build/macrdna_slab_pool.o build/macrdna_bar_trap.o $(MLG_LIB) $(LDFLAGS) -o $@
 	@echo "Built $@"
 
 build/macrdna-stat: src/macrdna_stat.c build/macrdna_wire.o src/macrdna_wire.h
@@ -301,7 +404,7 @@ $(HSA_OBJ_DIR)/transport_macrdna.o: src/transport_macrdna.cpp src/macrdna_wire.h
 	@mkdir -p $(dir $@)
 	$(CXX) $(HSA_RT_CXXFLAGS) $(HSA_STOP_TOKEN_FLAG) $(DEPFLAGS) -c $< -o $@
 
-$(HSA_OBJ_DIR)/macrdna_wire.o: src/macrdna_wire.c src/macrdna_wire.h
+$(HSA_OBJ_DIR)/macrdna_wire.o: src/macrdna_wire.c src/macrdna_wire.h src/macrdna_client_page.h
 	@mkdir -p $(dir $@)
 	$(CC) $(HSA_RT_CFLAGS) $(DEPFLAGS) -c $< -o $@
 
@@ -319,15 +422,17 @@ $(HSA_DYLIB): $(HSA_RT_OBJS)
 	@echo "Built $@ (zero-SIP macrdnad HSA runtime)"
 
 # Path 1: libmlg_drm.dylib + libdrm_mlg.dylib
-$(MLG_DRM_OBJ_DIR)/mlg_drm.o: $(MLG_DIR)/libmlg_drm/src/mlg_drm.c | $(MLG_LINUX_READY)
+# libmlg_drm rounds its mmap() lengths with getpagesize(). macrdna_client_page.h makes that answer the host's
+# 16 KiB page, which an x86_64 client under Rosetta 2 would get as 4 KiB, without touching third_party.
+$(MLG_DRM_OBJ_DIR)/mlg_drm.o: $(MLG_BUILD_DIR)/libmlg_drm/src/mlg_drm.c $(if $(MLG_PATCHES),$(MLG_STAGE_DIR)/libmlg_drm/include/mlg_drm.h $(MLG_STAGE_DIR)/libmlg_drm/src/mlg_transport.h,) src/macrdna_client_page.h | $(MLG_LINUX_READY)
+	@mkdir -p $(dir $@)
+	$(CC) $(MLG_DRM_CFLAGS) $(DEPFLAGS) -include src/macrdna_client_page.h -c $< -o $@
+
+$(MLG_DRM_OBJ_DIR)/mlg_transport_macrdna.o: src/mlg_transport_macrdna.c $(if $(MLG_PATCHES),$(MLG_STAGE_DIR)/libmlg_drm/include/mlg_drm.h $(MLG_STAGE_DIR)/libmlg_drm/src/mlg_transport.h $(MLG_STAGE_DIR)/linuxu/headers/rt/lx_abi.h,) src/macrdna_wire.h src/macrdna_bar_trap.h src/macrdna_kfd_sysfs.h src/macrdna_mlg_ext.h src/macrdna_client_page.h | $(MLG_LINUX_READY)
 	@mkdir -p $(dir $@)
 	$(CC) $(MLG_DRM_CFLAGS) $(DEPFLAGS) -c $< -o $@
 
-$(MLG_DRM_OBJ_DIR)/mlg_transport_macrdna.o: src/mlg_transport_macrdna.c src/macrdna_wire.h src/macrdna_bar_trap.h src/macrdna_kfd_sysfs.h src/macrdna_mlg_ext.h | $(MLG_LINUX_READY)
-	@mkdir -p $(dir $@)
-	$(CC) $(MLG_DRM_CFLAGS) $(DEPFLAGS) -c $< -o $@
-
-$(MLG_DRM_OBJ_DIR)/macrdna_wire.o: src/macrdna_wire.c src/macrdna_wire.h
+$(MLG_DRM_OBJ_DIR)/macrdna_wire.o: src/macrdna_wire.c src/macrdna_wire.h src/macrdna_client_page.h
 	@mkdir -p $(dir $@)
 	$(CC) $(MOD_CFLAGS) -fPIC -fvisibility=hidden $(DEPFLAGS) -c $< -o $@
 
@@ -339,15 +444,15 @@ $(MLG_DRM_OBJ_DIR)/macrdna_kfd_sysfs.o: src/macrdna_kfd_sysfs.c src/macrdna_kfd_
 	@mkdir -p $(dir $@)
 	$(CC) $(MOD_CFLAGS) -fPIC -fvisibility=hidden $(DEPFLAGS) -c $< -o $@
 
-$(MLG_DRM_OBJ_DIR)/lx_frame.o: $(MLG_DIR)/linuxu/src/amdgpu-rt/lx_frame.c | $(MLG_LINUX_READY)
+$(MLG_DRM_OBJ_DIR)/lx_frame.o: $(MLG_BUILD_DIR)/linuxu/src/amdgpu-rt/lx_frame.c | $(MLG_LINUX_READY)
 	@mkdir -p $(dir $@)
 	$(CC) $(MLG_DRM_CFLAGS) $(DEPFLAGS) -c $< -o $@
 
-$(MLG_DRM_OBJ_DIR)/lx_describe.o: $(MLG_DIR)/linuxu/src/amdgpu-rt/lx_describe.c | $(MLG_LINUX_READY)
+$(MLG_DRM_OBJ_DIR)/lx_describe.o: $(MLG_BUILD_DIR)/linuxu/src/amdgpu-rt/lx_describe.c | $(MLG_LINUX_READY)
 	@mkdir -p $(dir $@)
 	$(CC) $(MLG_DRM_CFLAGS) $(DEPFLAGS) -c $< -o $@
 
-$(MLG_DRM_OBJ_DIR)/libmlg_drm.dylib: $(MLG_DRM_OBJS) | $(MLG_DIR)/Makefile
+$(MLG_DRM_OBJ_DIR)/libmlg_drm.dylib: $(MLG_DRM_OBJS) | $(MLG_DIR)/Makefile $(if $(MLG_PATCHES),$(MLG_STAGE_READY),)
 	@rm -f $(MLG_DRM_OBJ_DIR)/libmlg_drm.a
 	ar rcs $(MLG_DRM_OBJ_DIR)/libmlg_drm.a $(MLG_DRM_OBJS)
 	@abi=$$(sed -n 's/^#define MLG_LX_ABI[[:space:]]*\([0-9][0-9]*\)$$/\1/p' $(MLG_INC)/rt/lx_abi.h 2>/dev/null); \
@@ -389,38 +494,39 @@ $(MACRDNA_UAPI_DIR)/linux/const.h: $(LINUX_DIR)/include/uapi/linux/const.h
 	@mkdir -p $(dir $@)
 	cp $< $@
 
-$(MACRDNA_UAPI_DIR)/linux/ioctl.h: $(MLG_DIR)/libmlg_drm/compat/linux/ioctl.h
+$(MACRDNA_UAPI_DIR)/linux/ioctl.h: $(MLG_BUILD_DIR)/libmlg_drm/compat/linux/ioctl.h
 	@mkdir -p $(dir $@)
 	cp $< $@
 
-$(MACRDNA_UAPI_DIR)/linux/types.h: $(MLG_DIR)/libmlg_drm/compat/linux/types.h
+$(MACRDNA_UAPI_DIR)/linux/types.h: $(MLG_BUILD_DIR)/libmlg_drm/compat/linux/types.h
 	@mkdir -p $(dir $@)
 	cp $< $@
 
-$(MACRDNA_UAPI_DIR)/asm/ioctl.h: $(MLG_DIR)/libmlg_drm/compat/asm/ioctl.h
+$(MACRDNA_UAPI_DIR)/asm/ioctl.h: $(MLG_BUILD_DIR)/libmlg_drm/compat/asm/ioctl.h
 	@mkdir -p $(dir $@)
 	cp $< $@
 
-$(LIBDRM_MLG)/obj/%.o: $(MLG_DIR)/libmlg_drm/libdrm/src/%.c $(LIBDRM_MLG_HEADERS)
+$(LIBDRM_MLG)/obj/%.o: $(MLG_BUILD_DIR)/libmlg_drm/libdrm/src/%.c $(LIBDRM_MLG_HEADERS)
 	@mkdir -p $(dir $@)
 	$(CC) $(LIBDRM_MLG_CFLAGS) $(DEPFLAGS) -c $< -o $@
 
-$(LIBDRM_MLG)/lib/libdrm_mlg.dylib: $(MLG_DRM_OBJ_DIR)/libmlg_drm.dylib $(LIBDRM_MLG_HEADERS) $(LIBDRM_MLG_OBJS)
+$(LIBDRM_MLG)/lib/libdrm_mlg.dylib: $(MLG_DRM_OBJ_DIR)/libmlg_drm.dylib $(LIBDRM_MLG_HEADERS) $(LIBDRM_MLG_OBJS) src/macrdna_mlg_ext.h \
+		$(if $(MLG_PATCHES),$(addprefix $(MLG_STAGE_DIR)/libmlg_drm/libdrm/include/,xf86drm.h xf86drmMode.h libsync.h amdgpu.h) $(MLG_STAGE_DIR)/libmlg_drm/include/mlg_drm.h,)
 	@mkdir -p $(LIBDRM_MLG)/lib/pkgconfig $(LIBDRM_MLG)/include/libdrm
 	cp $(MLG_DRM_OBJ_DIR)/libmlg_drm.dylib $(LIBDRM_MLG)/lib/
 	$(CC) $(MACOS_MIN_FLAG) $(MACOS_HEADERPAD_FLAG) -dynamiclib -install_name @rpath/libdrm_mlg.dylib $(LIBDRM_MLG_OBJS) \
 		-L$(LIBDRM_MLG)/lib -lmlg_drm -Wl,-rpath,@loader_path -framework CoreGraphics \
 		-o $@
-	cp $(MLG_DIR)/libmlg_drm/libdrm/include/xf86drm.h $(LIBDRM_MLG)/include/
-	cp $(MLG_DIR)/libmlg_drm/libdrm/include/xf86drmMode.h $(LIBDRM_MLG)/include/
-	cp $(MLG_DIR)/libmlg_drm/libdrm/include/libsync.h $(LIBDRM_MLG)/include/libdrm/
-	cp $(MLG_DIR)/libmlg_drm/libdrm/include/amdgpu.h $(LIBDRM_MLG)/include/libdrm/
-	cp $(MLG_DIR)/libmlg_drm/include/mlg_drm.h $(LIBDRM_MLG)/include/
+	cp $(MLG_BUILD_DIR)/libmlg_drm/libdrm/include/xf86drm.h $(LIBDRM_MLG)/include/
+	cp $(MLG_BUILD_DIR)/libmlg_drm/libdrm/include/xf86drmMode.h $(LIBDRM_MLG)/include/
+	cp $(MLG_BUILD_DIR)/libmlg_drm/libdrm/include/libsync.h $(LIBDRM_MLG)/include/libdrm/
+	cp $(MLG_BUILD_DIR)/libmlg_drm/libdrm/include/amdgpu.h $(LIBDRM_MLG)/include/libdrm/
+	cp $(MLG_BUILD_DIR)/libmlg_drm/include/mlg_drm.h $(LIBDRM_MLG)/include/
 	cp src/macrdna_mlg_ext.h $(LIBDRM_MLG)/include/
 	@root=$$(cd $(LIBDRM_MLG) && pwd); \
-	printf 'prefix=%s\nlibdir=$${prefix}/lib\nincludedir=$${prefix}/include\n\nName: libdrm\nDescription: libdrm for macrdna (libmlg_drm over macrdnad)\nVersion: $(LIBDRM_MLG_VERSION)\nLibs: -L$${libdir} -ldrm_mlg\nCflags: -I$${includedir} -I$${includedir}/libdrm\n' "$$root" \
+	printf 'prefix=%s\nlibdir=$${prefix}/lib\nincludedir=$${prefix}/include\n\nName: libdrm\nDescription: libdrm for macrdna (libmlg_drm over macrdnad)\nVersion: $(LIBDRM_MLG_VERSION)\nLibs: -L$${libdir} -ldrm_mlg -lmlg_drm\nCflags: -I$${includedir} -I$${includedir}/libdrm\n' "$$root" \
 		> $(LIBDRM_MLG)/lib/pkgconfig/libdrm.pc; \
-	printf 'prefix=%s\nlibdir=$${prefix}/lib\nincludedir=$${prefix}/include\n\nName: libdrm_amdgpu\nDescription: libdrm_amdgpu for macrdna (libmlg_drm over macrdnad)\nVersion: $(LIBDRM_MLG_VERSION)\nRequires: libdrm\nLibs: -L$${libdir} -ldrm_mlg\nCflags: -I$${includedir} -I$${includedir}/libdrm\n' "$$root" \
+	printf 'prefix=%s\nlibdir=$${prefix}/lib\nincludedir=$${prefix}/include\n\nName: libdrm_amdgpu\nDescription: libdrm_amdgpu for macrdna (libmlg_drm over macrdnad)\nVersion: $(LIBDRM_MLG_VERSION)\nRequires: libdrm\nLibs: -L$${libdir} -ldrm_mlg -lmlg_drm\nCflags: -I$${includedir} -I$${includedir}/libdrm\n' "$$root" \
 		> $(LIBDRM_MLG)/lib/pkgconfig/libdrm_amdgpu.pc
 	@echo "Built $@ + pkg-config ($(LIBDRM_MLG))"
 
@@ -438,6 +544,29 @@ $(METAL_DYLIB): $(METAL_OUT_DIR)/macrdna_metal.o $(METAL_OUT_DIR)/macrdna_metal_
 	$(CXX) $(MACOS_MIN_FLAG) $(MACOS_HEADERPAD_FLAG) -dynamiclib -install_name @rpath/libmacrdna_metal.dylib \
 		$(METAL_OUT_DIR)/macrdna_metal.o $(METAL_OUT_DIR)/macrdna_metal_ring.o \
 		-framework Metal -framework Foundation -o $@
+	@echo "Built $@"
+
+# Opt-in desktop mirroring agent (CGVirtualDisplay + ScreenCaptureKit -> Metal -> DART slab surfaces)
+DISPLAY_AGENT_DIR := src/display_agent
+DISPLAY_AGENT_OBJ_DIR := build/display_agent
+DISPLAY_AGENT_HDRS := $(DISPLAY_AGENT_DIR)/macrdna_display_client.h $(DISPLAY_AGENT_DIR)/macrdna_display_blit.h \
+	$(DISPLAY_AGENT_DIR)/CGVirtualDisplayPrivate.h src/macrdna_metal.h src/macrdna_metal_ring.h src/macrdna_wire.h
+DISPLAY_AGENT_OBJCXXFLAGS := $(MACOS_MIN_FLAG) -ObjC++ -fno-objc-arc -std=c++20 -Wall -Wextra -Werror -O2 -g -Isrc -I$(DISPLAY_AGENT_DIR)
+
+$(DISPLAY_AGENT_OBJ_DIR)/macrdna_display_client.o: $(DISPLAY_AGENT_DIR)/macrdna_display_client.c $(DISPLAY_AGENT_HDRS)
+	@mkdir -p $(DISPLAY_AGENT_OBJ_DIR)
+	$(CC) $(MOD_CFLAGS) -I$(DISPLAY_AGENT_DIR) -c $< -o $@
+
+$(DISPLAY_AGENT_OBJ_DIR)/macrdna_display_agent.o: $(DISPLAY_AGENT_DIR)/macrdna_display_agent.mm $(DISPLAY_AGENT_HDRS)
+	@mkdir -p $(DISPLAY_AGENT_OBJ_DIR)
+	$(CXX) $(DISPLAY_AGENT_OBJCXXFLAGS) -c $< -o $@
+
+build/macrdna-display-agent: $(DISPLAY_AGENT_OBJ_DIR)/macrdna_display_agent.o $(DISPLAY_AGENT_OBJ_DIR)/macrdna_display_client.o build/macrdna_wire.o $(METAL_DYLIB)
+	@mkdir -p build
+	$(CXX) $(MACOS_MIN_FLAG) $(MACOS_HEADERPAD_FLAG) $(DISPLAY_AGENT_OBJ_DIR)/macrdna_display_agent.o $(DISPLAY_AGENT_OBJ_DIR)/macrdna_display_client.o build/macrdna_wire.o \
+		-L$(METAL_OUT_DIR) -lmacrdna_metal -Wl,-rpath,@executable_path/metal \
+		-framework CoreGraphics -framework Metal -framework ScreenCaptureKit -framework CoreVideo \
+		-framework CoreMedia -framework IOSurface -framework Foundation -lpthread -o $@
 	@echo "Built $@"
 
 # Live hardware smoke tests
@@ -467,6 +596,18 @@ build/test_macrdna_hip: src/test_macrdna_hip.c
 	@mkdir -p build
 	$(CC) $(MOD_CFLAGS) src/test_macrdna_hip.c -o $@
 
+$(WSI_METAL_OUT_DIR)/macrdna_wsi_metal.o: $(WSI_METAL_SRC_DIR)/macrdna_wsi_metal.mm $(WSI_METAL_SRC_DIR)/macrdna_wsi_metal.h $(WSI_METAL_SRC_DIR)/macrdna_wsi_shm.h src/macrdna_metal.h src/macrdna_metal_ring.h
+	@mkdir -p $(WSI_METAL_OUT_DIR)
+	$(CXX) $(MACOS_MIN_FLAG) -ObjC++ -fno-objc-arc -std=c++20 -Wall -Wextra -Werror -fPIC -O2 -g -Isrc -I$(WSI_METAL_SRC_DIR) -c $(WSI_METAL_SRC_DIR)/macrdna_wsi_metal.mm -o $@
+
+$(WSI_METAL_DYLIB): $(WSI_METAL_OUT_DIR)/macrdna_wsi_metal.o $(METAL_DYLIB)
+	@mkdir -p $(WSI_METAL_OUT_DIR)
+	$(CXX) $(MACOS_MIN_FLAG) $(MACOS_HEADERPAD_FLAG) -dynamiclib -install_name @rpath/libmacrdna_wsi_metal.dylib \
+		$(WSI_METAL_OUT_DIR)/macrdna_wsi_metal.o \
+		-L$(METAL_OUT_DIR) -lmacrdna_metal \
+		-Wl,-rpath,@loader_path -Wl,-rpath,@loader_path/../metal \
+		$(WSI_METAL_FRAMEWORKS) -o $@
+
 build/test_macrdna_metal_dual: src/test_macrdna_metal_dual.c $(METAL_DYLIB) src/macrdna_metal.h src/macrdna_metal_ring.h src/macrdna_metal_hip.h src/macrdna_metal_hsa.h
 	@mkdir -p build
 	$(CC) $(MOD_CFLAGS) src/test_macrdna_metal_dual.c -L$(METAL_OUT_DIR) -lmacrdna_metal \
@@ -476,6 +617,20 @@ build/test_macrdna_metal_dual: src/test_macrdna_metal_dual.c $(METAL_DYLIB) src/
 $(ASAN_DIR)/test_macrdna_slab_pool: tests/test_macrdna_slab_pool.c src/macrdna_slab_pool.c src/macrdna_slab_pool.h
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_slab_pool.c src/macrdna_slab_pool.c -lpthread -o $@
+
+$(ASAN_DIR)/test_macrdna_mirror: tests/test_macrdna_mirror.c src/macrdna_mirror.c src/macrdna_mirror.h
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_mirror.c src/macrdna_mirror.c -o $@
+
+test-mirror-x86_64: tests/test_macrdna_mirror.c src/macrdna_mirror.c src/macrdna_mirror.h
+	@mkdir -p $(X86_64_TEST_DIR)
+	$(CC) $(X86_64_TEST_CFLAGS) $(STRICT_C_WARN) tests/test_macrdna_mirror.c src/macrdna_mirror.c -o $(X86_64_TEST_DIR)/test_macrdna_mirror
+	@if arch -x86_64 /usr/bin/true >/dev/null 2>&1; then \
+		echo "==> x86_64 test_macrdna_mirror"; \
+		./$(X86_64_TEST_DIR)/test_macrdna_mirror || exit 1; \
+	else \
+		echo "SKIP: Rosetta 2 unavailable; x86_64 test_macrdna_mirror compiled but not run"; \
+	fi
 
 $(ASAN_DIR)/test_macrdna_bar_trap: tests/test_macrdna_bar_trap.c src/macrdna_bar_trap.c src/macrdna_bar_trap.h
 	@mkdir -p $(ASAN_DIR)
@@ -488,11 +643,11 @@ $(ASAN_DIR)/test_macrdna_firmware: tests/test_macrdna_firmware.c src/macrdna_fir
 $(ASAN_DIR)/test_macrdna_kfd_sysfs: tests/test_macrdna_kfd_sysfs.c src/macrdna_kfd_sysfs.c src/macrdna_kfd_sysfs.h src/macrdna_wire.h
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_kfd_sysfs.c src/macrdna_kfd_sysfs.c -o $@
-
 $(ASAN_DIR)/test_macrdna_discover: tests/test_macrdna_discover.c src/macrdna_discover.h
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_discover.c -o $@
-$(ASAN_DIR)/test_macrdna_wire: tests/test_macrdna_wire.c src/macrdna_wire.c src/macrdna_wire.h
+
+$(ASAN_DIR)/test_macrdna_wire: tests/test_macrdna_wire.c src/macrdna_wire.c src/macrdna_wire.h src/macrdna_client_page.h
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_wire.c src/macrdna_wire.c -lpthread -o $@
 
@@ -500,9 +655,84 @@ $(ASAN_DIR)/test_tinygpu_bridge_select: tests/test_tinygpu_bridge_select.c src/t
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(ASAN_CFLAGS) tests/test_tinygpu_bridge_select.c src/tinygpu_select.c -lpthread -o $@
 
-$(ASAN_DIR)/test_macrdna_power: tests/test_macrdna_power.c src/macrdna_power_config.c src/macrdnad_power.c src/macrdna_wire.c src/macrdna_power_config.h src/macrdnad_power.h src/macrdna_wire.h
+$(ASAN_DIR)/test_macrdna_power: tests/test_macrdna_power.c src/macrdna_power_config.c src/macrdnad_power.c src/macrdna_wire.c src/macrdna_power_config.h src/macrdnad_power.h src/macrdna_wire.h src/macrdna_client_page.h
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_power.c src/macrdna_power_config.c src/macrdnad_power.c src/macrdna_wire.c -lpthread -o $@
+
+# The client mapping suites build libmlg_drm's own sources, with macrdna_client_page.h as libmlg_drm.dylib
+# does, against the macrdna transport: the gaming DRM suite over a mock libmlg_drm transport, the client
+# mmap suite over a mock macrdnad.
+MLG_CLIENT_TEST_FLAGS := -DMLG_LX_CLIENT_BUILD -include src/macrdna_client_page.h \
+	-I$(MLG_BUILD_DIR)/libmlg_drm/include \
+	-I$(MLG_BUILD_DIR)/libmlg_drm/compat \
+	-I$(MLG_BUILD_DIR)/libmlg_drm/src \
+	-I$(LINUX_DIR)/include/uapi \
+	-idirafter $(MLG_INC)
+MLG_CLIENT_TEST_SRCS := \
+	src/mlg_transport_macrdna.c src/macrdna_wire.c src/macrdna_bar_trap.c src/macrdna_kfd_sysfs.c \
+	$(MLG_BUILD_DIR)/libmlg_drm/src/mlg_drm.c \
+	$(MLG_BUILD_DIR)/linuxu/src/amdgpu-rt/lx_frame.c \
+	$(MLG_BUILD_DIR)/linuxu/src/amdgpu-rt/lx_describe.c
+MLG_CLIENT_TEST_HDRS := src/macrdna_client_page.h src/macrdna_mlg_ext.h src/macrdna_wire.h \
+	src/macrdna_bar_trap.h src/macrdna_kfd_sysfs.h \
+	$(if $(MLG_PATCHES),$(MLG_STAGE_DIR)/libmlg_drm/include/mlg_drm.h $(MLG_STAGE_DIR)/libmlg_drm/src/mlg_transport.h $(MLG_STAGE_DIR)/linuxu/headers/rt/lx_abi.h,)
+MLG_CLIENT_ASAN_CFLAGS := $(ASAN_CFLAGS) $(MLG_CLIENT_TEST_FLAGS)
+
+# Gaming DRM suite: the AMDGPU_INFO budget clamps, plus macrdna_mlg_sync_file_watch() driven through
+# libmlg_drm's own sources and a mock transport (the macrdna transport is linked for its extensions;
+# its default transport is never opened).
+GAMING_DRM_ASAN_SRCS := tests/test_macrdna_gaming_drm.c \
+	src/macrdnad_gaming.c src/macrdna_slab_pool.c $(MLG_CLIENT_TEST_SRCS)
+
+$(ASAN_DIR)/test_macrdna_gaming_drm: $(GAMING_DRM_ASAN_SRCS) src/macrdnad_gaming.h src/macrdna_slab_pool.h $(MLG_CLIENT_TEST_HDRS) | $(MLG_LINUX_READY) $(if $(MLG_PATCHES),$(MLG_STAGE_READY),)
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(MLG_CLIENT_ASAN_CFLAGS) $(GAMING_DRM_ASAN_SRCS) -lpthread -o $@
+
+$(ASAN_DIR)/test_macrdna_fault_journal: tests/test_macrdna_fault_journal.c src/macrdna_fault_journal.c src/macrdna_fault_journal.h $(MLG_CLIENT_TEST_HDRS) | $(MLG_LINUX_READY) $(if $(MLG_PATCHES),$(MLG_STAGE_READY),)
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(MLG_CLIENT_ASAN_CFLAGS) tests/test_macrdna_fault_journal.c src/macrdna_fault_journal.c -lpthread -o $@
+
+# Client mmap suite: 16 KiB lengths and addresses through libmlg_drm and the macrdna transport, against a
+# mock macrdnad on a private socket.
+$(ASAN_DIR)/test_macrdna_client_mmap: tests/test_macrdna_client_mmap.c $(MLG_CLIENT_TEST_SRCS) $(MLG_CLIENT_TEST_HDRS) | $(MLG_LINUX_READY) $(if $(MLG_PATCHES),$(MLG_STAGE_READY),)
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(MLG_CLIENT_ASAN_CFLAGS) tests/test_macrdna_client_mmap.c $(MLG_CLIENT_TEST_SRCS) -lpthread -o $@
+
+# Fire-and-forget CS pipelining & error-latching suite over socketpair/Unix socket.
+$(ASAN_DIR)/test_macrdna_cs_batch: tests/test_macrdna_cs_batch.c $(MLG_CLIENT_TEST_SRCS) $(MLG_CLIENT_TEST_HDRS) | $(MLG_LINUX_READY) $(if $(MLG_PATCHES),$(MLG_STAGE_READY),)
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(MLG_CLIENT_ASAN_CFLAGS) tests/test_macrdna_cs_batch.c $(MLG_CLIENT_TEST_SRCS) -lpthread -o $@
+
+# The client mapping contract only shows in a process with 4 KiB pages, which Rosetta 2 gives an x86_64
+# binary. The suites that pin it are built as x86_64 as well, with UBSan (the native ASan runs cover the same
+# sources), and run where Rosetta 2 is installed.
+X86_64_TEST_DIR := build/x86_64/tests
+X86_64_TEST_CFLAGS := -arch x86_64 $(MACOS_MIN_FLAG) -std=gnu11 -Wall -Wextra -Werror -O1 -g \
+	-fsanitize=undefined -fno-omit-frame-pointer -Isrc
+
+test-client-x86_64: $(MLG_CLIENT_TEST_HDRS) | $(MLG_LINUX_READY) $(if $(MLG_PATCHES),$(MLG_STAGE_READY),)
+	@mkdir -p $(X86_64_TEST_DIR)
+	$(CC) $(X86_64_TEST_CFLAGS) tests/test_macrdna_wire.c src/macrdna_wire.c -lpthread -o $(X86_64_TEST_DIR)/test_macrdna_wire
+	$(CC) $(X86_64_TEST_CFLAGS) tests/test_macrdna_bar_trap.c src/macrdna_bar_trap.c -lpthread -o $(X86_64_TEST_DIR)/test_macrdna_bar_trap
+	$(CC) $(X86_64_TEST_CFLAGS) $(MLG_CLIENT_TEST_FLAGS) tests/test_macrdna_client_mmap.c $(MLG_CLIENT_TEST_SRCS) -lpthread -o $(X86_64_TEST_DIR)/test_macrdna_client_mmap
+	@if arch -x86_64 /usr/bin/true >/dev/null 2>&1; then \
+		for t in test_macrdna_wire test_macrdna_bar_trap test_macrdna_client_mmap; do \
+			echo "==> x86_64 $$t"; \
+			./$(X86_64_TEST_DIR)/$$t || exit 1; \
+		done; \
+	else \
+		echo "SKIP: Rosetta 2 unavailable; x86_64 client suites compiled but not run"; \
+	fi
+
+$(ASAN_DIR)/test_macrdna_display_wire: tests/test_macrdna_display_wire.c src/macrdnad_display.c src/macrdna_wire.c src/macrdnad_display.h src/macrdna_wire.h
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_display_wire.c src/macrdnad_display.c src/macrdna_wire.c -lpthread -o $@
+
+# This test includes the dispatcher source (it sets the surface id counter): a prerequisite,
+# not a link input.
+$(ASAN_DIR)/test_macrdna_display_surfaces: tests/test_macrdna_display_surfaces.c src/macrdnad_display.c src/macrdna_wire.c src/macrdna_slab_pool.c src/macrdnad_display.h src/macrdna_wire.h src/macrdna_slab_pool.h
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_display_surfaces.c src/macrdna_wire.c src/macrdna_slab_pool.c -lpthread -o $@
 
 $(ASAN_DIR)/macrdna_metal_ring.o: src/macrdna_metal_ring.c src/macrdna_metal_ring.h
 	@mkdir -p $(ASAN_DIR)
@@ -532,6 +762,48 @@ $(ASAN_DIR)/test_macrdna_metal_adapters: tests/test_macrdna_metal_adapters.c $(A
 	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_metal_adapters.c -L$(ASAN_DIR) -lmacrdna_metal \
 		-Wl,-rpath,@executable_path -lpthread -o $@
 
+$(ASAN_DIR)/macrdna_wsi_metal.o: $(WSI_METAL_SRC_DIR)/macrdna_wsi_metal.mm $(WSI_METAL_SRC_DIR)/macrdna_wsi_metal.h $(WSI_METAL_SRC_DIR)/macrdna_wsi_shm.h src/macrdna_metal.h src/macrdna_metal_ring.h
+	@mkdir -p $(ASAN_DIR)
+	$(CXX) $(ASAN_CXXFLAGS) -ObjC++ -fno-objc-arc -fPIC -I$(WSI_METAL_SRC_DIR) -c $(WSI_METAL_SRC_DIR)/macrdna_wsi_metal.mm -o $@
+
+$(ASAN_WSI_METAL_DYLIB): $(ASAN_DIR)/macrdna_wsi_metal.o $(ASAN_METAL_DYLIB)
+	@mkdir -p $(ASAN_DIR)
+	$(CXX) $(ASAN_CXXFLAGS) -dynamiclib -install_name @rpath/libmacrdna_wsi_metal.dylib \
+		$(ASAN_DIR)/macrdna_wsi_metal.o \
+		-L$(ASAN_DIR) -lmacrdna_metal -Wl,-rpath,@loader_path \
+		$(WSI_METAL_FRAMEWORKS) -o $@
+
+$(ASAN_DIR)/test_macrdna_wsi_metal: tests/test_macrdna_wsi_metal.mm $(ASAN_WSI_METAL_DYLIB) $(WSI_METAL_SRC_DIR)/macrdna_wsi_metal.h $(WSI_METAL_SRC_DIR)/macrdna_wsi_shm.h
+	@mkdir -p $(ASAN_DIR)
+	$(CXX) $(ASAN_CXXFLAGS) -ObjC++ -fno-objc-arc -I$(WSI_METAL_SRC_DIR) tests/test_macrdna_wsi_metal.mm \
+		-L$(ASAN_DIR) -lmacrdna_wsi_metal -Wl,-rpath,@executable_path \
+		-framework Metal -framework QuartzCore -framework Foundation -lpthread -o $@
+
+# Display agent offline test: real Metal dirty-rect blit + display client against the daemon's surface handlers
+$(ASAN_DIR)/macrdna_display_client.o: $(DISPLAY_AGENT_DIR)/macrdna_display_client.c $(DISPLAY_AGENT_HDRS)
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(ASAN_CFLAGS) -I$(DISPLAY_AGENT_DIR) -c $< -o $@
+
+$(ASAN_DIR)/macrdna_slab_pool.o: src/macrdna_slab_pool.c src/macrdna_slab_pool.h
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(ASAN_CFLAGS) -c src/macrdna_slab_pool.c -o $@
+
+$(ASAN_DIR)/test_macrdna_recovery_gate: tests/test_macrdna_recovery_gate.c src/macrdna_recovery_gate.c src/macrdna_recovery_gate.h
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(ASAN_CFLAGS) tests/test_macrdna_recovery_gate.c src/macrdna_recovery_gate.c -lpthread -o $@
+
+$(ASAN_DIR)/macrdna_display_agent_blit.o: $(DISPLAY_AGENT_DIR)/macrdna_display_agent.mm $(DISPLAY_AGENT_HDRS)
+	@mkdir -p $(ASAN_DIR)
+	$(CXX) $(ASAN_CXXFLAGS) -ObjC++ -fno-objc-arc -I$(DISPLAY_AGENT_DIR) -DMACRDNA_DISPLAY_AGENT_NO_MAIN -c $< -o $@
+
+$(ASAN_DIR)/test_macrdna_display_agent_offline: tests/test_macrdna_display_agent_offline.mm $(ASAN_DIR)/macrdna_display_agent_blit.o $(ASAN_DIR)/macrdna_display_client.o $(ASAN_DIR)/macrdnad_display.o $(ASAN_DIR)/macrdna_slab_pool.o $(ASAN_DIR)/macrdna_wire.o $(ASAN_METAL_DYLIB) $(DISPLAY_AGENT_HDRS) src/macrdnad_display.h src/macrdna_slab_pool.h
+	@mkdir -p $(ASAN_DIR)
+	$(CXX) $(ASAN_CXXFLAGS) -ObjC++ -fno-objc-arc -I$(DISPLAY_AGENT_DIR) tests/test_macrdna_display_agent_offline.mm \
+		$(ASAN_DIR)/macrdna_display_agent_blit.o $(ASAN_DIR)/macrdna_display_client.o $(ASAN_DIR)/macrdnad_display.o \
+		$(ASAN_DIR)/macrdna_slab_pool.o $(ASAN_DIR)/macrdna_wire.o \
+		-L$(ASAN_DIR) -lmacrdna_metal -Wl,-rpath,@executable_path \
+		-framework IOSurface -framework CoreFoundation -framework Metal -framework Foundation -lpthread -o $@
+
 # Slim native C++20 macrdna CLI
 CLI_CXXFLAGS := $(MACOS_MIN_FLAG) -std=c++20 -O2 -g $(STRICT_CXX_WARN) -Isrc
 CLI_OBJ_DIR := build/cli
@@ -539,6 +811,7 @@ CLI_LIB_SRCS := \
 	src/cli/json.cpp \
 	src/cli/macrdna_paths.cpp \
 	src/cli/macrdna_daemon_check.cpp \
+	src/cli/macrdna_display.cpp \
 	src/cli/macrdna_doctor.cpp \
 	src/cli/macrdna_power.cpp \
 	src/cli/macrdna_service.cpp \
@@ -581,7 +854,7 @@ $(ASAN_DIR)/cli_%.o: src/cli/%.cpp
 
 ASAN_CLI_OBJS := $(patsubst src/cli/%.cpp,$(ASAN_DIR)/cli_%.o,$(CLI_LIB_SRCS))
 
-$(ASAN_DIR)/macrdna_wire.o: src/macrdna_wire.c src/macrdna_wire.h
+$(ASAN_DIR)/macrdna_wire.o: src/macrdna_wire.c src/macrdna_wire.h src/macrdna_client_page.h
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(ASAN_CFLAGS) $(DEPFLAGS) -c src/macrdna_wire.c -o $@
 
@@ -607,26 +880,46 @@ $(ASAN_DIR)/macrdnad_power.o: src/macrdnad_power.c src/macrdnad_power.h src/macr
 $(ASAN_DIR)/test_macrdna_power_cli: tests/test_macrdna_power_cli.cpp $(ASAN_CLI_OBJS) $(ASAN_DIR)/macrdna_wire.o $(ASAN_DIR)/macrdna_power_config.o $(ASAN_DIR)/macrdnad_power.o
 	@mkdir -p $(ASAN_DIR)
 	$(CXX) $(ASAN_CXXFLAGS) tests/test_macrdna_power_cli.cpp $(ASAN_CLI_OBJS) $(ASAN_DIR)/macrdna_wire.o $(ASAN_DIR)/macrdna_power_config.o $(ASAN_DIR)/macrdnad_power.o -lpthread -o $@
+
+$(ASAN_DIR)/macrdnad_display.o: src/macrdnad_display.c src/macrdnad_display.h src/macrdna_wire.h
+	@mkdir -p $(ASAN_DIR)
+	$(CC) $(ASAN_CFLAGS) -c src/macrdnad_display.c -o $@
+
+$(ASAN_DIR)/test_macrdna_display_cli: tests/test_macrdna_display_cli.cpp $(ASAN_CLI_OBJS) $(ASAN_DIR)/macrdna_wire.o $(ASAN_DIR)/macrdna_power_config.o $(ASAN_DIR)/macrdnad_display.o
+	@mkdir -p $(ASAN_DIR)
+	$(CXX) $(ASAN_CXXFLAGS) tests/test_macrdna_display_cli.cpp $(ASAN_CLI_OBJS) $(ASAN_DIR)/macrdna_wire.o $(ASAN_DIR)/macrdna_power_config.o $(ASAN_DIR)/macrdnad_display.o -lpthread -o $@
+
 ASAN_TEST_BINS := \
+	$(ASAN_DIR)/test_macrdna_mirror \
 	$(ASAN_DIR)/test_macrdna_slab_pool \
+	$(ASAN_DIR)/test_macrdna_recovery_gate \
 	$(ASAN_DIR)/test_macrdna_bar_trap \
 	$(ASAN_DIR)/test_macrdna_firmware \
+	$(ASAN_DIR)/test_macrdna_display_surfaces \
 	$(ASAN_DIR)/test_macrdna_kfd_sysfs \
 	$(ASAN_DIR)/test_macrdna_discover \
 	$(ASAN_DIR)/test_macrdna_wire \
 	$(ASAN_DIR)/test_tinygpu_bridge_select \
 	$(ASAN_DIR)/test_macrdna_power \
+	$(ASAN_DIR)/test_macrdna_gaming_drm \
+	$(ASAN_DIR)/test_macrdna_fault_journal \
+	$(ASAN_DIR)/test_macrdna_client_mmap \
+	$(ASAN_DIR)/test_macrdna_cs_batch \
+	$(ASAN_DIR)/test_macrdna_display_wire \
 	$(ASAN_DIR)/test_macrdna_metal_ring \
 	$(ASAN_DIR)/test_macrdna_metal_offline \
 	$(ASAN_DIR)/test_macrdna_metal_adapters \
+	$(ASAN_DIR)/test_macrdna_wsi_metal \
+	$(ASAN_DIR)/test_macrdna_display_agent_offline \
 	$(ASAN_DIR)/test_macrdna_cli \
 	$(ASAN_DIR)/test_macrdna_gpu_state \
 	$(ASAN_DIR)/test_macrdna_gpu_cli \
+	$(ASAN_DIR)/test_macrdna_display_cli \
 	$(ASAN_DIR)/test_macrdna_power_cli
 
 test-asan-bins: $(ASAN_TEST_BINS)
 
-test-asan: $(ASAN_TEST_BINS)
+test-asan: $(ASAN_TEST_BINS) build/libmacrdna_mirror.a test-wire-abi-cross-arch test-client-x86_64 test-mirror-x86_64
 	@for bin in $(ASAN_TEST_BINS); do \
 		echo "==> $$bin"; \
 		./$$bin || exit 1; \

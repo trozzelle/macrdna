@@ -2,7 +2,8 @@
 #
 # tests/test_macrdna_install.sh — offline verification of the installer and
 # packaging tooling:
-#   - ./install.sh --dry-run planning, flag handling, and TinyGPU.zip tamper rejection
+#   - ./install.sh --dry-run planning, flag handling, TinyGPU.zip tamper rejection, and
+#     TinyGPU.app signature verification
 #   - scripts/render-homebrew-formula.sh (ruby -c, placeholder and input checks)
 #   - scripts/macrdna-service.sh --help and plist rendering
 #   - scripts/install-release.sh against a local fake release archive
@@ -75,6 +76,17 @@ bash "$ROOT/install.sh" --help | grep -q -- "--with-hsa" || fail "install.sh --h
 bash "$ROOT/install.sh" --help | grep -q -- "--no-register" || fail "install.sh --help missing --no-register"
 dry_noreg="$(bash "$ROOT/install.sh" --dry-run --no-register)"
 grep -q "skipped (--no-register)" <<<"$dry_noreg" || fail "install.sh --no-register not honored in dry-run"
+dry_universal="$(bash "$ROOT/install.sh" --dry-run --radv-universal)"
+grep -q -- "--radv-universal" <<<"$dry_universal" || fail "--radv-universal not forwarded to install-prefix.sh"
+bash "$ROOT/install.sh" --help | grep -q -- "--radv-universal" || fail "install.sh --help missing --radv-universal"
+dry_default_args="$(grep "Stage cmd:" <<<"$dry_default")"
+if grep -q -- "--radv-universal" <<<"$dry_default_args"; then fail "default dry-run must not forward --radv-universal"; fi
+set +e
+universal_err="$(bash "$ROOT/install.sh" --dry-run --no-radv --radv-universal 2>&1)"
+universal_rc=$?
+set -e
+[[ "$universal_rc" -eq 2 ]] || fail "--no-radv --radv-universal should exit 2 (got $universal_rc)"
+grep -q -- "--radv-universal needs the radv runtime" <<<"$universal_err" || fail "--no-radv --radv-universal missing clear error"
 if bash "$ROOT/install.sh" --bogus >/dev/null 2>&1; then fail "install.sh should reject unknown options"; fi
 if bash "$ROOT/install.sh" --prefix >/dev/null 2>&1; then fail "install.sh should reject --prefix without a value"; fi
 
@@ -94,6 +106,57 @@ grep -q "TinyGPU.zip SHA-256 mismatch" <<<"$tiny_out" || fail "expected TinyGPU.
 [[ ! -e "$TAMPER_TINYGPU_APP" ]] || fail "install.sh must not install TinyGPU.app on SHA-256 mismatch"
 [[ -z "$(ls -A "$TINYGPU_TMP_SANDBOX")" ]] || fail "install.sh leaked temp dir on TinyGPU.zip SHA-256 mismatch"
 [[ ! -e "$TMP_ROOT/tiny-prefix" ]] || fail "install.sh must not stage a prefix after a failed TinyGPU.zip check"
+
+# verify_tinygpu_signature must read all of `codesign -dv` before it matches the TeamIdentifier.
+# Under pipefail, `codesign ... | grep -q` lets grep exit on the match while codesign is still
+# writing: codesign dies of SIGPIPE and a genuine TinyGPU.app is rejected as a TeamIdentifier
+# mismatch. The stand-in codesign prints the TeamIdentifier first and more output than a pipe
+# holds after it, so a streaming match breaks the pipe on every run. install.sh's own function
+# runs against it, under the default bash and the stock /bin/bash.
+SIGCHK="$TMP_ROOT/tinygpu-signature"
+mkdir -p "$SIGCHK"
+cat > "$SIGCHK/codesign" <<'STUBEOF'
+#!/bin/bash
+[[ "$1" != --verify ]] || exit 0
+[[ -z "${STUB_DV_FAIL:-}" ]] || { echo "codesign: stand-in failure" >&2; exit 1; }
+{
+  echo "Executable=$3/Contents/MacOS/TinyGPU"
+  echo "TeamIdentifier=${STUB_TEAM_ID:?}"
+  head -c 262144 /dev/zero | tr '\0' x
+  echo
+} >&2
+STUBEOF
+chmod +x "$SIGCHK/codesign"
+sed -n '/^verify_tinygpu_signature() {$/,/^}$/p' "$ROOT/install.sh" |
+  sed "s|/usr/bin/codesign|$SIGCHK/codesign|g" > "$SIGCHK/verify.sh"
+grep -qF "$SIGCHK/codesign -dv" "$SIGCHK/verify.sh" || fail "could not extract verify_tinygpu_signature from install.sh"
+# verify_signature <shell> <TeamIdentifier the stand-in reports>: run install.sh's check.
+verify_signature() {
+  # shellcheck disable=SC2016
+  STUB_TEAM_ID="$2" "$1" -c '
+    set -euo pipefail
+    die() { printf "install.sh: error: %s\n" "$*" >&2; exit 1; }
+    TINYGPU_TEAM_ID=9YG3G8543N
+    source "$1"
+    verify_tinygpu_signature "$2"
+  ' _ "$SIGCHK/verify.sh" "$SIGCHK/TinyGPU.app" 2>&1
+}
+for sig_shell in bash /bin/bash; do
+  sig_out="$(verify_signature "$sig_shell" 9YG3G8543N)" ||
+    fail "$sig_shell: verify_tinygpu_signature rejected a matching TeamIdentifier followed by long codesign output: $sig_out"
+  if sig_out="$(verify_signature "$sig_shell" ABCDE12345)"; then
+    fail "$sig_shell: verify_tinygpu_signature accepted a different TeamIdentifier"
+  fi
+  grep -q "TeamIdentifier mismatch" <<<"$sig_out" || fail "$sig_shell: expected a TeamIdentifier mismatch, got: $sig_out"
+  if sig_out="$(verify_signature "$sig_shell" 9YG3G8543N_EXTRA)"; then
+    fail "$sig_shell: verify_tinygpu_signature accepted a substring TeamIdentifier match"
+  fi
+  grep -q "TeamIdentifier mismatch" <<<"$sig_out" || fail "$sig_shell: expected a TeamIdentifier mismatch on suffix, got: $sig_out"
+  if sig_out="$(STUB_DV_FAIL=1 verify_signature "$sig_shell" 9YG3G8543N)"; then
+    fail "$sig_shell: verify_tinygpu_signature accepted a bundle whose codesign inspection failed"
+  fi
+  grep -q "codesign inspection failed" <<<"$sig_out" || fail "$sig_shell: expected a codesign inspection failure, got: $sig_out"
+done
 
 # 4. Homebrew formula rendering
 echo "  [4/12] testing scripts/render-homebrew-formula.sh"
@@ -926,13 +989,106 @@ if bash "$ROOT/scripts/build-pkg.sh" --archive "$PKG_ARCHIVE" --version "0.1.0" 
   fail "build-pkg.sh must reject nonexistent --keychain"
 fi
 
-# 12. Repository hygiene for the installer, packaging, and documentation files
-echo "  [12/12] checking installer, packaging, and docs for stray branding or local paths"
+# 11d. Offline CLI coverage for --universal, `gaming`, and universal Vulkan loader selection
+echo "  [11d] testing macrdna CLI: runtime install --universal, gaming, exec vulkan loader"
+if [[ -x "$ROOT/build/macrdna" ]]; then
+  "$ROOT/build/macrdna" runtime install --help 2>&1 | grep -q -- "--universal" || fail "macrdna runtime install --help missing --universal"
+  set +e
+  universal_hip_err="$("$ROOT/build/macrdna" runtime install hip --universal 2>&1)"
+  universal_hip_rc=$?
+  set -e
+  [[ "$universal_hip_rc" -eq 2 ]] || fail "macrdna runtime install hip --universal should exit 2 (got $universal_hip_rc)"
+  grep -q -- "--universal only applies to the 'radv' runtime" <<<"$universal_hip_err" || fail "macrdna runtime install hip --universal missing clear error"
+  gaming_help="$("$ROOT/build/macrdna" gaming --help 2>&1)" || fail "macrdna gaming --help should exit 0"
+  for word in install bottle run; do
+    grep -q -- "$word" <<<"$gaming_help" || fail "macrdna gaming --help missing '$word'"
+  done
+  set +e
+  "$ROOT/build/macrdna" gaming bogus >/dev/null 2>&1
+  gaming_bogus_rc=$?
+  set -e
+  [[ "$gaming_bogus_rc" -eq 2 ]] || fail "macrdna gaming bogus should exit 2 (got $gaming_bogus_rc)"
+  mock_vk="$TMP_ROOT/mock_vk"
+  mkdir -p "$mock_vk/apps/gaming/lib" "$mock_vk/share/vulkan/icd.d"
+  : >"$mock_vk/apps/gaming/lib/libvulkan.1.dylib"
+  : >"$mock_vk/share/vulkan/icd.d/radeon_icd.json"
+  vk_lib="$(env -u SDL_VULKAN_LIBRARY MACRDNA_HOME="$mock_vk" "$ROOT/build/macrdna" exec vulkan -- /usr/bin/printenv SDL_VULKAN_LIBRARY)" \
+    || fail "macrdna exec vulkan should succeed with a mock universal loader"
+  [[ "$vk_lib" == "$mock_vk/apps/gaming/lib/libvulkan.1.dylib" ]] || fail "exec vulkan SDL_VULKAN_LIBRARY should prefer the target prefix universal loader (got '$vk_lib')"
+  mock_home="$TMP_ROOT/mock_home"
+  mkdir -p "$mock_home/.local/macrdna/apps/gaming/lib" "$mock_home/.local/macrdna/share/vulkan/icd.d"
+  : >"$mock_home/.local/macrdna/apps/gaming/lib/libvulkan.1.dylib"
+  : >"$mock_home/.local/macrdna/share/vulkan/icd.d/radeon_icd.json"
+  vk_home_lib="$(env -u SDL_VULKAN_LIBRARY -u MACRDNA_HOME HOME="$mock_home" "$ROOT/build/macrdna" exec vulkan -- /usr/bin/printenv SDL_VULKAN_LIBRARY)" \
+    || fail "macrdna exec vulkan should fall back to ~/.local/macrdna when MACRDNA_HOME is unset"
+  [[ "$vk_home_lib" == "$mock_home/.local/macrdna/apps/gaming/lib/libvulkan.1.dylib" ]] || fail "exec vulkan SDL_VULKAN_LIBRARY should resolve ~/.local/macrdna when MACRDNA_HOME is unset (got '$vk_home_lib')"
+else
+  echo "    SKIP: build/macrdna not built (run: make macrdna)"
+fi
+
+# 12. scripts/stage-mac-linuxgpu.sh (APFS-clone staging, patch apply, idempotence, revert)
+echo "  [12/13] testing scripts/stage-mac-linuxgpu.sh (patch staging and upstream isolation)"
+STAGE_UPSTREAM="$TMP_ROOT/mlg_upstream"
+STAGE_OUT="$TMP_ROOT/mlg_stage"
+STAGE_PATCHES="$TMP_ROOT/mlg_patches"
+mkdir -p "$STAGE_UPSTREAM/third_party/linux/drivers/gpu/drm/amd" "$STAGE_PATCHES"
+printf 'all:\n\t@true\n' > "$STAGE_UPSTREAM/Makefile"
+printf 'line1\norig\nline3\n' > "$STAGE_UPSTREAM/third_party/linux/drivers/gpu/drm/amd/sample.c"
+touch -t 202001010000 "$STAGE_UPSTREAM/third_party/linux/drivers/gpu/drm/amd/sample.c"
+printf '%s\n' \
+  '--- a/third_party/linux/drivers/gpu/drm/amd/sample.c	2026-01-01 00:00:00 +0000' \
+  '+++ b/third_party/linux/drivers/gpu/drm/amd/sample.c	2026-01-01 00:00:00 +0000' \
+  '@@ -1,3 +1,3 @@' \
+  ' line1' \
+  '-orig' \
+  '+patched' \
+  ' line3' > "$STAGE_PATCHES/0001-sample.patch"
+bash "$ROOT/scripts/stage-mac-linuxgpu.sh" "$STAGE_UPSTREAM/" "$STAGE_OUT/" "$STAGE_PATCHES/" >/dev/null
+grep -qx 'patched' "$STAGE_OUT/third_party/linux/drivers/gpu/drm/amd/sample.c" ||
+  fail "stage-mac-linuxgpu.sh did not apply patch to staged tree"
+grep -qx 'orig' "$STAGE_UPSTREAM/third_party/linux/drivers/gpu/drm/amd/sample.c" ||
+  fail "stage-mac-linuxgpu.sh mutated upstream tree"
+[[ -f "$STAGE_OUT/build/setup/bootstrap-.mk" ]] ||
+  fail "stage-mac-linuxgpu.sh missing bootstrap-.mk sentinel"
+STAMP_BEFORE="$(cat "$STAGE_OUT/.patch-stamp")"
+mkdir -p "$STAGE_OUT/build-macrdna"
+printf 'cached\n' > "$STAGE_OUT/build-macrdna/sentinel.o"
+touch -t 202101010000 "$STAGE_OUT/build-macrdna/sentinel.o"
+bash "$ROOT/scripts/stage-mac-linuxgpu.sh" "$STAGE_UPSTREAM" "$STAGE_OUT" "$STAGE_PATCHES" >/dev/null
+[[ "$(cat "$STAGE_OUT/.patch-stamp")" == "$STAMP_BEFORE" ]] ||
+  fail "stage-mac-linuxgpu.sh stamp changed on idempotent re-run"
+# A failing patch must exit non-zero without discarding build-macrdna/.
+cat > "$STAGE_PATCHES/0002-bad.patch" <<'PEOF'
+--- a/third_party/linux/drivers/gpu/drm/amd/sample.c
++++ b/third_party/linux/drivers/gpu/drm/amd/sample.c
+@@ -1,3 +1,3 @@
+ line1
+-nonexistent
++broken
+ line3
+PEOF
+if bash "$ROOT/scripts/stage-mac-linuxgpu.sh" "$STAGE_UPSTREAM" "$STAGE_OUT" "$STAGE_PATCHES" >/dev/null 2>&1; then
+  fail "stage-mac-linuxgpu.sh unexpectedly succeeded on a conflicting patch"
+fi
+[[ -f "$STAGE_OUT/build-macrdna/sentinel.o" ]] ||
+  fail "stage-mac-linuxgpu.sh lost build-macrdna cache after a failed patch"
+rm -f "$STAGE_PATCHES/0001-sample.patch" "$STAGE_PATCHES/0002-bad.patch"
+bash "$ROOT/scripts/stage-mac-linuxgpu.sh" "$STAGE_UPSTREAM" "$STAGE_OUT" "$STAGE_PATCHES" >/dev/null
+grep -qx 'orig' "$STAGE_OUT/third_party/linux/drivers/gpu/drm/amd/sample.c" ||
+  fail "stage-mac-linuxgpu.sh did not revert removed patch"
+[[ -f "$STAGE_OUT/build-macrdna/sentinel.o" ]] ||
+  fail "stage-mac-linuxgpu.sh did not preserve build-macrdna cache across restage"
+[[ "$STAGE_OUT/third_party/linux/drivers/gpu/drm/amd/sample.c" -nt "$STAGE_OUT/build-macrdna/sentinel.o" ]] ||
+  fail "stage-mac-linuxgpu.sh did not touch reverted source newer than build-macrdna cache"
+
+# 13. Repository hygiene for the installer, packaging, and documentation files
+echo "  [13/13] checking installer, packaging, and docs for stray branding or local paths"
 LEGACY="cin""der"
 hygiene_files=(
   "$ROOT/install.sh"
   "$ROOT/scripts/install-release.sh" "$ROOT/scripts/sign-release.sh" "$ROOT/scripts/build-pkg.sh"
   "$ROOT/scripts/render-homebrew-formula.sh" "$ROOT/scripts/macrdna-service.sh"
+  "$ROOT/scripts/stage-mac-linuxgpu.sh"
   "$ROOT/packaging/macos/com.macrdna.macrdnad.plist.in" "$ROOT/packaging/macos/entitlements.plist"
   "$ROOT/packaging/macos/pkg/distribution.xml.in" "$ROOT/packaging/macos/pkg/welcome.html.in" "$ROOT/packaging/macos/pkg/conclusion.html.in"
   "$ROOT/packaging/homebrew/macrdna.rb.in"

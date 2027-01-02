@@ -23,6 +23,7 @@ WITH_HIP=1
 WITH_RADV=1
 WITH_HSA=1
 STAGE_EXISTING=0
+RADV_UNIVERSAL=0
 DIST_DIR=""
 VERSION=""
 
@@ -41,9 +42,14 @@ Options:
   --no-hsa            Skip building/staging the native HSA runtime
   --no-deps           Do not auto-install missing Homebrew dependencies
   --stage-existing    Stage already-built artifacts from build/ without rebuilding
+  --radv-universal    Build RADV as universal arm64 + x86_64 libraries (make radv-universal)
+                      for Rosetta 2 Wine/CrossOver; with --stage-existing, require such a build
   --dist-dir DIR      Produce clean release archive in DIR (omits source_root)
   --version VER       Override version string (default: git describe or 0.1.0-dev)
   -h, --help          Show this help
+
+An existing universal RADV build (make radv-universal) is staged with its x86_64
+slices intact, also with --only-extra radv --stage-existing.
 EOF
 }
 
@@ -70,6 +76,7 @@ while [[ $# -gt 0 ]]; do
     --no-hsa)         WITH_HSA=0; shift ;;
     --no-deps)        shift ;; # accepted for caller compatibility; this script never installs Homebrew deps
     --stage-existing) STAGE_EXISTING=1; shift ;;
+    --radv-universal) RADV_UNIVERSAL=1; shift ;;
     --dist-dir)       require_arg "$1" $#; DIST_DIR="$2"; shift 2 ;;
     --version)        require_arg "$1" $#; VERSION="$2"; shift 2 ;;
     -h|--help)        usage; exit 0 ;;
@@ -139,6 +146,30 @@ has_extra() {
   return 1
 }
 
+# Space-separated architectures of a Mach-O file (several for a universal file);
+# empty for anything that is not a Mach-O.
+macho_archs() { lipo -archs "$1" 2>/dev/null || true; }
+
+macho_has_arch() {
+  local archs
+  archs=" $(macho_archs "$1") "
+  [[ "$archs" == *" $2 "* ]]
+}
+
+# True when `make radv-universal` produced the RADV build: every RADV client library
+# under build/radv/install/lib carries an x86_64 slice (a plain `make radv` rewrites
+# them arm64-only).
+radv_build_is_universal() {
+  local name
+  for name in libvulkan_radeon libmacrdna_wsi_metal libdrm_mlg libmlg_drm libmacrdna_metal; do
+    macho_has_arch "$ROOT/build/radv/install/lib/$name.dylib" x86_64 || return 1
+  done
+}
+
+if (( RADV_UNIVERSAL )) && ! has_extra "radv"; then
+  die "--radv-universal needs the radv runtime (drop --no-radv, or include radv in --extra/--only-extra)"
+fi
+
 DIST_TMP=""
 TRACK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/macrdna-track.XXXXXX")"
 cleanup() {
@@ -161,7 +192,7 @@ if (( STAGE_EXISTING == 0 )); then
   NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 8)"
   if (( STAGE_CORE )); then
     step "Building core macrdna daemon, libraries, and CLI"
-    core_targets=(macrdnad macrdna-probe macrdna-stat libdrm-mlg metal)
+    core_targets=(macrdnad macrdna-probe macrdna-stat libdrm-mlg metal display-agent)
     if [[ -f "$ROOT/src/cli/macrdna_main.cpp" ]]; then
       core_targets+=(macrdna)
     fi
@@ -173,8 +204,13 @@ if (( STAGE_EXISTING == 0 )); then
     make -C "$ROOT" hip
   fi
   if has_extra "radv"; then
-    step "Building Mesa 26.2.4 RADV Vulkan ICD"
-    make -C "$ROOT" radv
+    if (( RADV_UNIVERSAL )); then
+      step "Building universal arm64 + x86_64 Mesa 26.2.4 RADV Vulkan ICD"
+      make -C "$ROOT" radv-universal
+    else
+      step "Building Mesa 26.2.4 RADV Vulkan ICD"
+      make -C "$ROOT" radv
+    fi
   fi
   if has_extra "hsa"; then
     step "Building native HSA runtime"
@@ -184,6 +220,10 @@ if (( STAGE_EXISTING == 0 )); then
     step "Fetching full pinned RDNA 3/4 amdgpu firmware set"
     bash "$ROOT/scripts/fetch-firmware.sh" --all --out "$ROOT/build/firmware"
   fi
+fi
+
+if (( RADV_UNIVERSAL )) && ! radv_build_is_universal; then
+  die "--radv-universal: build/radv/install/lib has no universal arm64 + x86_64 RADV libraries (run: make radv-universal)"
 fi
 
 # Phase 2: Stage into relocatable <prefix>
@@ -215,8 +255,11 @@ stage_file() {
   record_file "$rt" "$rel"
 }
 
+# LC_RPATH entries of one architecture slice. Paths may contain spaces, so only the
+# trailing " (offset N)" annotation is stripped. Without -arch, otool prints every
+# slice of a universal file back to back, so the slice is always named.
 macho_rpaths() {
-  otool -l "$1" | awk '
+  otool -arch "$2" -l "$1" | awk '
     /cmd LC_RPATH/ { f = 1; next }
     f && /^[[:space:]]*path / {
       sub(/^[[:space:]]*path /, "")
@@ -226,38 +269,38 @@ macho_rpaths() {
     }'
 }
 
+# Linked libraries of one architecture slice, from line $3 of `otool -L` on (line 1
+# names the file; for a dylib line 2 is its own install name).
 macho_deps() {
-  local target="$1" kind="${2:-exe}" skip_id=0
-  [[ "$kind" == "dylib" ]] && skip_id=1
-  otool -L "$target" | awk -v skip_id="$skip_id" '
-    /^[^[:space:]]/ { slice_line = 0; next }
-    {
-      slice_line++
-      if (skip_id && slice_line == 1) next
-      sub(/^[[:space:]]+/, "")
-      sub(/ \(compatibility version .*$/, "")
-      if (length($0) > 0 && !seen[$0]++) print
-    }'
+  otool -arch "$2" -L "$1" | sed -n "${3:-2},\$p" | sed -E 's/^[[:space:]]+//; s/ \(compatibility version .*$//'
 }
 
+# Make a Mach-O load from the prefix: @rpath install name, a single relative LC_RPATH,
+# and @rpath references to every library staged in <prefix>/lib. install_name_tool
+# edits every slice of a universal file in one pass, so each edit works from the
+# distinct entries found across all slices.
 relocate_macho() {
   local target="$1" kind="$2" rel_rpath="$3"
+  local archs arch rpaths rp deps dep base start_line=2
+  [[ "$kind" == "dylib" ]] && start_line=3
+  archs="$(macho_archs "$target")"
+  [[ -n "$archs" ]] || die "cannot read the Mach-O architectures of $target"
   chmod u+w "$target"
   if [[ "$kind" == "dylib" ]]; then
     install_name_tool -id "@rpath/$(basename "$target")" "$target"
   fi
-  local rp
+  rpaths="$(for arch in $archs; do macho_rpaths "$target" "$arch"; done | sort -u)"
   while IFS= read -r rp; do
     [[ -n "$rp" ]] || continue
     case "$rp" in
       @loader_path*|@executable_path*) ;;
       *) install_name_tool -delete_rpath "$rp" "$target" 2>/dev/null || true ;;
     esac
-  done < <(macho_rpaths "$target")
-  if ! macho_rpaths "$target" | grep -qxF "$rel_rpath"; then
+  done <<<"$rpaths"
+  if ! grep -qxF -- "$rel_rpath" <<<"$rpaths"; then
     install_name_tool -add_rpath "$rel_rpath" "$target" 2>/dev/null || true
   fi
-  local dep base
+  deps="$(for arch in $archs; do macho_deps "$target" "$arch" "$start_line"; done | sort -u)"
   while IFS= read -r dep; do
     [[ -n "$dep" ]] || continue
     case "$dep" in
@@ -269,42 +312,51 @@ relocate_macho() {
         fi
         ;;
     esac
-  done < <(macho_deps "$target" "$kind")
+  done <<<"$deps"
   codesign --force --sign - "$target" 2>/dev/null || true
 }
 
+# Check every slice of a Mach-O: no absolute dependency, no absolute LC_RPATH.
 verify_macho_relocation() {
   local target="$1" kind="$2"
-  local bad=0 dep rp
-  while IFS= read -r dep; do
-    [[ -n "$dep" ]] || continue
-    case "$dep" in
-      /System/*|/usr/lib/*|@rpath/*|@loader_path/*|@executable_path/*) ;;
-      /opt/homebrew/*|/usr/local/*)
-        # Allowed only for external system/Homebrew libraries not staged inside prefix
-        local base
-        base="$(basename "$dep")"
-        if [[ -e "$PREFIX/lib/$base" ]]; then
-          echo "install-prefix: non-relocated dep in $target: $dep" >&2
+  local start_line=2
+  [[ "$kind" == "dylib" ]] && start_line=3
+  local archs arch bad=0 dep base rp
+  archs="$(macho_archs "$target")"
+  if [[ -z "$archs" ]]; then
+    echo "install-prefix: cannot read the Mach-O architectures of $target" >&2
+    return 1
+  fi
+  for arch in $archs; do
+    while IFS= read -r dep; do
+      [[ -n "$dep" ]] || continue
+      case "$dep" in
+        /System/*|/usr/lib/*|@rpath/*|@loader_path/*|@executable_path/*) ;;
+        /opt/homebrew/*|/usr/local/*)
+          # Allowed only for external system/Homebrew libraries not staged inside prefix
+          base="$(basename "$dep")"
+          if [[ -e "$PREFIX/lib/$base" ]]; then
+            echo "install-prefix: non-relocated dep in $target ($arch): $dep" >&2
+            bad=1
+          fi
+          ;;
+        *)
+          echo "install-prefix: disallowed absolute dep in $target ($arch): $dep" >&2
           bad=1
-        fi
-        ;;
-      *)
-        echo "install-prefix: disallowed absolute dep in $target: $dep" >&2
-        bad=1
-        ;;
-    esac
-  done < <(macho_deps "$target" "$kind")
-  while IFS= read -r rp; do
-    [[ -n "$rp" ]] || continue
-    case "$rp" in
-      @loader_path*|@executable_path*) ;;
-      *)
-        echo "install-prefix: non-relocatable LC_RPATH in $target: $rp" >&2
-        bad=1
-        ;;
-    esac
-  done < <(macho_rpaths "$target")
+          ;;
+      esac
+    done < <(macho_deps "$target" "$arch" "$start_line")
+    while IFS= read -r rp; do
+      [[ -n "$rp" ]] || continue
+      case "$rp" in
+        @loader_path*|@executable_path*) ;;
+        *)
+          echo "install-prefix: non-relocatable LC_RPATH in $target ($arch): $rp" >&2
+          bad=1
+          ;;
+      esac
+    done < <(macho_rpaths "$target" "$arch")
+  done
   return "$bad"
 }
 
@@ -312,6 +364,7 @@ if (( STAGE_CORE )); then
   step "Staging core binaries, dylibs, and public SDK headers"
   [[ -x "$ROOT/build/macrdnad" ]] && stage_exec core "$ROOT/build/macrdnad" "libexec/macrdna/macrdnad"
   [[ -x "$ROOT/build/macrdna-probe" ]] && stage_exec core "$ROOT/build/macrdna-probe" "libexec/macrdna/macrdna-probe"
+  [[ -x "$ROOT/build/macrdna-display-agent" ]] && stage_exec core "$ROOT/build/macrdna-display-agent" "libexec/macrdna/macrdna-display-agent"
   [[ -x "$ROOT/build/macrdna-stat" ]] && stage_exec core "$ROOT/build/macrdna-stat" "bin/macrdna-stat"
   [[ -x "$ROOT/build/macrdna" ]] && stage_exec core "$ROOT/build/macrdna" "bin/macrdna"
   [[ -x "$ROOT/scripts/macrdna-hipcc.sh" ]] && stage_exec core "$ROOT/scripts/macrdna-hipcc.sh" "bin/macrdna-hipcc"
@@ -397,9 +450,29 @@ if has_extra "hip"; then
 fi
 
 if has_extra "radv"; then
-  if [[ -e "$ROOT/build/radv/install/lib/libvulkan_radeon.dylib" ]]; then
+  radv_lib="$ROOT/build/radv/install/lib"
+  if [[ -e "$radv_lib/libvulkan_radeon.dylib" ]]; then
     step "Staging Mesa RADV Vulkan ICD"
-    stage_exec radv "$ROOT/build/radv/install/lib/libvulkan_radeon.dylib" "lib/libvulkan_radeon.dylib"
+    stage_exec radv "$radv_lib/libvulkan_radeon.dylib" "lib/libvulkan_radeon.dylib"
+    [[ -f "$radv_lib/libmacrdna_wsi_metal.dylib" ]] && \
+      stage_exec radv "$radv_lib/libmacrdna_wsi_metal.dylib" "lib/libmacrdna_wsi_metal.dylib"
+    if radv_build_is_universal; then
+      # The x86_64 driver is loaded into Rosetta 2 Wine/CrossOver processes together with
+      # these libraries, so the universal copies replace the arm64-only ones staged with
+      # the core runtime.
+      step "Staging universal arm64 + x86_64 client libraries (Rosetta 2 Wine/CrossOver)"
+      for name in libdrm_mlg libmlg_drm libmacrdna_metal; do
+        stage_exec radv "$radv_lib/$name.dylib" "lib/$name.dylib"
+      done
+    elif (( ! STAGE_CORE )); then
+      # --only-extra radv has no core stage to supply the libraries the ICD and
+      # the presenter load through @rpath, so it carries its own copies.
+      for name in libmacrdna_metal libdrm_mlg libmlg_drm; do
+        if [[ -f "$radv_lib/$name.dylib" ]]; then
+          stage_exec radv "$radv_lib/$name.dylib" "lib/$name.dylib"
+        fi
+      done
+    fi
     radv_api="1.4.335"
     if [[ -f "$ROOT/build/radv/install/share/vulkan/icd.d/radeon_icd.json" ]]; then
       parsed_api="$(sed -n 's/.*"api_version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/build/radv/install/share/vulkan/icd.d/radeon_icd.json" | head -n 1)"
