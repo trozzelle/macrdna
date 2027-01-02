@@ -566,7 +566,8 @@ static void test_display_agent_plist_render()
 	CHECK(std::string(display_agent_service_label()) == "com.macrdna.display-agent",
 	      "exported label");
 	CHECK(is_valid_display_connector("auto") && is_valid_display_connector("HDMI-A-1") &&
-	              !is_valid_display_connector("") && !is_valid_display_connector("a b"),
+	              !is_valid_display_connector("") && !is_valid_display_connector("a b") &&
+	              !is_valid_display_connector("-foo") && !is_valid_display_connector("--help"),
 	      "connector validation helper");
 
 	/* Control characters in socket, connector, or log directory must fail closed. */

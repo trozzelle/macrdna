@@ -422,6 +422,9 @@ struct mlg_mock_daemon {
 	atomic_int next_ioctl_rep_status;
 	atomic_int next_ioctl_rep_result;
 	atomic_uint enomem_inject;
+	atomic_int next_open_fd;
+	atomic_uint open_count;
+	atomic_uint close_count;
 };
 
 static struct mlg_mock_daemon g_dmn = {.listen_fd = -1};
@@ -458,11 +461,16 @@ static void dmn_on_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 		(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, 0, NULL, 0);
 		return;
 	case MACRDNA_OP_LX_OPEN: {
-		struct macrdna_lx_open_resp resp = {.fd = DAEMON_FD};
+		int fd = atomic_fetch_add(&g_dmn.next_open_fd, 1);
+		atomic_fetch_add(&g_dmn.open_count, 1u);
+		struct macrdna_lx_open_resp resp = {.fd = fd};
 		(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, 0, &resp, sizeof(resp));
 		return;
 	}
 	case MACRDNA_OP_LX_CLOSE:
+		atomic_fetch_add(&g_dmn.close_count, 1u);
+		(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, 0, NULL, 0);
+		return;
 	case MACRDNA_OP_LX_MUNMAP:
 		(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id, 0, NULL, 0);
 		return;
@@ -600,6 +608,9 @@ static void dmn_start(void)
 	atomic_store(&g_dmn.next_ioctl_rep_status, 0);
 	atomic_store(&g_dmn.next_ioctl_rep_result, 0);
 	atomic_store(&g_dmn.enomem_inject, 0u);
+	atomic_store(&g_dmn.next_open_fd, DAEMON_FD);
+	atomic_store(&g_dmn.open_count, 0u);
+	atomic_store(&g_dmn.close_count, 0u);
 
 	snprintf(g_dmn.sock_path, sizeof(g_dmn.sock_path), "/tmp/macrdna_cs_batch_%d.sock",
 	         (int)getpid());
@@ -805,11 +816,73 @@ static void test_mlg_client_noreply_and_fallbacks(void)
 	printf("[PASS] mlg_client_noreply_and_fallbacks\n");
 }
 
+static void test_sync_watch_allows_session_recovery(void)
+{
+	dmn_start();
+
+	int fd1 = mlg_open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
+	CHECK(fd1 == DAEMON_FD);
+
+	/* Arm sync_file watcher: opens internal g_sync.dev (fd = DAEMON_FD + 1)
+	 * which must NOT be counted as a caller-owned fd blocking recovery. */
+	int p1[2] = {-1, -1};
+	CHECK(pipe(p1) == 0);
+	CHECK(macrdna_mlg_sync_file_watch(77, p1[1], 1000000000ULL) == 0);
+	uint8_t byte = 0;
+	CHECK(read(p1[0], &byte, 1) == 1 && byte == 1u);
+	close(p1[0]);
+	CHECK(atomic_load(&g_dmn.open_count) == 2u);
+
+	/* Trigger NOREPLY CS error latch. */
+	union drm_amdgpu_cs cs;
+	memset(&cs, 0, sizeof(cs));
+	cs.in.ctx_id = 1;
+	uint32_t dummy_handle = 1;
+	struct drm_syncobj_wait wait_req = {
+		.handles = (uintptr_t)&dummy_handle,
+		.count_handles = 1,
+	};
+	atomic_store(&g_dmn.fail_next_cs_err, -MACRDNA_LX_ECANCELED);
+	CHECK(mlg_ioctl_noreply(fd1, DRM_IOCTL_AMDGPU_CS, &cs) == 0);
+	CHECK(mlg_ioctl(fd1, DRM_IOCTL_SYNCOBJ_WAIT, &wait_req) == -1);
+	CHECK(macrdna_mlg_latched_error() == -MACRDNA_LX_ECANCELED);
+
+	/* Closing the caller-owned fd must close g_sync.dev and reset g_session/g_latched_err. */
+	CHECK(mlg_close(fd1) == 0);
+	CHECK(macrdna_mlg_latched_error() == 0);
+	CHECK(atomic_load(&g_dmn.close_count) == 2u);
+	dmn_stop();
+
+	/* Reconnect on a fresh daemon session and verify sync_file_watch reopens cleanly. */
+	dmn_start();
+	int fd2 = mlg_open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
+	CHECK(fd2 == DAEMON_FD);
+	int p2[2] = {-1, -1};
+	CHECK(pipe(p2) == 0);
+	CHECK(macrdna_mlg_sync_file_watch(88, p2[1], 1000000000ULL) == 0);
+	byte = 0;
+	CHECK(read(p2[0], &byte, 1) == 1 && byte == 1u);
+	close(p2[0]);
+	CHECK(atomic_load(&g_dmn.open_count) == 2u);
+
+	/* Force clean teardown via latch + close so dmn_thread exits cleanly. */
+	atomic_store(&g_dmn.fail_next_cs_err, -MACRDNA_LX_ECANCELED);
+	CHECK(mlg_ioctl_noreply(fd2, DRM_IOCTL_AMDGPU_CS, &cs) == 0);
+	CHECK(mlg_ioctl(fd2, DRM_IOCTL_SYNCOBJ_WAIT, &wait_req) == -1);
+	CHECK(mlg_close(fd2) == 0);
+	CHECK(macrdna_mlg_latched_error() == 0);
+	CHECK(atomic_load(&g_dmn.close_count) == 2u);
+	dmn_stop();
+
+	printf("[PASS] sync_watch_allows_session_recovery\n");
+}
+
 int main(void)
 {
 	test_socketpair_fifo_16_noreply_before_ping();
 	test_socketpair_noreply_failure_latches();
 	test_socketpair_bounded_enomem_retry_succeeds();
 	test_mlg_client_noreply_and_fallbacks();
+	test_sync_watch_allows_session_recovery();
 	return 0;
 }

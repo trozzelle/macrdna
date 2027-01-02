@@ -407,6 +407,7 @@ macrdna_wsi_shm_stats *stats_map_new(void)
 	const int fd = shm_open(name, O_CREAT | O_EXCL | O_RDWR, 0600);
 	if (fd < 0)
 		return nullptr;
+	(void)fcntl(fd, F_SETFD, FD_CLOEXEC);
 	void *p = MAP_FAILED;
 	if (ftruncate(fd, static_cast<off_t>(sizeof(macrdna_wsi_shm_stats))) == 0)
 		p = mmap(nullptr, sizeof(macrdna_wsi_shm_stats), PROT_READ | PROT_WRITE, MAP_SHARED,

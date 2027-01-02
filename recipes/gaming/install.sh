@@ -458,11 +458,22 @@ if [[ -n "${WINEPREFIX:-}" ]]; then
 fi
 
 # Copy the DLLs in <dir> into <dest> unless an identical copy is already there.
+# Always replace symlinks atomically via a temp file so symlink targets are never written through.
 stage_dlls() {
-  local dir="$1" dest="$2" dll
+  local dir="$1" dest="$2" dll name target tmp
   for dll in "$dir"/*.dll; do
     [[ -f "$dll" ]] || continue
-    cmp -s "$dll" "$dest/${dll##*/}" || cp -f "$dll" "$dest/"
+    name="${dll##*/}"
+    target="$dest/$name"
+    if [[ -L "$target" ]] || ! cmp -s "$dll" "$target"; then
+      tmp="$(mktemp "$dest/.macrdna-dll.XXXXXX")" || die "could not stage $name into $dest"
+      if cp -f "$dll" "$tmp" && mv -f "$tmp" "$target"; then
+        :
+      else
+        rm -f "$tmp"
+        die "could not stage $name into $dest"
+      fi
+    fi
   done
 }
 

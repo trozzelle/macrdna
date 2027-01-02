@@ -103,13 +103,16 @@ default_prefix() {
 # One perl helper edits both files line by line and writes them back through a temporary
 # file in the same directory, so every comment, section and unrelated key survives and a
 # failure never leaves a half-written file.
-#   get      <conf|reg> <file> <key>...        print "key<TAB>value" for each key that is set
-#   snapshot <conf|reg> <file> <key>...        print the state lines that record the current values
-#   apply    <conf|reg> <file> <KEY=VAL|-KEY>... set or remove keys
-#   restore  <conf|reg> <file> <state-file>    put back what snapshot recorded
+#   get           <conf|reg> <file> <key>...        print "key<TAB>value" for each key that is set
+#   snapshot      <conf|reg> <file> <key>...        print section + key state lines
+#   snapshot-keys <conf|reg> <file> <key>...        print key state lines only (no section header)
+#   apply         <conf|reg> <file> <KEY=VAL|-KEY>... set or remove keys
+#   restore       <conf|reg> <file> <state-file>    put back what snapshot recorded
 read -r -d '' PERL_SRC <<'PERL_EOF' || true
 use strict;
 use warnings;
+use File::Basename qw(dirname);
+use File::Temp qw(tempfile);
 
 my ($op, $kind, $file, @args) = @ARGV;
 my %kinds = (
@@ -225,10 +228,9 @@ sub edit_section {
 sub write_back {
   my $new = @lines ? join($eol, @lines) . ($final ? $eol : '') : '';
   return if $new eq $orig;
-  my $tmp  = "$file.macrdna-tmp";
   my $mode = $exists ? ((stat $file)[2] & 07777) : 0644;
-  unlink $tmp;
-  open my $out, '>:raw', $tmp or die "cannot write $tmp: $!\n";
+  my ($out, $tmp) = tempfile('.macrdna-tmp.XXXXXX', DIR => dirname($file), UNLINK => 0);
+  binmode $out, ':raw';
   unless (print {$out} $new and close $out) {
     my $err = $!;
     unlink $tmp;
@@ -245,10 +247,12 @@ if ($op eq 'get') {
     my $i = first_match($s, $e, $key);
     print "$key\t", value_of($lines[$i]), "\n" if defined $i;
   }
-} elsif ($op eq 'snapshot') {
+} elsif ($op eq 'snapshot' || $op eq 'snapshot-keys') {
   my ($s, $e) = find_section();
-  my $lead = (@lines && !blank($lines[-1])) ? 1 : 0;
-  print "$kind-section\t", (defined $s ? 'present' : 'created'), "\t$lead\n";
+  if ($op eq 'snapshot') {
+    my $lead = (@lines && !blank($lines[-1])) ? 1 : 0;
+    print "$kind-section\t", (defined $s ? 'present' : 'created'), "\t$lead\n";
+  }
   for my $key (@args) {
     my $i = defined $s ? first_match($s, $e, $key) : undef;
     print "$kind\t$key\t", (defined $i ? ($i - $s - 1) . "\t$lines[$i]" : '<absent>'), "\n";
@@ -396,7 +400,12 @@ check_bottle_safety() {
       die "$BOTTLE/$f is a symbolic link; refusing to modify a bottle whose managed files are links (replace it with a regular file first)"
     fi
   done
-  for d in drive_c drive_c/windows drive_c/windows/system32 drive_c/windows/syswow64; do
+  for d in "$BACKUP_NAME/system32" "$BACKUP_NAME/syswow64"; do
+    if [[ -L "$BOTTLE/$d" ]]; then
+      die "$BOTTLE/$d is a symbolic link; refusing to modify a bottle whose backup directories are links"
+    fi
+  done
+  for d in drive_c drive_c/windows drive_c/windows/system32 drive_c/windows/syswow64 "$BACKUP_NAME/system32" "$BACKUP_NAME/syswow64"; do
     [[ -e "$BOTTLE/$d" || -L "$BOTTLE/$d" ]] || continue
     real="$(cd "$BOTTLE/$d" 2>/dev/null && pwd -P)" || die "$BOTTLE/$d is not a usable directory (a dangling or non-directory link?); refusing to modify this bottle"
     case "$real" in
@@ -404,7 +413,23 @@ check_bottle_safety() {
       *) die "$BOTTLE/$d resolves to $real, outside the bottle; refusing to modify this bottle" ;;
     esac
   done
-  tmp_cleanup_paths+=("$BOTTLE/cxbottle.conf.macrdna-tmp" "$BOTTLE/user.reg.macrdna-tmp")
+}
+
+validate_dll_state_record() {
+  local sub="$1" name="$2" flag="$3"
+  case "$sub" in
+    system32|syswow64) ;;
+    *) die "invalid DLL directory '$sub' in $STATE; refusing to modify this bottle" ;;
+  esac
+  case "$name" in
+    ''|.|..|*/*) die "invalid DLL filename '$name' in $STATE; refusing to modify this bottle" ;;
+  esac
+  [[ "$name" =~ ^[A-Za-z0-9._-]+\.dll$ ]] \
+    || die "invalid DLL filename '$name' in $STATE; refusing to modify this bottle"
+  case "$flag" in
+    pre|new) ;;
+    *) die "invalid DLL state flag '$flag' in $STATE; refusing to modify this bottle" ;;
+  esac
 }
 
 # --- live wineserver detection ----------------------------------------------------------------
@@ -492,6 +517,7 @@ backup_dlls() {
     if state_has_dll "$sub" "$name" "$state_file"; then continue; fi
     dest="$BOTTLE/drive_c/windows/$sub/$name"
     if [[ -e "$dest" || -L "$dest" ]]; then
+      [[ ! -L "$BACKUP/$sub" ]] || die "$BACKUP/$sub is a symbolic link; refusing to modify this bottle"
       mkdir -p "$BACKUP/$sub"
       rm -f "$BACKUP/$sub/$name"
       cp -Pp "$dest" "$BACKUP/$sub/$name"
@@ -741,7 +767,9 @@ EOF
   # a complete state file, and only then commit that file; an interrupted run leaves the
   # bottle untouched and the next enable starts over.
   if [[ ! -f "$STATE" ]]; then
-    local tmp_state="$STATE.tmp.$$"
+    local tmp_state
+    tmp_state="$(mktemp "$BOTTLE/.macrdna-gaming.state.XXXXXX")" \
+      || die "could not create temporary state file in $BOTTLE"
     tmp_cleanup_paths+=("$tmp_state")
     rm -rf "$BACKUP"
     PENDING_BACKUP="$BACKUP"
@@ -755,20 +783,25 @@ EOF
     mv -f "$tmp_state" "$STATE"
     PENDING_BACKUP=""
   else
-    local missing_keys=() k
+    local missing_keys=() k tmp_state
     for k in "${CONF_KEYS[@]}"; do
-      if ! grep -Fq "conf${TAB}${k}${TAB}" "$STATE"; then
+      if ! awk -F'\t' -v k="$k" '$1 == "conf" && $2 == k { found = 1; exit } END { exit !found }' "$STATE"; then
         missing_keys+=("$k")
       fi
     done
+    tmp_state="$(mktemp "$BOTTLE/.macrdna-gaming.state.XXXXXX")" \
+      || die "could not create temporary state file in $BOTTLE"
+    tmp_cleanup_paths+=("$tmp_state")
+    cp -p "$STATE" "$tmp_state"
     if (( ${#missing_keys[@]} > 0 )); then
-      edit_tool snapshot conf "$BOTTLE/cxbottle.conf" "${missing_keys[@]}" >> "$STATE" \
+      edit_tool snapshot-keys conf "$BOTTLE/cxbottle.conf" "${missing_keys[@]}" >> "$tmp_state" \
         || die "could not snapshot newly managed settings"
     fi
-    backup_dlls "$STATE"
+    backup_dlls "$tmp_state"
+    mv -f "$tmp_state" "$STATE"
   fi
 
-  local src sub name dest
+  local src sub name dest stage_dir
   while IFS="$TAB" read -r src sub; do
     [[ -n "$src" ]] || continue
     name="${src##*/}"
@@ -779,10 +812,12 @@ EOF
     dest="$BOTTLE/drive_c/windows/$sub/$name"
     # A link is always replaced by a real file, never written through.
     if [[ -L "$dest" ]] || ! cmp -s "$src" "$dest"; then
-      tmp_cleanup_paths+=("$dest.macrdna-tmp")
-      rm -f "$dest.macrdna-tmp"
-      cp -f "$src" "$dest.macrdna-tmp"
-      mv -f "$dest.macrdna-tmp" "$dest"
+      stage_dir="$(mktemp -d "$BOTTLE/drive_c/windows/$sub/.macrdna-stage.XXXXXX")" \
+        || die "could not create staging directory in $BOTTLE/drive_c/windows/$sub"
+      tmp_cleanup_paths+=("$stage_dir")
+      cp -f "$src" "$stage_dir/$name"
+      mv -f "$stage_dir/$name" "$dest"
+      rmdir "$stage_dir"
     fi
   done <<EOF
 $plan
@@ -791,7 +826,7 @@ EOF
   edit_tool apply conf "$BOTTLE/cxbottle.conf" "${conf_edits[@]}"
   edit_tool apply reg "$BOTTLE/user.reg" "${reg_edits[@]}"
 
-  note "Enabled the R9700 for the CrossOver bottle $BOTTLE"
+  note "Enabled the AMD GPU for the CrossOver bottle $BOTTLE"
   note "  Vulkan loader: $libvulkan"
   note "  ICD:           $icd"
   if [[ -n "$output" ]]; then
@@ -806,12 +841,17 @@ EOF
 cmd_disable() {
   resolve_bottle "$bottle_arg"
   check_bottle_safety
-  [[ -f "$STATE" ]] || die "the R9700 is not enabled for this bottle (no $STATE_NAME): $BOTTLE"
+  [[ -f "$STATE" ]] || die "the AMD GPU is not enabled for this bottle (no $STATE_NAME): $BOTTLE"
   check_wineserver "$force" "$dry_run"
 
-  local kind sub name flag
+  local kind sub name flag stage_dir
+  while IFS="$TAB" read -r kind sub name flag; do
+    [[ "$kind" == dll ]] || continue
+    validate_dll_state_record "$sub" "$name" "$flag"
+  done < "$STATE"
+
   if (( dry_run )); then
-    note "Would disable the R9700 for the CrossOver bottle $BOTTLE"
+    note "Would disable the AMD GPU for the CrossOver bottle $BOTTLE"
     note "  restore the managed keys in cxbottle.conf and the DLL overrides in user.reg"
     while IFS="$TAB" read -r kind sub name flag; do
       [[ "$kind" == dll ]] || continue
@@ -837,10 +877,12 @@ cmd_disable() {
     [[ "$kind" == dll ]] || continue
     if [[ "$flag" == pre ]]; then
       if [[ -e "$BACKUP/$sub/$name" || -L "$BACKUP/$sub/$name" ]]; then
-        tmp_cleanup_paths+=("$BOTTLE/drive_c/windows/$sub/$name.macrdna-tmp")
-        rm -f "$BOTTLE/drive_c/windows/$sub/$name.macrdna-tmp"
-        cp -Pp "$BACKUP/$sub/$name" "$BOTTLE/drive_c/windows/$sub/$name.macrdna-tmp"
-        mv -f "$BOTTLE/drive_c/windows/$sub/$name.macrdna-tmp" "$BOTTLE/drive_c/windows/$sub/$name"
+        stage_dir="$(mktemp -d "$BOTTLE/drive_c/windows/$sub/.macrdna-stage.XXXXXX")" \
+          || die "could not create staging directory in $BOTTLE/drive_c/windows/$sub"
+        tmp_cleanup_paths+=("$stage_dir")
+        cp -Pp "$BACKUP/$sub/$name" "$stage_dir/$name"
+        mv -f "$stage_dir/$name" "$BOTTLE/drive_c/windows/$sub/$name"
+        rmdir "$stage_dir"
       else
         warn "the backup of $sub/$name is missing; leaving the current file"
       fi
@@ -850,7 +892,7 @@ cmd_disable() {
   done < "$STATE"
   rm -rf "$BACKUP"
   rm -f "$STATE"
-  note "Disabled the R9700 for the CrossOver bottle $BOTTLE; its original settings and DLLs are restored"
+  note "Disabled the AMD GPU for the CrossOver bottle $BOTTLE; its original settings and DLLs are restored"
 }
 
 case "$command_name" in

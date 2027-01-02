@@ -842,7 +842,8 @@ void agent_on_frame(Agent *a, IOSurfaceRef io, NSArray *dirty)
 	(void)stream;
 	if (_agent.load(std::memory_order_acquire) == nullptr)
 		return; /* stopped by session teardown */
-	agent_log("capture stopped: %s", [[error localizedDescription] UTF8String]);
+	const char *msg = error ? [[error localizedDescription] UTF8String] : nullptr;
+	agent_log("capture stopped: %s", msg ? msg : "unknown error");
 	_dead->store(true, std::memory_order_release);
 }
 
@@ -1115,7 +1116,8 @@ bool start_capture(Agent *a)
 				   type:SCStreamOutputTypeScreen
 		     sampleHandlerQueue:a->frame_queue
 				  error:&err]) {
-		agent_log("addStreamOutput failed: %s", [[err localizedDescription] UTF8String]);
+		const char *msg = err ? [[err localizedDescription] UTF8String] : nullptr;
+		agent_log("addStreamOutput failed: %s", msg ? msg : "unknown error");
 		return false;
 	}
 	a->output_added = true;
@@ -1125,8 +1127,10 @@ bool start_capture(Agent *a)
 	a->stream_started =
 		true; /* a start is in flight: teardown stops it even if it never reports back */
 	[a->stream startCaptureWithCompletionHandler:^(NSError *e) {
-	  if (e)
-		  agent_log("startCapture failed: %s", [[e localizedDescription] UTF8String]);
+	  if (e) {
+		  const char *msg = [[e localizedDescription] UTF8String];
+		  agent_log("startCapture failed: %s", msg ? msg : "unknown error");
+	  }
 	  ok = (e == nil);
 	  dispatch_semaphore_signal(sem);
 	}];

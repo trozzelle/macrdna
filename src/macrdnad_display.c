@@ -17,9 +17,8 @@
 
 /*
  * LX_SCANOUT jobs (queued plus running) one client may have outstanding.
- * This matches MLG_LX_MAX_ASYNC, the driver's per-client limit on async
- * calls, so a client that outruns the worker is told to retry instead of
- * building an unbounded backlog.
+ * Bounded to 16 frames so a client that outruns the scanout worker receives
+ * -EAGAIN instead of building unbounded flip-queue latency.
  */
 #define SCANOUT_MAX_PENDING_PER_CLIENT 16u
 
@@ -831,6 +830,13 @@ void macrdnad_display_handle_scanout(struct macrdnad_display *disp, struct macrd
 		return;
 	}
 	if (!lx_client || !payload || payload_len != sizeof(struct macrdna_lx_scanout_req)) {
+		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_LX_SCANOUT, req_id,
+		                                -MACRDNA_LX_EINVAL, NULL, 0);
+		return;
+	}
+	const struct macrdna_lx_scanout_req *wire_req =
+		(const struct macrdna_lx_scanout_req *)payload;
+	if (!memchr(wire_req->connector, 0, sizeof(wire_req->connector))) {
 		(void)macrdna_peer_reply_simple(peer, MACRDNA_OP_LX_SCANOUT, req_id,
 		                                -MACRDNA_LX_EINVAL, NULL, 0);
 		return;

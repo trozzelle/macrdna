@@ -2411,6 +2411,74 @@ else
   bad "bench_fixture resolves relative MACRDNA_BENCH_BASE to an absolute path" "$out_base"
 fi
 
+# (h) Round 1 security & rollback regression tests (M1, M2, L1)
+# M1: bottle.sh disable rejects traversal/invalid dll records in .macrdna-gaming.state
+#     and symlinked .macrdna-gaming.backup/system32 without touching outside files.
+trav_root="$TMP/bottle-traversal-test"
+trav_bottle="$trav_root/bottle"
+mkdir -p "$trav_bottle/drive_c/windows/system32" "$trav_bottle/drive_c/windows/syswow64"
+printf '[Bottle]\n"WineArch" = "win64"\n' > "$trav_bottle/cxbottle.conf"
+printf 'WINE REGISTRY Version 2\n' > "$trav_bottle/system.reg"
+printf 'WINE REGISTRY Version 2\n' > "$trav_bottle/user.reg"
+sentinel_file="$trav_root/keep.dll"
+printf 'DO_NOT_TOUCH\n' > "$sentinel_file"
+printf 'macrdna-gaming-bottle-state 1\nconf-section\tpresent\t0\nreg-section\tpresent\t0\ndll\t../../..\tkeep.dll\tnew\n' > "$trav_bottle/.macrdna-gaming.state"
+out_trav_dry="$(bash "$BS" --prefix "$BP" disable "$trav_bottle" --dry-run --force 2>&1)"; rc_dry=$?
+out_trav_real="$(bash "$BS" --prefix "$BP" disable "$trav_bottle" --force 2>&1)"; rc_real=$?
+if [[ $rc_dry -ne 0 && $rc_real -ne 0 && -f "$sentinel_file" && "$(cat "$sentinel_file")" == "DO_NOT_TOUCH" ]]; then
+  ok "bottle.sh disable rejects path traversal dll records in state file (dry-run and real)"
+else
+  bad "bottle.sh disable rejects path traversal dll records in state file" "dry=$rc_dry:$out_trav_dry real=$rc_real:$out_trav_real"
+fi
+
+# M1 (backup subdir symlink): reject symlinked .macrdna-gaming.backup/system32
+bksym_bottle="$TMP/bottle-backup-symlink"
+mkdir -p "$bksym_bottle/drive_c/windows/system32" "$bksym_bottle/drive_c/windows/syswow64" "$bksym_bottle/.macrdna-gaming.backup" "$TMP/outside-backup"
+printf '[Bottle]\n"WineArch" = "win64"\n' > "$bksym_bottle/cxbottle.conf"
+printf 'WINE REGISTRY Version 2\n' > "$bksym_bottle/system.reg"
+printf 'WINE REGISTRY Version 2\n' > "$bksym_bottle/user.reg"
+printf 'macrdna-gaming-bottle-state 1\nconf-section\tpresent\t0\nreg-section\tpresent\t0\n' > "$bksym_bottle/.macrdna-gaming.state"
+ln -s "$TMP/outside-backup" "$bksym_bottle/.macrdna-gaming.backup/system32"
+out_bksym="$(bash "$BS" --prefix "$BP" disable "$bksym_bottle" --force 2>&1)"; rc_bksym=$?
+if [[ $rc_bksym -ne 0 && "$out_bksym" == *"symbolic link"* ]]; then
+  ok "bottle.sh rejects symlinked .macrdna-gaming.backup/system32"
+else
+  bad "bottle.sh rejects symlinked .macrdna-gaming.backup/system32 (rc=$rc_bksym)" "$out_bksym"
+fi
+
+# M2: repeat-enable on bottle that originally lacked [EnvironmentVariables] preserves conf-section=created
+nosec_bottle="$TMP/bottle-no-env-section"
+mkdir -p "$nosec_bottle/drive_c/windows/system32" "$nosec_bottle/drive_c/windows/syswow64"
+printf '[Bottle]\n"WineArch" = "arm64"\n' > "$nosec_bottle/cxbottle.conf"
+printf 'WINE REGISTRY Version 2\n' > "$nosec_bottle/system.reg"
+printf 'WINE REGISTRY Version 2\n' > "$nosec_bottle/user.reg"
+CX_LIBVULKAN="$MOCK/lib/libvulkan_radeon.dylib" bash "$BS" --prefix "$BP" enable "$nosec_bottle" --force >/dev/null 2>&1
+grep -v "^conf	WINEMSYNC	" "$nosec_bottle/.macrdna-gaming.state" > "$nosec_bottle/.macrdna-gaming.state.new"
+mv "$nosec_bottle/.macrdna-gaming.state.new" "$nosec_bottle/.macrdna-gaming.state"
+perl -pi -e 's/^"WINEMSYNC" = "1"\n//' "$nosec_bottle/cxbottle.conf"
+CX_LIBVULKAN="$MOCK/lib/libvulkan_radeon.dylib" bash "$BS" --prefix "$BP" enable "$nosec_bottle" --force >/dev/null 2>&1
+sec_lines="$(grep -c '^conf-section	' "$nosec_bottle/.macrdna-gaming.state" || true)"
+bash "$BS" --prefix "$BP" disable "$nosec_bottle" --force >/dev/null 2>&1
+if [[ "$sec_lines" == "1" ]] && ! grep -Fq '[EnvironmentVariables]' "$nosec_bottle/cxbottle.conf"; then
+  ok "bottle.sh repeat-enable preserves conf-section=created and removes [EnvironmentVariables] on disable"
+else
+  bad "bottle.sh repeat-enable preserves conf-section=created and removes [EnvironmentVariables] on disable" "sec_lines=$sec_lines conf=$(cat "$nosec_bottle/cxbottle.conf")"
+fi
+
+# L1: macrdna-wine stage_dlls() replaces symlinks without writing through to their targets
+sym_root="$TMP/stage-dlls-symlink-test"
+mkdir -p "$sym_root/src" "$sym_root/dest"
+printf 'NEW_DLL_BYTES\n' > "$sym_root/src/d3d11.dll"
+printf 'ORIGINAL_TARGET\n' > "$sym_root/outside.dll"
+ln -s "$sym_root/outside.dll" "$sym_root/dest/d3d11.dll"
+stage_fn="$(sed -n '/^stage_dlls() {/,/^}/p' "$RECIPES/gaming/install.sh")"
+bash -c "set -euo pipefail; die() { echo \"\$*\" >&2; exit 1; }; $stage_fn; stage_dlls \"$sym_root/src\" \"$sym_root/dest\""
+if [[ ! -L "$sym_root/dest/d3d11.dll" && "$(cat "$sym_root/dest/d3d11.dll")" == "NEW_DLL_BYTES" && "$(cat "$sym_root/outside.dll")" == "ORIGINAL_TARGET" ]]; then
+  ok "macrdna-wine stage_dlls() replaces existing symlinks without modifying their targets"
+else
+  bad "macrdna-wine stage_dlls() replaces existing symlinks without modifying their targets" "is_link=$(test -L "$sym_root/dest/d3d11.dll" && echo yes || echo no) target=$(cat "$sym_root/outside.dll")"
+fi
+
 # --- Summary ----------------------------------------------------------------------
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [[ $fail -eq 0 ]]

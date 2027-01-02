@@ -1137,6 +1137,12 @@ static void handle_request(struct macrdna_peer *peer, const struct macrdna_msg_h
 				return;
 			}
 			uint64_t rcap = mlg_lx_reply_bytes(out_bytes);
+			if (rcap >
+			    MACRDNA_MAX_PAYLOAD_BYTES - sizeof(struct macrdna_lx_ioctl_resp)) {
+				(void)macrdna_peer_reply_simple(peer, hdr->op, hdr->req_id,
+				                                -MACRDNA_LX_E2BIG, NULL, 0);
+				return;
+			}
 			uint8_t rlocal[4096];
 			uint8_t *rbuf = NULL;
 			if (rcap > 0) {
@@ -2183,6 +2189,7 @@ int main(int argc, char **argv)
 		conn->connected_ns = monotonic_ns();
 		atomic_init(&conn->ioctl_count, 0);
 		atomic_init(&conn->cs_count, 0);
+		atomic_init(&conn->latched_err, 0);
 		atomic_store(&conn->closed, false);
 		atomic_store(&conn->has_gpu_session, false);
 		atomic_store(&conn->has_bar_map, false);

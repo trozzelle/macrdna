@@ -1057,6 +1057,31 @@ static void test_shutdown_abandons_queued_scanout(void)
 	printf("[PASS] shutdown_abandons_queued_scanout\n");
 }
 
+static void test_scanout_rejects_unterminated_connector(void)
+{
+	struct fake_hw hw;
+	fake_hw_init(&hw);
+
+	struct macrdnad_display *disp = macrdnad_display_create(&g_fake_ops, &hw, true);
+	assert(disp != NULL);
+
+	struct test_conn conn;
+	conn_open(&conn, disp, 5000);
+
+	struct macrdna_lx_scanout_req req = {.version = 1, .op = 3, .layer = 1};
+	memset(req.connector, 'A', sizeof(req.connector)); /* no NUL terminator */
+
+	int32_t rc =
+		macrdna_client_call(conn.cli, MACRDNA_OP_LX_SCANOUT, &req, sizeof(req), NULL, 0);
+	assert(rc == -MACRDNA_LX_EINVAL);
+	assert(hw_scanout_calls(&hw) == 0);
+
+	conn_close(&conn);
+	macrdnad_display_destroy(disp);
+	fake_hw_fini(&hw);
+	printf("[PASS] scanout_rejects_unterminated_connector\n");
+}
+
 int main(void)
 {
 	/* A deadlocked regression ends the run instead of hanging it. */
@@ -1072,6 +1097,7 @@ int main(void)
 	test_disconnect_cancels_unstarted_scanout();
 	test_scanout_queue_is_bounded_per_client();
 	test_shutdown_abandons_queued_scanout();
-	printf("ALL MACRDNA DISPLAY WIRE SUITES PASSED (10/10)\n");
+	test_scanout_rejects_unterminated_connector();
+	printf("ALL MACRDNA DISPLAY WIRE SUITES PASSED (11/11)\n");
 	return 0;
 }

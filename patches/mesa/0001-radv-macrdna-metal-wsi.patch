@@ -1,6 +1,8 @@
+diff --git a/src/vulkan/wsi/wsi_common.c b/src/vulkan/wsi/wsi_common.c
+index 411ee3e..30637ab 100644
 --- a/src/vulkan/wsi/wsi_common.c
 +++ b/src/vulkan/wsi/wsi_common.c
-@@ -3629,11 +3629,20 @@
+@@ -3629,11 +3629,20 @@ wsi_configure_cpu_image(const struct wsi_swapchain *chain,
        return result;
  
     if (chain->blit.type != WSI_SWAPCHAIN_NO_BLIT) {
@@ -8,12 +10,12 @@
 +      /* Align linear staging stride to Metal's linear texture alignment (256 B)
 +       * and size to Apple Silicon's 16 KiB VM/DART page granularity for zero-copy
 +       * MTLBuffer wrapping. */
-       wsi_configure_buffer_image(chain, pCreateInfo,
++      wsi_configure_buffer_image(chain, pCreateInfo,
 +                                 256 /* stride_align */,
 +                                 16384 /* size_align */,
 +                                 info);
 +#else
-+      wsi_configure_buffer_image(chain, pCreateInfo,
+       wsi_configure_buffer_image(chain, pCreateInfo,
                                   1 /* stride_align */,
                                   1 /* size_align */,
                                   info);
@@ -22,9 +24,11 @@
        info->select_blit_dst_memory_type = wsi_select_host_memory_type;
        info->select_image_memory_type = wsi_select_device_memory_type;
        info->create_mem = wsi_create_cpu_buffer_image_mem;
+diff --git a/src/vulkan/wsi/wsi_common_metal.c b/src/vulkan/wsi/wsi_common_metal.c
+index ca7659d..f1ea8f0 100644
 --- a/src/vulkan/wsi/wsi_common_metal.c
 +++ b/src/vulkan/wsi/wsi_common_metal.c
-@@ -1095,6 +1095,579 @@
+@@ -1095,6 +1095,594 @@ wsi_mlg_device(const struct wsi_device *wsi_device)
     return !wsi_device->sw && !wsi_device->metal.bind_drawable_to_vkimage;
  }
  
@@ -231,9 +235,11 @@
 +    * finished: its fence was waited on, or the image was never presented. */
 +   bool fence_waited[MACRDNA_WSI_MAX_IMAGES];
 +   uint32_t next_idx;
-+   /* Present id of each image's last present, and the highest id whose frame
-+    * the presenter is done with (shown, dropped or skipped). */
++   /* Present id of each image's last present, highest released id, and the
++    * highest id for which every earlier or equal present is done (shown,
++    * dropped or skipped). */
 +   uint64_t image_present_id[MACRDNA_WSI_MAX_IMAGES];
++   uint64_t max_released_present_id;
 +   uint64_t completed_present_id;
 +   struct wsi_image images[0];
 +};
@@ -276,9 +282,22 @@
 +   if (image_index >= chain->base.image_count)
 +      return;
 +   pthread_mutex_lock(&chain->lock);
++   const uint64_t released_id = chain->image_present_id[image_index];
 +   chain->image_busy[image_index] = false;
-+   chain->completed_present_id = MAX2(chain->completed_present_id,
-+                                      chain->image_present_id[image_index]);
++   chain->image_present_id[image_index] = 0;
++   chain->max_released_present_id = MAX2(chain->max_released_present_id, released_id);
++   uint64_t min_inflight = UINT64_MAX;
++   for (uint32_t k = 0; k < chain->base.image_count; k++) {
++      if (chain->image_busy[k] && chain->image_present_id[k] > 0 &&
++          chain->image_present_id[k] < min_inflight) {
++         min_inflight = chain->image_present_id[k];
++      }
++   }
++   const uint64_t ready_id =
++      (min_inflight == UINT64_MAX)
++         ? chain->max_released_present_id
++         : MIN2(chain->max_released_present_id, min_inflight - 1);
++   chain->completed_present_id = MAX2(chain->completed_present_id, ready_id);
 +   pthread_cond_broadcast(&chain->cond);
 +   pthread_mutex_unlock(&chain->lock);
 +}
@@ -604,7 +623,7 @@
  /* ---- the attachment, one per process ---- */
  
  static simple_mtx_t attach_lock = SIMPLE_MTX_INITIALIZER;
-@@ -1124,6 +1697,13 @@
+@@ -1124,6 +1712,13 @@ wsi_mlg_surface_get_support(VkIcdSurfaceBase *surface, struct wsi_device *wsi_de
  {
     static int warned;
  
@@ -618,7 +637,7 @@
     *pSupported = mlg_output_env() != NULL;
     if (!*pSupported && !p_atomic_xchg(&warned, 1))
        mlg_error("presenting needs MLG_WSI_OUTPUT: the connector of the GPU's display output "
-@@ -1143,8 +1723,17 @@
+@@ -1143,8 +1738,17 @@ wsi_mlg_surface_get_capabilities(VkIcdSurfaceBase *surface, struct wsi_device *w
     VkIcdSurfaceMetal *metal_surface = (VkIcdSurfaceMetal *)surface;
     VkSurfaceCapabilitiesKHR *c = &caps->surfaceCapabilities;
  
@@ -638,7 +657,7 @@
     if (!c->currentExtent.width || !c->currentExtent.height)
        c->currentExtent.width = c->currentExtent.height = UINT32_MAX;
     /* One on screen, one waiting for its vblank, one being drawn. */
-@@ -1173,10 +1762,13 @@
+@@ -1173,10 +1777,13 @@ wsi_mlg_surface_get_formats(VkIcdSurfaceBase *surface, struct wsi_device *wsi_de
                              uint32_t *pSurfaceFormatCount, VkSurfaceFormatKHR *pSurfaceFormats)
  {
     VK_OUTARRAY_MAKE_TYPED(VkSurfaceFormatKHR, out, pSurfaceFormats, pSurfaceFormatCount);
@@ -654,7 +673,7 @@
           f->colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
        }
     }
-@@ -1189,10 +1781,13 @@
+@@ -1189,10 +1796,13 @@ wsi_mlg_surface_get_formats2(VkIcdSurfaceBase *surface, struct wsi_device *wsi_d
                               VkSurfaceFormat2KHR *pSurfaceFormats)
  {
     VK_OUTARRAY_MAKE_TYPED(VkSurfaceFormat2KHR, out, pSurfaceFormats, pSurfaceFormatCount);
@@ -670,7 +689,7 @@
           f->surfaceFormat.colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
        }
     }
-@@ -1203,6 +1798,15 @@
+@@ -1203,6 +1813,15 @@ static VkResult
  wsi_mlg_surface_get_present_modes(VkIcdSurfaceBase *surface, struct wsi_device *wsi_device,
                                    uint32_t *pPresentModeCount, VkPresentModeKHR *pPresentModes)
  {
@@ -686,7 +705,7 @@
     /* Every frame is shown, one per vblank. */
     if (!pPresentModes) {
        *pPresentModeCount = 1;
-@@ -1800,6 +2404,10 @@
+@@ -1800,6 +2419,10 @@ wsi_mlg_surface_create_swapchain(VkIcdSurfaceBase *icd_surface, VkDevice device,
                                   const VkAllocationCallbacks *pAllocator,
                                   struct wsi_swapchain **swapchain_out)
  {

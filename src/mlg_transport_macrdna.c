@@ -51,9 +51,14 @@ struct client_session {
 	unsigned int refs;
 };
 
-static pthread_mutex_t       g_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct client_session *g_session = NULL;
-static char                  g_mlg_bar_ctx;
+static uint64_t g_session_gen = 0;
+static _Thread_local bool g_opening_internal_sync_dev = false;
+static char g_mlg_bar_ctx;
+
+static void sync_watch_begin_session_reset(void);
+static void sync_watch_end_session_reset(void);
 
 static pthread_mutex_t      g_fixed_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct fixed_map_rec *g_fixed_maps = NULL;
@@ -233,6 +238,7 @@ static struct client_session *acquire_client(int *err_out)
 	sess->cli = cli;
 	sess->refs = 2u; /* 1 base ref held by g_session + 1 caller ref */
 	g_session = sess;
+	g_session_gen++;
 	atomic_store_explicit(&g_latched_err, 0, memory_order_release);
 	pthread_mutex_unlock(&g_lock);
 	if (err_out)
@@ -442,7 +448,7 @@ static int macrdna_open(void *ctx, uint32_t dev, uint32_t linux_flags)
 		release_client(sess);
 		return r;
 	}
-	if (resp.fd >= 0) {
+	if (resp.fd >= 0 && !g_opening_internal_sync_dev) {
 		bool added = true;
 		pthread_mutex_lock(&g_lock);
 		if (g_session == sess)
@@ -474,16 +480,29 @@ static int macrdna_close(void *ctx, int fd)
 	release_client(sess);
 
 	struct client_session *to_close = NULL;
+	bool need_reset = false;
 	pthread_mutex_lock(&g_lock);
 	bool removed = open_dev_fd_remove_locked(fd);
 	if (removed && g_open_dev_fd_count == 0 && g_session &&
 	    (atomic_load_explicit(&g_latched_err, memory_order_acquire) != 0 ||
 	     macrdna_client_is_gone(g_session->cli))) {
-		to_close = g_session;
-		g_session = NULL;
-		atomic_store_explicit(&g_latched_err, 0, memory_order_release);
+		need_reset = true;
 	}
 	pthread_mutex_unlock(&g_lock);
+
+	if (need_reset) {
+		sync_watch_begin_session_reset();
+		pthread_mutex_lock(&g_lock);
+		if (g_open_dev_fd_count == 0 && g_session &&
+		    (atomic_load_explicit(&g_latched_err, memory_order_acquire) != 0 ||
+		     macrdna_client_is_gone(g_session->cli))) {
+			to_close = g_session;
+			g_session = NULL;
+			atomic_store_explicit(&g_latched_err, 0, memory_order_release);
+		}
+		pthread_mutex_unlock(&g_lock);
+		sync_watch_end_session_reset();
+	}
 	release_client(to_close);
 	return r;
 }
@@ -1190,16 +1209,29 @@ struct sync_watch {
  * Only the watcher removes a watch; registrations append. */
 static struct {
 	pthread_mutex_t lock;
-	pthread_cond_t armed; /* a watch was added */
-	int dev;              /* the shared descriptor, -1 until first used */
-	bool started;         /* the watcher thread exists */
+	pthread_cond_t armed;       /* a watch was added or reset ended */
+	pthread_cond_t idle;        /* watcher left ioctl or reset ended */
+	int dev;                    /* the shared descriptor, -1 until first used */
+	uint64_t dev_session_gen;   /* g_session_gen that owns dev */
+	bool started;               /* the watcher thread exists */
+	bool waiting;               /* watcher thread is currently inside mlg_ioctl */
+	unsigned int reset_waiters; /* threads resetting g_session / closing dev */
 	struct sync_watch *watch;
 	size_t count, cap;
 } g_sync = {
 	.lock = PTHREAD_MUTEX_INITIALIZER,
 	.armed = PTHREAD_COND_INITIALIZER,
+	.idle = PTHREAD_COND_INITIALIZER,
 	.dev = -1,
 };
+
+static uint64_t current_session_gen(void)
+{
+	pthread_mutex_lock(&g_lock);
+	uint64_t gen = g_session ? g_session_gen : 0;
+	pthread_mutex_unlock(&g_lock);
+	return gen;
+}
 
 /* g_sync.lock held. End watch i and remove it: the reader gets a wake byte if
  * its fence signaled, then EOF in every case, and the syncobj is destroyed. */
@@ -1296,7 +1328,7 @@ static void *sync_watch_thread(void *unused)
 
 	pthread_mutex_lock(&g_sync.lock);
 	for (;;) {
-		while (g_sync.count == 0)
+		while (g_sync.count == 0 || g_sync.reset_waiters > 0)
 			pthread_cond_wait(&g_sync.armed, &g_sync.lock);
 
 		sync_watch_reap_readers();
@@ -1328,10 +1360,16 @@ static void *sync_watch_thread(void *unused)
 			.flags = 0, /* return when any one signals */
 		};
 
+		g_sync.waiting = true;
 		pthread_mutex_unlock(&g_sync.lock);
 		int r = mlg_ioctl(dev, DRM_IOCTL_SYNCOBJ_WAIT, &w);
 		int err = (r == 0) ? 0 : errno;
 		pthread_mutex_lock(&g_sync.lock);
+		g_sync.waiting = false;
+		if (g_sync.reset_waiters > 0) {
+			pthread_cond_broadcast(&g_sync.idle);
+			continue;
+		}
 
 		/* Registrations only append, so the first n watches are the ones that were waited on. */
 		if (err == 0 && w.first_signaled < n) {
@@ -1356,14 +1394,61 @@ static bool sync_watch_grow(void)
 	return true;
 }
 
+/* Drain any armed watches and close the internal watcher fd before tearing down
+ * a gone or error-latched g_session, preserving g_sync.lock -> g_lock order. */
+static void sync_watch_begin_session_reset(void)
+{
+	pthread_mutex_lock(&g_sync.lock);
+	g_sync.reset_waiters++;
+	while (g_sync.waiting)
+		pthread_cond_wait(&g_sync.idle, &g_sync.lock);
+	while (g_sync.count > 0)
+		sync_watch_end(0, false);
+	int dev = g_sync.dev;
+	g_sync.dev = -1;
+	g_sync.dev_session_gen = 0;
+	pthread_mutex_unlock(&g_sync.lock);
+	if (dev >= 0)
+		(void)mlg_close(dev);
+}
+
+static void sync_watch_end_session_reset(void)
+{
+	pthread_mutex_lock(&g_sync.lock);
+	assert(g_sync.reset_waiters > 0);
+	g_sync.reset_waiters--;
+	pthread_cond_broadcast(&g_sync.idle);
+	pthread_cond_broadcast(&g_sync.armed);
+	pthread_mutex_unlock(&g_sync.lock);
+}
+
 /* g_sync.lock held. Import sync_fd's fence into a syncobj of the shared
  * device, make sure the watcher runs, and add the watch. */
 static int sync_watch_arm(int sync_fd, struct sync_watch *w)
 {
+	while (g_sync.reset_waiters > 0)
+		pthread_cond_wait(&g_sync.idle, &g_sync.lock);
+
+	const uint64_t gen = current_session_gen();
+	if (g_sync.dev >= 0 && g_sync.count == 0 && gen != 0 && g_sync.dev_session_gen != gen) {
+		int stale = g_sync.dev;
+		g_sync.dev = -1;
+		g_sync.dev_session_gen = 0;
+		pthread_mutex_unlock(&g_sync.lock);
+		(void)mlg_close(stale);
+		pthread_mutex_lock(&g_sync.lock);
+		while (g_sync.reset_waiters > 0)
+			pthread_cond_wait(&g_sync.idle, &g_sync.lock);
+	}
+
 	if (g_sync.dev < 0) {
-		g_sync.dev = mlg_open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
-		if (g_sync.dev < 0)
+		g_opening_internal_sync_dev = true;
+		int fd = mlg_open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
+		g_opening_internal_sync_dev = false;
+		if (fd < 0)
 			return -1;
+		g_sync.dev = fd;
+		g_sync.dev_session_gen = current_session_gen();
 	}
 	if (sync_import(g_sync.dev, sync_fd, &w->handle) != 0)
 		return -1;

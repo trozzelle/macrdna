@@ -8,6 +8,7 @@
 #include "cli/json.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -582,17 +583,40 @@ bool detect_amd_pcie_gpu_live()
 
 int write_text_file(const std::string &path, const std::string &content)
 {
-	const std::string tmp = path + ".tmp." + std::to_string(static_cast<unsigned long>(::getpid()));
-	{
-		std::ofstream ofs(tmp, std::ios::out | std::ios::trunc);
-		if (!ofs.is_open())
+	static std::atomic<uint64_t> g_tmp_seq{0};
+	std::string tmp;
+	int fd = -1;
+	for (int attempt = 0; attempt < 16; ++attempt) {
+		const uint64_t seq = g_tmp_seq.fetch_add(1u, std::memory_order_relaxed);
+		tmp = path + ".tmp." + std::to_string(static_cast<unsigned long>(::getpid())) +
+		      "." + std::to_string(seq);
+		fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+		            0644);
+		if (fd >= 0)
+			break;
+		if (errno != EEXIST)
 			return -errno;
-		ofs << content;
-		ofs.flush();
-		if (!ofs.good()) {
+	}
+	if (fd < 0)
+		return -EEXIST;
+
+	size_t off = 0u;
+	while (off < content.size()) {
+		ssize_t n = ::write(fd, content.data() + off, content.size() - off);
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			int e = errno;
+			::close(fd);
 			::unlink(tmp.c_str());
-			return -EIO;
+			return -e;
 		}
+		off += static_cast<size_t>(n);
+	}
+	if (::close(fd) != 0) {
+		int e = errno;
+		::unlink(tmp.c_str());
+		return -e;
 	}
 	if (::rename(tmp.c_str(), path.c_str()) != 0) {
 		int e = errno;
@@ -1605,8 +1629,9 @@ int start_managed_service(const std::string &label)
 
 bool is_valid_display_connector(std::string_view connector)
 {
-	/* 31 characters: the wire connector field is 32 bytes including its NUL. */
-	if (connector.empty() || connector.size() > 31u)
+	/* 31 characters: the wire connector field is 32 bytes including its NUL.
+	 * Reject leading '-' so connector names can never be parsed as flags. */
+	if (connector.empty() || connector.size() > 31u || connector.front() == '-')
 		return false;
 	for (char ch : connector) {
 		const bool ok = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
