@@ -23,7 +23,7 @@ macrdna app remove <app>
 macrdna gaming <install|bottle|run|bench> [args...]   # shortcut for the gaming recipe
 ```
 
-Running an app that is not installed fails with `macrdna app install <app>`. (`macrdna app serve gaming` is rejected because `gaming` has no server mode.)
+Running an app that is not installed fails with `macrdna app install <app>`. (`macrdna app serve gaming` and `macrdna app bench gaming` are rejected; use `macrdna gaming bench` and `macrdna gaming bottle` instead.)
 
 ## `llama` (llama.cpp)
 

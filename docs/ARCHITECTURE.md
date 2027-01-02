@@ -13,7 +13,7 @@ macrdna is a userspace AMD GPU driver stack for Apple Silicon. It keeps System I
 | `libhsa-runtime64` | Native HSA runtime over the daemon's compute path. |
 | `libamdhip64` | Native macOS HIP 7 runtime built from `ROCm/hrx-system` (`libhrx` over `libamdf`). |
 | `libvulkan_radeon` | Mesa 26.2.4 RADV Vulkan ICD running over `libmlg_drm` (supports universal `arm64 + x86_64` builds for Rosetta 2 Wine/CrossOver). |
-| `libmacrdna_wsi_metal` | Zero-copy `VK_EXT_metal_surface` / `IOSurface` presentation layer for displaying Vulkan swapchains on macOS windows, with `/macrdna_wsi_stats_<pid>` frame telemetry. |
+| `libmacrdna_wsi_metal` | Zero-copy `VK_EXT_metal_surface` / `CAMetalLayer` presentation layer (wrapping 16 KiB-aligned DART slabs as `MTLBuffer` + linear `MTLTexture`) for displaying Vulkan swapchains on macOS windows, with `/macrdna_wsi_stats_<pid>` frame telemetry. |
 | `libmacrdna_mirror` | Pure-C11 universal VRAM mirror planner and 128-bit hardware AES page fingerprinter backing opt-in RADV descriptor/IB/upload VRAM mirroring (`RADV_MACRDNA_MIRROR=1`). |
 | `macrdna-display-agent` | Optional `com.macrdna.display-agent` helper that captures a virtual macOS display and blits dirty rectangles to an eGPU-attached monitor via `macrdnad --display`. |
 | `libmacrdna_metal` | Zero-copy bridge between Apple Silicon Metal buffers and the GPU's DMA slabs, with an N-slot cross-GPU handoff ring. |

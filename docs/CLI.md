@@ -75,7 +75,7 @@ macrdna logs [-f]
 | `--device SEL` | `auto`, `index:N`, or `pci:1002:XXXX` (default `$MACRDNA_DEVICE`, else `auto`) |
 | `--reset` / `--no-reset` | Reset the GPU on open (default: reset) |
 | `--slabs N`, `--max-slabs M`, `--slab-mib S` | DART slab pool: initial count, maximum count, slab size in MiB (default `8`, `16`, `64`) |
-| `--gaming` | Gaming DART preset (`--slabs 4 --max-slabs 12 --slab-mib 128` = `1536 MiB`; explicit slab flags override it) |
+| `--gaming` | Gaming DART preset (`--slabs 4 --max-slabs 12 --slab-mib 128` = `1536 MiB`; later explicit slab flags override it) |
 | `--irq-poll-us U` | Interrupt-ring poll interval in microseconds (default `50`) |
 | `--firmware-dir PATH` | External `amdgpu` firmware directory (default `$MACRDNA_FW_DIR`, else relative to the executable) |
 | `--power-limit W` | Boot-time power cap override, 1–2000 W, not persisted |
@@ -197,7 +197,7 @@ macrdna sdk register [--no-vulkan] [--force] # write ~/.config/macrdna/sdk.json 
 macrdna sdk unregister [--all]           # remove user sdk.json and Vulkan ICD owned by this prefix
 
 macrdna app list
-macrdna app install <llama|sd|loom|gaming> [--vulkan-only] [--reconfigure]
+macrdna app install <llama|sd|loom|gaming> [recipe-options...]
 macrdna app run|serve|bench <app> [args...]
 macrdna app remove <app>
 

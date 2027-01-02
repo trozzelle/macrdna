@@ -17,7 +17,7 @@ Canonical vocabulary for macrdna. Use these terms in code, docs, and reviews.
 | **Slab pool** | Growable set of slabs (`8 x 64 MiB` to `16 x 64 MiB` by default, or `4 x 128 MiB` to `12 x 128 MiB` under `--gaming`) from which all GTT/coherent memory is suballocated. |
 | **BAR fault trap** | ARM64 `SIGSEGV` handler that decodes and forwards direct loads and stores to `PROT_NONE` BAR mappings. |
 | **IH poller** | The userspace interrupt-ring poller (`50 us`) that replaces MSI-X. |
-| **Metal WSI** | `libmacrdna_wsi_metal`: zero-copy `VK_EXT_metal_surface` / `IOSurface` presentation layer for RADV Vulkan windows on the Mac display. |
+| **Metal WSI** | `libmacrdna_wsi_metal`: zero-copy `VK_EXT_metal_surface` / `CAMetalLayer` presentation layer (`MTLBuffer` + linear `MTLTexture` over DART slabs) for RADV Vulkan windows on the Mac display. |
 | **Display engine & agent** | Optional `macrdnad --display` KMS/DCN direct scanout (`macrdna display`) plus `macrdna-display-agent` (`com.macrdna.display-agent`) for macOS desktop mirroring onto an eGPU-attached monitor. |
 | **VRAM mirror** | Opt-in (`RADV_MACRDNA_MIRROR=1`) RADV descriptor/IB/upload mirroring into VRAM via `libmacrdna_mirror` and in-stream GFX12 `CP_DMA` + DRM timeline syncobj ordering. |
 | **SDK prefix** | The relocatable install tree (`~/.local/macrdna` for `install.sh`, `/opt/macrdna` for `.pkg`, or Homebrew `libexec`). |

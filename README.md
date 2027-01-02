@@ -7,7 +7,7 @@
 
 **A userspace AMD RDNA GPU driver and SDK for Apple Silicon Macs over Thunderbolt, with System Integrity Protection enabled.**
 
-macrdna runs the upstream Linux `amdgpu` and `amdkfd` drivers in a macOS userspace daemon (`macrdnad`) on top of the stock, Apple-signed `TinyGPU.app` DriverKit extension. No kernel extension, no patched DriverKit extension, and no SIP changes. On top of the daemon it ships a relocatable SDK: universal (`arm64` + `x86_64`) Mesa RADV Vulkan with zero-copy Metal WSI and optional direct display scanout/desktop mirroring, native HIP 7 with a local `hipcc`, HSA, a Linux DRM/KFD client transport, and a zero-copy Metal ↔ AMD memory fabric. See [Acknowledgments](#acknowledgments) for the upstream projects and libraries macrdna builds on.
+macrdna runs the upstream Linux `amdgpu` and `amdkfd` drivers in a macOS userspace daemon (`macrdnad`) on top of the stock, Apple-signed `TinyGPU.app` DriverKit extension. No kernel extension, no patched DriverKit extension, and no SIP changes. On top of the daemon it ships a relocatable SDK: Mesa RADV Vulkan (with optional universal `arm64` + `x86_64` builds for Rosetta 2 Wine/CrossOver) with zero-copy Metal WSI and optional direct display scanout/desktop mirroring, native HIP 7 with a local `hipcc`, HSA, a Linux DRM/KFD client transport, and a zero-copy Metal ↔ AMD memory fabric. See [Acknowledgments](#acknowledgments) for the upstream projects and libraries macrdna builds on.
 
 [Hardware support](#hardware-support) · [Install](#install) · [Quick start](#quick-start) · [SDK](#sdk-quickstart) · [Opt-in apps](#opt-in-app-recipes) · [Documentation](#documentation) · [Acknowledgments](#acknowledgments)
 
@@ -99,7 +99,7 @@ ln -sfn ~/.local/macrdna/bin/macrdna ~/.local/bin/macrdna
 ./install.sh --dry-run  # preview prerequisites and steps
 ```
 
-Source install options: `--prefix <dir>`, `--no-deps`, `--no-hip`, `--no-radv`, `--no-hsa`, `--no-symlink`, `--no-register`. The installer downloads the pinned `TinyGPU.app`, verifies its SHA-256 and Apple signature (`TeamIdentifier=9YG3G8543N`), stages a relocatable prefix whose Mach-O load paths are checked with `otool -L`, and registers `~/.config/macrdna/sdk.json` and user Vulkan ICD auto-discovery.
+Source install options: `--prefix <dir>`, `--no-deps`, `--no-hip`, `--no-radv`, `--radv-universal`, `--no-hsa`, `--no-symlink`, `--no-register`. The installer downloads the pinned `TinyGPU.app`, verifies its SHA-256 and Apple signature (`TeamIdentifier=9YG3G8543N`), stages a relocatable prefix whose Mach-O load paths are checked with `otool -L`, and registers `~/.config/macrdna/sdk.json` and user Vulkan ICD auto-discovery.
 
 > Official GitHub Release `.pkg` installers and release tarballs are Developer ID signed and Apple notarized. Installing via `install.sh` (`curl`) or Homebrew avoids macOS browser quarantine; if you download an unsigned or custom-built tarball through a browser, clear quarantine with `xattr -dr com.apple.quarantine ~/.local/macrdna`.
 
